@@ -17,7 +17,7 @@ use super::{
 };
 use crate::accounts::{Accounts, GITHUB};
 
-const ICON: &str = "https://github.com/favicon.ico";
+pub const ICON: &str = "https://github.com/favicon.ico";
 
 // Item icons are GitHub's Octicons (MIT licensed, see `octicons/LICENSE`) in
 // the colours GitHub uses for each state.

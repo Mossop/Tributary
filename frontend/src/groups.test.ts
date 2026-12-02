@@ -11,7 +11,7 @@ function item(id: string, kind: ItemKind, references: string[]): Item {
     kind,
     references: references.map((reference) => {
       let [source, refId] = reference.split(":");
-      return { source, id: refId ?? "", name: null, url: null };
+      return { source, id: refId ?? "", name: null, url: null, icon: null };
     }),
   });
 }

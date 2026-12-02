@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
-use tributary::sources::references;
+use tributary::sources::{bugzilla, phabricator, references};
 
 use common::{TestApp, item, item_with_action, start, start_with, time, wait_for};
 
@@ -502,14 +502,16 @@ async fn items_carry_their_references() {
                 "id": "1",
                 "name": "Bug 1",
                 "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+                "icon": bugzilla::ICON,
             },
             {
                 "source": "phab",
                 "id": "D2",
                 "name": "D2",
                 "url": "https://phabricator.services.mozilla.com/D2",
+                "icon": phabricator::ICON,
             },
-            { "source": "other", "id": "x", "name": null, "url": null },
+            { "source": "other", "id": "x", "name": null, "url": null, "icon": null },
         ])
     );
 }

@@ -26,6 +26,8 @@ pub struct Described {
     pub reference: Reference,
     pub name: Option<String>,
     pub url: Option<String>,
+    /// The service's icon, as for items: a URL or `symbol:<name>`.
+    pub icon: Option<String>,
 }
 
 impl Reference {
@@ -66,10 +68,22 @@ impl Reference {
         }
     }
 
+    /// The icon of the service it's in, the same as its source type's.
+    pub fn icon(&self) -> Option<String> {
+        let icon = match self.source.as_str() {
+            "bugzilla" => super::bugzilla::ICON,
+            "phab" => super::phabricator::ICON,
+            "github" => super::github::ICON,
+            _ => return None,
+        };
+        Some(icon.to_string())
+    }
+
     pub fn describe(self) -> Described {
         Described {
             name: self.name(),
             url: self.url(),
+            icon: self.icon(),
             reference: self,
         }
     }
@@ -229,6 +243,19 @@ mod tests {
             let d = r.describe();
             (d.reference.id, d.name, d.url)
         };
+        assert_eq!(
+            bugzilla(1).describe().icon.as_deref(),
+            Some(super::super::bugzilla::ICON)
+        );
+        assert_eq!(
+            phab(1).icon().as_deref(),
+            Some(super::super::phabricator::ICON)
+        );
+        assert_eq!(
+            github("o/r", 1).icon().as_deref(),
+            Some(super::super::github::ICON)
+        );
+        assert_eq!(Reference::new("other", "x".into()).icon(), None);
         assert_eq!(
             describe(bugzilla(263547)),
             (

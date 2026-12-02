@@ -54,14 +54,19 @@ describe("item-row", () => {
 
     let link = root.querySelector<HTMLAnchorElement>("a.title")!;
     expect(link.textContent).toBe("Fix the thing");
+    // Long titles are cut off, so hovering shows the whole of it.
+    expect(link.title).toBe("Fix the thing");
     expect(link.href).toBe("https://github.com/owner/repo/pull/1");
     expect(link.target).toBe("_blank");
 
     expect(root.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );
-    expect(root.querySelector(".meta")!.textContent).toContain("Updated");
     expect(root.querySelector("wa-tag")).toBeNull();
+    // No references, due date or queue state, and when it was updated isn't
+    // shown, so there's no bottom row.
+    expect(root.querySelector(".bottom")).toBeNull();
+    expect(root.querySelector(".main")!.textContent).not.toContain("Updated");
   });
 
   it("doesn't show the source name", async () => {
@@ -71,7 +76,7 @@ describe("item-row", () => {
     );
   });
 
-  it("shows references with a name, linked when they have a URL", async () => {
+  it("shows references with a name as badges, linked when they have a URL", async () => {
     let row = await render({
       item: makeItem({
         references: [
@@ -80,19 +85,34 @@ describe("item-row", () => {
             id: "D1",
             name: "D1",
             url: "https://phabricator.services.mozilla.com/D1",
+            icon: "https://example.com/phab.ico",
           },
-          { source: "local", id: "x", name: "Local", url: null },
-          { source: "other", id: "y", name: null, url: null },
+          {
+            source: "local",
+            id: "x",
+            name: "Local",
+            url: null,
+            icon: "symbol:home",
+          },
+          { source: "plain", id: "z", name: "Plain", url: null, icon: null },
+          { source: "other", id: "y", name: null, url: null, icon: null },
         ],
       }),
     });
     let references = row.shadowRoot!.querySelector(".references")!;
     expect(
-      [...references.children].map((c) => [c.localName, c.textContent]),
+      [...references.children].map((c) => [c.localName, c.textContent!.trim()]),
     ).toEqual([
       ["a", "D1"],
-      ["span", "Local"],
+      ["wa-tag", "Local"],
+      ["wa-tag", "Plain"],
     ]);
+    let [linked, symbol, plain] = references.querySelectorAll("wa-tag");
+    expect(linked.querySelector("img")!.getAttribute("src")).toBe(
+      "https://example.com/phab.ico",
+    );
+    expect(symbol.querySelector("wa-icon")!.getAttribute("name")).toBe("home");
+    expect(plain.querySelector("img, wa-icon")).toBeNull();
     let link = references.querySelector("a")!;
     expect(link.getAttribute("href")).toBe(
       "https://phabricator.services.mozilla.com/D1",

@@ -292,9 +292,10 @@ Tasks.
 An item's `references` name what it's about, including itself (first);
 items sharing any are grouped, transitively, and each row lists its
 references. A reference is a `source` and an `id`, e.g. `bugzilla` and
-`263547`. `Reference::name` and `Reference::url` turn known ones into a
-readable name and a link ("Bug 263547" and its `show_bug.cgi` URL); rows
-leave out references without a name. Use the helpers in
+`263547`. `Reference::name`, `Reference::url` and `Reference::icon` turn known ones
+into a readable name, a link and their service's icon ("Bug 263547", its
+`show_bug.cgi` URL and Bugzilla's icon), shown as a badge; rows leave out
+references without a name. Use the helpers in
 `server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
 `<id>`), `phab` (id `D<id>`) and `github` (id `<owner>/<repo>#<number>`).
 `references::in_text` finds them as links in free text. Currently:

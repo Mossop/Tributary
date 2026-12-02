@@ -35,11 +35,24 @@ export class AppShell extends LitElement {
       padding: var(--wa-space-m);
     }
 
+    /* The header and the filter bar, together in a card. Not a .card, whose
+       overflow: hidden could clip the context menu. */
+    .top {
+      background: var(--wa-color-surface-default);
+      border-radius: var(--wa-border-radius-l);
+      box-shadow: var(--wa-shadow-s);
+      margin-bottom: var(--wa-space-m);
+    }
+
     header {
       display: flex;
       align-items: center;
       gap: var(--wa-space-s);
-      margin-bottom: var(--wa-space-m);
+      padding: var(--wa-space-s);
+    }
+
+    .top > .kinds {
+      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
     }
 
     .logo {
@@ -54,6 +67,45 @@ export class AppShell extends LitElement {
 
     .spacer {
       flex: 1;
+    }
+
+    /* Header buttons are filled, and hovering one clearly darkens it, towards
+       the text colour so it works in both themes (Web Awesome's own hover is
+       very subtle). */
+    /* Tighter than Web Awesome's default padding. */
+    header wa-button {
+      --wa-form-control-padding-inline: var(--wa-space-s);
+      --wa-form-control-height: 2.25em;
+    }
+
+    header wa-button::part(base):hover {
+      background-color: color-mix(
+        in oklab,
+        var(--wa-color-neutral-fill-normal),
+        var(--wa-color-neutral-on-normal) 12%
+      );
+    }
+
+    /* Web Awesome pins a button's badge to its corner, positioned by a
+       :has(wa-badge) rule that isn't re-evaluated when the badge is added
+       later, so it can end up at the page's corner instead. Show it inline
+       after the label. */
+    .snoozed-count {
+      position: static;
+      translate: none;
+      font-size: var(--wa-font-size-2xs);
+      box-sizing: border-box;
+      height: 1.6em;
+      min-width: 1.6em;
+      padding: 0 0.4em;
+      justify-content: center;
+    }
+
+    /* Trimmed to the digits' height, so they're centred in the circle
+       rather than sitting high, as digits have no descenders. */
+    .snoozed-count span {
+      display: block;
+      text-box: trim-both cap alphabetic;
     }
 
     .settings {
@@ -72,7 +124,7 @@ export class AppShell extends LitElement {
       pointer-events: none;
     }
 
-    /* The filter bar and lists, each a card of its own. */
+    /* The lists, each a card of its own. */
     .cards {
       display: flex;
       flex-direction: column;
@@ -231,7 +283,12 @@ export class AppShell extends LitElement {
       this.go({ view: route.view, context: event.detail.item.value });
 
     return html`<wa-dropdown @wa-select=${onSelect}>
-      <wa-button slot="trigger" appearance="plain" with-caret>
+      <wa-button
+        slot="trigger"
+        appearance="filled"
+        variant="neutral"
+        with-caret
+      >
         ${
           current?.icon
             ? html`<wa-icon slot="start" name=${current.icon}></wa-icon>`
@@ -262,7 +319,8 @@ export class AppShell extends LitElement {
     if (route.view == "settings") {
       return html`<header>
         <wa-button
-          appearance="plain"
+          appearance="filled"
+          variant="neutral"
           title="Back"
           @click=${() => this.go(this.store.homeRoute())}
         >
@@ -278,29 +336,36 @@ export class AppShell extends LitElement {
       ${
         route.view == "snoozed"
           ? html`<wa-button
-              appearance="plain"
+              appearance="filled"
+              variant="neutral"
               @click=${() => this.go({ ...route, view: "items" })}
             >
               <wa-icon slot="start" name="arrow_back"></wa-icon>
               Back
             </wa-button>`
           : html`<wa-button
-              appearance="plain"
+              appearance="filled"
+              variant="neutral"
               @click=${() => this.go({ ...route, view: "snoozed" })}
             >
               <wa-icon slot="start" name="snooze"></wa-icon>
               Snoozed
               ${
                 this.store.snoozedCount() > 0
-                  ? html`<wa-badge slot="end" pill variant="neutral"
-                      >${this.store.snoozedCount()}</wa-badge
+                  ? html`<wa-badge
+                      class="snoozed-count"
+                      slot="end"
+                      pill
+                      variant="neutral"
+                      ><span>${this.store.snoozedCount()}</span></wa-badge
                     >`
                   : nothing
               }
             </wa-button>`
       }
       <wa-button
-        appearance="plain"
+        appearance="filled"
+        variant="neutral"
         title="Refresh"
         ?loading=${refreshing}
         @click=${() => this.store.refresh()}
@@ -316,7 +381,8 @@ export class AppShell extends LitElement {
     let label = attention ? `Settings: ${attention}` : "Settings";
     return html`<span class="settings">
       <wa-button
-        appearance="plain"
+        appearance="filled"
+        variant="neutral"
         title=${label}
         @click=${() => this.go({ view: "settings", context: null })}
       >
@@ -358,7 +424,7 @@ export class AppShell extends LitElement {
   /** Buttons showing and hiding each kind of item. */
   private renderKinds() {
     let hidden = this.store.hiddenKinds();
-    return html`<div class="card kinds">
+    return html`<div class="kinds">
       ${ITEM_KINDS.map(({ kind, label, icon }) => {
         let shown = !hidden.includes(kind);
         let title = `${shown ? "Hide" : "Show"} ${label.toLowerCase()}`;
@@ -472,15 +538,19 @@ export class AppShell extends LitElement {
     return html`
       ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing}
       <div class="cards" @item-action=${this.onItemAction}>
-        ${this.renderKinds()} ${this.renderItems()}
+        ${this.renderItems()}
       </div>
     `;
   }
 
   render() {
+    let settings = this.state.route.view == "settings";
     return html`
-      ${this.renderUpdate()} ${this.renderHeader()} ${this.renderErrors()}
-      ${this.renderBody()}
+      ${this.renderUpdate()}
+      <div class="top">
+        ${this.renderHeader()} ${settings ? nothing : this.renderKinds()}
+      </div>
+      ${this.renderErrors()} ${this.renderBody()}
       <date-dialog></date-dialog>
     `;
   }

@@ -216,6 +216,7 @@ async fn searches_and_maps_items() {
             "id": "owner/repo#12",
             "name": "owner/repo#12",
             "url": "https://github.com/owner/repo/issues/12",
+            "icon": tributary::sources::github::ICON,
         }])
     );
     assert_eq!(issue["id"], "owner/other#3");

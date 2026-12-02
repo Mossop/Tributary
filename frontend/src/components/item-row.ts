@@ -57,13 +57,14 @@ export class ItemRow extends LitElement {
       display: flex;
       align-items: center;
       gap: var(--wa-space-m);
-      padding: var(--wa-space-s) var(--wa-space-m);
+      padding: var(--wa-space-xs) var(--wa-space-s);
     }
 
-    /* A related item, shown under its group's lead. */
+    /* A related item, shown under its group's lead, indented to line up
+       with the lead's title: the padding, icon and gap. */
     :host([nested]) {
       position: relative;
-      padding-left: calc(2 * var(--wa-space-m) + 24px);
+      padding-left: calc(var(--wa-space-s) + 24px + var(--wa-space-m));
     }
 
     /* A divider above it, starting at its indent. */
@@ -71,7 +72,7 @@ export class ItemRow extends LitElement {
       content: "";
       position: absolute;
       top: 0;
-      left: calc(2 * var(--wa-space-m) + 24px);
+      left: calc(var(--wa-space-s) + 24px + var(--wa-space-m));
       right: 0;
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
     }
@@ -102,6 +103,15 @@ export class ItemRow extends LitElement {
     .references {
       flex: 1;
       min-width: 0;
+    }
+
+    /* A little space between the title, description and references. */
+    .description {
+      margin-top: var(--wa-space-2xs);
+    }
+
+    .bottom {
+      margin-top: var(--wa-space-xs);
     }
 
     .title {
@@ -142,8 +152,25 @@ export class ItemRow extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    /* Reference badges with a URL are links. */
     .references a {
       color: inherit;
+      text-decoration: none;
+      border-radius: var(--wa-border-radius-m);
+    }
+
+    .references a:hover wa-tag {
+      text-decoration: underline;
+    }
+
+    .references a:focus-visible {
+      outline: var(--wa-focus-ring);
+      outline-offset: var(--wa-focus-ring-offset);
+    }
+
+    .tag-content img {
+      width: 1em;
+      height: 1em;
     }
 
     .actions,
@@ -382,24 +409,37 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The references with a name, linked when they have a URL. */
+  /** Badges for the references with a name, with their service's icon,
+   * linked when they have a URL. */
   private renderReferences() {
     return this.item.references
       .filter((reference) => reference.name)
-      .map((reference) =>
-        reference.url
+      .map((reference) => {
+        let icon = reference.icon ? parseIcon(reference.icon) : null;
+        let badge = html`<wa-tag size="s" variant="neutral">
+          <span class="tag-content">
+            ${
+              icon == null
+                ? nothing
+                : "symbol" in icon
+                  ? html`<wa-icon name=${icon.symbol}></wa-icon>`
+                  : html`<img src=${icon.url} alt="" />`
+            }
+            ${reference.name}
+          </span>
+        </wa-tag>`;
+        return reference.url
           ? html`<a
               href=${reference.url}
               target="_blank"
               rel="noopener noreferrer"
-              >${reference.name}</a
+              >${badge}</a
             >`
-          : html`<span>${reference.name}</span>`,
-      );
+          : badge;
+      });
   }
 
   render() {
-    let modified = new Date(this.item.modified);
     return html`
       ${this.renderIcon()}
       <div class="main">
@@ -407,15 +447,16 @@ export class ItemRow extends LitElement {
           <div class="text">
             <a
               class="title"
+              title=${this.item.title}
               href=${this.item.url}
               target="_blank"
               rel="noopener noreferrer"
               >${this.item.title}</a
             >
-            <div class="description">
-              ${
-                this.item.description
-                  ? linkify(this.item.description).map((part) =>
+            ${
+              this.item.description
+                ? html`<div class="description">
+                    ${linkify(this.item.description).map((part) =>
                       "url" in part
                         ? html`<a
                             href=${part.url}
@@ -424,30 +465,36 @@ export class ItemRow extends LitElement {
                             >${part.url}</a
                           >`
                         : part.text,
-                    )
-                  : nothing
-              }
-            </div>
+                    )}
+                  </div>`
+                : nothing
+            }
           </div>
           <div class="actions">${this.renderActions()}</div>
         </div>
-        <div class="bottom">
-          <div class="references">${this.renderReferences()}</div>
-          <div class="meta">
-            <span title=${absoluteTime(modified)}
-              >Updated ${relativeTime(modified, this.now)}</span
-            >
-            ${this.renderDue()}
-            ${
-              isQueuedLater(this.item, this.now)
-                ? html`<span>Queued for tomorrow</span>`
-                : nothing
-            }
-            ${this.snoozed ? this.renderSnoozedUntil() : nothing}
-          </div>
-        </div>
+        ${this.renderBottom()}
       </div>
     `;
+  }
+
+  /** The references beside the due date and queue or snooze state, if
+   * there are any. */
+  private renderBottom() {
+    let references = this.renderReferences();
+    let meta = [
+      this.renderDue(),
+      isQueuedLater(this.item, this.now)
+        ? html`<span>Queued for tomorrow</span>`
+        : nothing,
+      this.snoozed ? this.renderSnoozedUntil() : nothing,
+    ].filter((part) => part != nothing);
+    if (references.length == 0 && meta.length == 0) {
+      return nothing;
+    }
+    return html`<div class="bottom">
+      <div class="references">${references}</div>
+      <div class="meta">${meta}</div>
+    </div>`;
   }
 }
 

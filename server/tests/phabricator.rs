@@ -364,12 +364,14 @@ async fn lists_patches_waiting_for_my_review() {
                 "id": "D1",
                 "name": "D1",
                 "url": "https://phabricator.services.mozilla.com/D1",
+                "icon": tributary::sources::phabricator::ICON,
             },
             {
                 "source": "bugzilla",
                 "id": "1",
                 "name": "Bug 1",
                 "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+                "icon": tributary::sources::bugzilla::ICON,
             },
         ])
     );

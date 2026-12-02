@@ -155,6 +155,8 @@ export interface Reference {
   /** Human readable, e.g. "Bug 123". */
   name: string | null;
   url: string | null;
+  /** The service's icon: a URL or `symbol:<name>`. */
+  icon: string | null;
 }
 
 export type ServerEvent =
