@@ -322,6 +322,27 @@ finds them as links in free text. Currently:
    `server/tests/github.rs`). Give the source a configurable API base URL so
    tests can point it at the mock server.
 
+Also remember:
+
+- The source type ids test (`lists_offered_source_types` in `server/tests/settings.rs`)
+  lists every registered type in registry order; add the new one.
+- For a Google source, add its API URL to `GoogleConfig` in
+  `server/src/config.rs` (like `gmail_api_url`) and set it in
+  `server/tests/google.rs`'s test config. A new scope makes existing Google
+  accounts need reconnecting.
+- Document it in this README: the source list at the top and a paragraph
+  under "Source settings". Add the module to CLAUDE.md's server layout.
+- If it needs a new kind of account:
+  - Add a provider constant in `server/src/accounts.rs`.
+  - Add a `ProviderInfo` in `list_providers` in
+    `server/src/api/accounts_api.rs`.
+  - For token providers, add an add-account handler that validates the
+    token (usually through `save_token_account`) and route it in
+    `server/src/api/mod.rs` as `/accounts/<provider>`.
+  - Describe the account in this README under "Configuration".
+  - The settings page's token dialog needs no changes: without an
+    `api_url_placeholder` it simply requires the API URL.
+
 ## Development
 
 Run `mise tasks` to see all tasks. The main ones:

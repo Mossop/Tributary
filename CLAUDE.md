@@ -11,6 +11,20 @@ frontend in `frontend/`. See README.md for features and configuration.
   Keep task `sources` up to date when adding files the tasks depend on. Pass `-C <repo root>` rather
   than changing directory.
 - Version control is jujutsu (`jj`), colocated with git.
+- Rust is pinned to 1.100 in both `mise.toml` and the `Dockerfile` (keep them
+  in step). Older toolchains' `rust-objcopy` strips release proc-macro dylibs
+  in a way macOS 27's dyld rejects ("mis-aligned LINKEDIT string pool"), so
+  `mise run build:server` fails on them; don't downgrade.
+- Development: `dev:server` listens on 127.0.0.1:8081 with an empty
+  `static_dir`, and Vite serves the frontend on :8080 (the `public_url`) and
+  proxies `/api`. Browse :8080 in dev; `frontend/dist` is only for
+  production builds.
+- Docker: the `Dockerfile` builds dependencies with cargo-chef (pinned
+  version) in a layer of their own, so code-only changes reuse it. It's
+  deliberately not a `target` cache mount: CI's `type=gha` cache stores
+  layers, not cache mounts.
+- CI (`.github/workflows/ci.yml`) runs `lint` and `test`, then on pushes to
+  `main` builds and pushes `ghcr.io/<owner>/<repo>:latest`.
 
 ## Server layout (`server/src`)
 
@@ -30,6 +44,25 @@ frontend in `frontend/`. See README.md for features and configuration.
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
   only). `sources/references.rs` builds and finds item references, which
   group related items.
+  - The README's "Adding a source type" covers the contract: the
+    `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
+    `with_requested`, `without_created`), `SourceItem` fields, quick actions
+    and references.
+  - Per-item requests (timelines, messages, request lookups) run
+    concurrently, at most `ITEM_REQUESTS` at once, with
+    `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
+    items, not references: borrowed ones fail inside `async_trait` with
+    "FnOnce is not general enough".
+  - OAuth scopes are per provider for the whole registry. Adding a source type
+    with a new Google scope makes every existing Google account show "Needs
+    reconnecting" until it's connected again.
+  - Gmail lists conversations (`threads`), not messages. Item ids are thread
+    ids, and the quick actions modify the whole thread.
+  - Slack: the account's API URL must be the gateway's Slack MCP server.
+    Runlayer's "Slack (Deploy)" server only offers `send_message`, and
+    adding an account fails with "doesn't offer Slack search". Don't connect
+    to Slack's own MCP server by OAuth with another app's identity (e.g.
+    Claude's Slack app client id); that was ruled out.
 - `accounts.rs` — connected accounts in SQLite (`secret` is a Google refresh
   token or a GitHub access token and never leaves the server) and
   `Accounts`: Google access tokens, GitHub credentials, revocations and
@@ -45,7 +78,11 @@ frontend in `frontend/`. See README.md for features and configuration.
   0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
   one per schema change and never edit existing ones. Timestamps are epoch
   milliseconds. Query functions take `now` explicitly. Sorting lives in
-  `list_items`.
+  `list_items`: by due date (the override, else the source's) ascending, so
+  overdue items (longest overdue first) come before upcoming ones, then
+  undated ones by `modified` descending. `item_state` holds the user's
+  state per item: snooze, due override and `queued_for` (today/tomorrow).
+  Snoozing an item clears `queued_for`, and unsnoozing doesn't restore it.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items
   without `due` one counted from their `due_from` (requested), `created` or
@@ -76,6 +113,14 @@ frontend in `frontend/`. See README.md for features and configuration.
   page's hashed asset URLs with the server's `index.html` (checked on the
   activity tick; never fires in dev); `settings-form.ts` — pure helpers for the
   settings forms.
+- `app-shell` lays the items view out as cards: the kind filter bar (shift
+  or middle click shows only that kind), then a "Today" card and an
+  "Everything else" card. Each card is titled only when Today has items;
+  otherwise there's a single untitled list. Rows are keyed by item with
+  `repeat`, so state like an open menu stays with its item. Checkbox
+  dropdown items (the queue menu) bind `.checked=${live(..)}`, because
+  choosing one ticks it inside Web Awesome without Lit knowing. Choosing
+  the ticked queue choice clears it; there is no separate Clear item.
 - `components/` — `app-shell` (shell), `item-row`, `date-dialog`,
   `settings-page`, `context-dialog`, `source-dialog` (form generated from the
   source type's fields), `confirm-dialog` (asks before an action and shows its
@@ -113,3 +158,13 @@ frontend in `frontend/`. See README.md for features and configuration.
   "archive", and Phabricator's "Open in Lando" link.
 - Sources do not have configurable icons; a source defines its icon and items
   may optionally override it.
+- Not built yet: a Google Docs/Sheets/Slides source for comments assigned to
+  the user. Findings so far:
+  - Drive's `files.list` rejects `q=followup:assignedcomments` and
+    `followup:actionitems` with "Invalid Value" (tested 2026-11-26). Those
+    are web UI search operators only.
+  - Comments do expose `assigneeEmailAddress` (on replies too) and
+    `resolved`, but only through `comments.list`, one request per file, with
+    `fields` required.
+  - It would need the restricted `drive.readonly` scope.
+  - Still undecided: which files to check each poll.
