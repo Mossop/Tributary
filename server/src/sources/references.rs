@@ -3,14 +3,20 @@
 //! An item's references name what it is about, including the item itself
 //! (first, where the item can be referenced). Each is a `source` and an `id`
 //! within it: a bug is `bugzilla` `<id>`, a Phabricator revision `phab`
-//! `D<id>` and a GitHub issue or pull request `github` `<owner>/<repo>#<number>`
-//! (they share a number space). `bugzilla` refers to Mozilla's Bugzilla.
+//! `D<id>` and a GitHub issue `github_issue` or pull request `github_pr`
+//! `<owner>/<repo>#<number>`. `bugzilla` refers to Mozilla's Bugzilla.
 //! Known references also have a human readable name and a URL.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+// GitHub's Octicons (see `octicons/LICENSE`) in GitHub's neutral grey, since
+// a reference doesn't know whether what it names is open or closed.
+const GITHUB_ISSUE: &str = include_str!("octicons/issue-opened.svg");
+const GITHUB_PR: &str = include_str!("octicons/git-pull-request.svg");
+const GITHUB_NEUTRAL: &str = "#59636e";
 
 /// Something an item is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +48,7 @@ impl Reference {
     pub fn name(&self) -> Option<String> {
         match self.source.as_str() {
             "bugzilla" => Some(format!("Bug {}", self.id)),
-            "phab" | "github" => Some(self.id.clone()),
+            "phab" | "github_issue" | "github_pr" => Some(self.id.clone()),
             _ => None,
         }
     }
@@ -58,22 +64,26 @@ impl Reference {
                 "https://phabricator.services.mozilla.com/{}",
                 self.id
             )),
-            // GitHub redirects an issue URL to the pull request when the
-            // number is one.
-            "github" => {
+            "github_issue" => {
                 let (repo, number) = self.id.split_once('#')?;
                 Some(format!("https://github.com/{repo}/issues/{number}"))
+            }
+            "github_pr" => {
+                let (repo, number) = self.id.split_once('#')?;
+                Some(format!("https://github.com/{repo}/pull/{number}"))
             }
             _ => None,
         }
     }
 
-    /// The icon of the service it's in, the same as its source type's.
+    /// The icon of the service it's in, the same as its source type's, or
+    /// for GitHub the Octicon for an issue or pull request.
     pub fn icon(&self) -> Option<String> {
         let icon = match self.source.as_str() {
             "bugzilla" => super::bugzilla::ICON,
             "phab" => super::phabricator::ICON,
-            "github" => super::github::ICON,
+            "github_issue" => return Some(super::github::octicon(GITHUB_ISSUE, GITHUB_NEUTRAL)),
+            "github_pr" => return Some(super::github::octicon(GITHUB_PR, GITHUB_NEUTRAL)),
             _ => return None,
         };
         Some(icon.to_string())
@@ -98,9 +108,14 @@ pub fn phab(id: impl std::fmt::Display) -> Reference {
     Reference::new("phab", format!("D{id}"))
 }
 
-/// A GitHub issue or pull request in `owner/repo`.
-pub fn github(repo: &str, number: impl std::fmt::Display) -> Reference {
-    Reference::new("github", format!("{repo}#{number}"))
+/// A GitHub issue in `owner/repo`.
+pub fn github_issue(repo: &str, number: impl std::fmt::Display) -> Reference {
+    Reference::new("github_issue", format!("{repo}#{number}"))
+}
+
+/// A GitHub pull request in `owner/repo`.
+pub fn github_pr(repo: &str, number: impl std::fmt::Display) -> Reference {
+    Reference::new("github_pr", format!("{repo}#{number}"))
 }
 
 static BUGZILLA_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -113,7 +128,7 @@ static PHAB_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bhttps?://phabricator\.services\.mozilla\.com/D(\d+)\b").unwrap()
 });
 static GITHUB_URL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bhttps?://github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull)/(\d+)\b").unwrap()
+    Regex::new(r"(?i)\bhttps?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/(\d+)\b").unwrap()
 });
 /// GitHub's closing keywords followed by `#N`, `owner/repo#N` or an issue
 /// URL.
@@ -141,7 +156,12 @@ pub fn in_text(text: &str) -> Vec<Reference> {
         found.push((c.get(0).unwrap().start(), phab(&c[1])));
     }
     for c in GITHUB_URL.captures_iter(text) {
-        found.push((c.get(0).unwrap().start(), github(&c[1], &c[2])));
+        let reference = if c[2].eq_ignore_ascii_case("pull") {
+            github_pr(&c[1], &c[3])
+        } else {
+            github_issue(&c[1], &c[3])
+        };
+        found.push((c.get(0).unwrap().start(), reference));
     }
     found.sort_by_key(|(start, _)| *start);
     let mut references = Vec::new();
@@ -158,9 +178,9 @@ pub fn github_closing(text: &str, repo: &str) -> Vec<Reference> {
     for c in GITHUB_CLOSING.captures_iter(text) {
         let reference = match (c.get(1), c.get(2), c.get(3), c.get(4)) {
             (other, Some(number), _, _) => {
-                github(other.map_or(repo, |m| m.as_str()), number.as_str())
+                github_issue(other.map_or(repo, |m| m.as_str()), number.as_str())
             }
-            (_, _, Some(other), Some(number)) => github(other.as_str(), number.as_str()),
+            (_, _, Some(other), Some(number)) => github_issue(other.as_str(), number.as_str()),
             _ => continue,
         };
         push(&mut references, reference);
@@ -194,7 +214,11 @@ mod tests {
                 "Patch: https://phabricator.services.mozilla.com/D42 for \
                  https://github.com/owner/repo/issues/7 (also https://github.com/o/r.js/pull/8)"
             ),
-            [phab(42), github("owner/repo", 7), github("o/r.js", 8)]
+            [
+                phab(42),
+                github_issue("owner/repo", 7),
+                github_pr("o/r.js", 8)
+            ]
         );
     }
 
@@ -220,9 +244,9 @@ mod tests {
         assert_eq!(
             github_closing(text, "owner/repo"),
             [
-                github("owner/repo", 12),
-                github("other/repo", 3),
-                github("a/b", 4)
+                github_issue("owner/repo", 12),
+                github_issue("other/repo", 3),
+                github_issue("a/b", 4)
             ]
         );
         for keyword in [
@@ -230,7 +254,7 @@ mod tests {
         ] {
             assert_eq!(
                 github_closing(&format!("{keyword} #1"), "o/r"),
-                [github("o/r", 1)],
+                [github_issue("o/r", 1)],
                 "{keyword}"
             );
         }
@@ -252,8 +276,12 @@ mod tests {
             Some(super::super::phabricator::ICON)
         );
         assert_eq!(
-            github("o/r", 1).icon().as_deref(),
-            Some(super::super::github::ICON)
+            github_issue("o/r", 1).icon(),
+            Some(super::super::github::octicon(GITHUB_ISSUE, GITHUB_NEUTRAL))
+        );
+        assert_eq!(
+            github_pr("o/r", 1).icon(),
+            Some(super::super::github::octicon(GITHUB_PR, GITHUB_NEUTRAL))
         );
         assert_eq!(Reference::new("other", "x".into()).icon(), None);
         assert_eq!(
@@ -273,11 +301,19 @@ mod tests {
             )
         );
         assert_eq!(
-            describe(github("owner/repo", 7)),
+            describe(github_issue("owner/repo", 7)),
             (
                 "owner/repo#7".into(),
                 Some("owner/repo#7".into()),
                 Some("https://github.com/owner/repo/issues/7".into())
+            )
+        );
+        assert_eq!(
+            describe(github_pr("owner/repo", 8)),
+            (
+                "owner/repo#8".into(),
+                Some("owner/repo#8".into()),
+                Some("https://github.com/owner/repo/pull/8".into())
             )
         );
         assert_eq!(

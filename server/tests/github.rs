@@ -209,15 +209,23 @@ async fn searches_and_maps_items() {
             .starts_with("data:image/svg+xml,%3Csvg fill='%231a7f37' ")
     );
 
+    let mut reference = pr["references"][0].clone();
+    assert!(
+        reference["icon"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/svg+xml,%3Csvg fill='%2359636e' ")
+    );
+    reference.as_object_mut().unwrap().remove("icon");
+    assert_eq!(pr["references"].as_array().unwrap().len(), 1);
     assert_eq!(
-        pr["references"],
-        json!([{
-            "source": "github",
+        reference,
+        json!({
+            "source": "github_pr",
             "id": "owner/repo#12",
             "name": "owner/repo#12",
-            "url": "https://github.com/owner/repo/issues/12",
-            "icon": tributary::sources::github::ICON,
-        }])
+            "url": "https://github.com/owner/repo/pull/12",
+        })
     );
     assert_eq!(issue["id"], "owner/other#3");
     assert_eq!(issue["references"][0]["id"], "owner/other#3");

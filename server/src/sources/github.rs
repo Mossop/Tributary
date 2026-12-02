@@ -351,7 +351,7 @@ struct ErrorResponse {
 }
 
 /// Makes a `data:` URL for an Octicon SVG drawn in `color`.
-fn octicon(svg: &str, color: &str) -> String {
+pub(crate) fn octicon(svg: &str, color: &str) -> String {
     let svg = svg
         .trim()
         .replacen("<svg ", &format!("<svg fill=\"{color}\" "), 1);
@@ -401,7 +401,11 @@ impl Issue {
             Some(user) => format!("{repo} #{} · {kind} by {}", self.number, user.login),
             None => format!("{repo} #{} · {kind}", self.number),
         };
-        let mut refs = vec![references::github(&repo, self.number)];
+        let mut refs = vec![if self.pull_request.is_some() {
+            references::github_pr(&repo, self.number)
+        } else {
+            references::github_issue(&repo, self.number)
+        }];
         if self.pull_request.is_some() {
             let body = self.body.as_deref().unwrap_or_default();
             for reference in references::github_closing(body, &repo) {
@@ -474,7 +478,7 @@ mod tests {
     fn references_the_issue_and_what_a_pr_closes() {
         assert_eq!(
             issue("open", None).into_item().references,
-            [references::github("owner/repo", 1)]
+            [references::github_issue("owner/repo", 1)]
         );
         let closing = Issue {
             body: Some("Fixes #3 and closes other/thing#4. See #5.".into()),
@@ -483,9 +487,9 @@ mod tests {
         assert_eq!(
             closing.into_item().references,
             [
-                references::github("owner/repo", 1),
-                references::github("owner/repo", 3),
-                references::github("other/thing", 4)
+                references::github_pr("owner/repo", 1),
+                references::github_issue("owner/repo", 3),
+                references::github_issue("other/thing", 4)
             ]
         );
         // Issues' bodies don't close anything.
@@ -495,7 +499,7 @@ mod tests {
         };
         assert_eq!(
             mentioning.into_item().references,
-            [references::github("owner/repo", 1)]
+            [references::github_issue("owner/repo", 1)]
         );
     }
 

@@ -297,7 +297,8 @@ into a readable name, a link and their service's icon ("Bug 263547", its
 `show_bug.cgi` URL and Bugzilla's icon), shown as a badge; rows leave out
 references without a name. Use the helpers in
 `server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
-`<id>`), `phab` (id `D<id>`) and `github` (id `<owner>/<repo>#<number>`).
+`<id>`), `phab` (id `D<id>`), and `github_issue` and `github_pr` (id
+`<owner>/<repo>#<number>`).
 `references::in_text` finds them as links in free text. Currently:
 
 - Bugzilla bugs reference themselves.

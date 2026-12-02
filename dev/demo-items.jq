@@ -4,7 +4,8 @@
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
-def github(repo; number): {source: "github", id: "\(repo)#\(number)"};
+def github_issue(repo; number): {source: "github_issue", id: "\(repo)#\(number)"};
+def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
 
 [
   {
@@ -16,7 +17,7 @@ def github(repo; number): {source: "github", id: "\(repo)#\(number)"};
     modified: at(-30),
     description: "owner/repo #12 · PR by alice",
     due: at(-50),
-    references: [github("owner/repo"; 12), github("owner/repo"; 3)]
+    references: [github_pr("owner/repo"; 12), github_issue("owner/repo"; 3)]
   },
   {
     id: "issue",
@@ -26,7 +27,7 @@ def github(repo; number): {source: "github", id: "\(repo)#\(number)"};
     icon: "symbol:error",
     modified: at(-72),
     description: "owner/repo #3 · Issue",
-    references: [github("owner/repo"; 3)]
+    references: [github_issue("owner/repo"; 3)]
   },
   {
     id: "bug",
@@ -91,7 +92,7 @@ def github(repo; number): {source: "github", id: "\(repo)#\(number)"};
     modified: at(-1),
     description: "And a long description too, which should wrap onto further lines rather than being cut off, so there's some text here to show how that looks next to the buttons.",
     due: at(3),
-    references: [bug(1), bug(22), bug(333), bug(4444), bug(55555), bug(666666), phab(7), phab(88), github("owner/repo"; 99)]
+    references: [bug(1), bug(22), bug(333), bug(4444), bug(55555), bug(666666), phab(7), phab(88), github_issue("owner/repo"; 99)]
   },
   {
     id: "today",
