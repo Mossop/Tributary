@@ -196,12 +196,14 @@ impl PhabricatorSource {
     }
 }
 
-static TITLE_BUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*bug\s+(\d+)\b").unwrap());
-/// "Bug N" starting a title, with any punctuation after it (e.g. "Bug N:"
-/// or "Bug N -"), which is shown as a reference instead. Brackets aren't
-/// stripped, so they stay balanced.
-static TITLE_BUG_PREFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)^\s*bug\s+\d+\b[\s\p{Pd}\p{Po}]*").unwrap());
+static TITLE_BUG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:wip\b[\s\p{Pd}\p{Po}]*)?bug\s+(\d+)\b").unwrap());
+/// "Bug N" starting a title, after any "WIP:", with any punctuation after it
+/// (e.g. "Bug N:" or "Bug N -"), which is shown as a reference instead. The
+/// "WIP:" is kept. Brackets aren't stripped, so they stay balanced.
+static TITLE_BUG_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(\s*wip\b[\s\p{Pd}\p{Po}]*)?bug\s+\d+\b[\s\p{Pd}\p{Po}]*").unwrap()
+});
 
 /// The bug a revision is for: Mozilla's bug field, or else a title starting
 /// "Bug N".
@@ -229,7 +231,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         id: format!("D{}", revision.id),
         kind: ItemKind::Patch,
         title: TITLE_BUG_PREFIX
-            .replace(&revision.fields.title, "")
+            .replace(&revision.fields.title, "$1")
             .into_owned(),
         url: revision.fields.uri.clone(),
         icon: None,
@@ -587,6 +589,12 @@ mod tests {
             [references::phab(7), references::bugzilla(123)]
         );
 
+        r.fields.title = "WIP: Bug 124: Fix it".into();
+        assert_eq!(
+            item(&r, String::new()).references,
+            [references::phab(7), references::bugzilla(124)]
+        );
+
         // Mozilla's bug field wins over the title.
         r.fields.bug_id = Some(json!("456"));
         assert_eq!(
@@ -609,6 +617,9 @@ mod tests {
             ("Bug 123 — Fix it", "Fix it"),
             ("Bug 123, part 2: Fix it", "part 2: Fix it"),
             ("Bug 123 (part 2) Fix it", "(part 2) Fix it"),
+            ("WIP: Bug 123: Fix it", "WIP: Fix it"),
+            ("wip bug 123 - Fix it", "wip Fix it"),
+            ("WIPE: Bug 123: Fix it", "WIPE: Bug 123: Fix it"),
             ("Bug 1234x: Fix it", "Bug 1234x: Fix it"),
             ("Fix bug 123: properly", "Fix bug 123: properly"),
         ] {
