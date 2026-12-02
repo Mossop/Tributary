@@ -121,6 +121,36 @@ describe("item-row", () => {
     expect(link.rel).toBe("noopener noreferrer");
   });
 
+  it("doesn't show the item's reference to itself", async () => {
+    let item = makeItem();
+    let row = await render({
+      item: makeItem({
+        references: [
+          {
+            source: "github_pr",
+            id: "owner/repo#1",
+            name: "owner/repo#1",
+            url: item.url,
+            icon: null,
+          },
+          {
+            source: "github_issue",
+            id: "owner/repo#2",
+            name: "owner/repo#2",
+            url: "https://github.com/owner/repo/issues/2",
+            icon: null,
+          },
+        ],
+      }),
+    });
+    let references = row.shadowRoot!.querySelector(".references")!;
+    expect(
+      [...references.querySelectorAll("wa-tag")].map((c) =>
+        c.textContent!.trim(),
+      ),
+    ).toEqual(["owner/repo#2"]);
+  });
+
   it("links URLs in the description", async () => {
     let row = await render({
       item: makeItem({ description: "Notes: https://example.com/doc." }),

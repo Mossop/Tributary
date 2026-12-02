@@ -410,10 +410,11 @@ export class ItemRow extends LitElement {
   }
 
   /** Badges for the references with a name, with their service's icon,
-   * linked when they have a URL. */
+   * linked when they have a URL. The item's reference to itself, the one
+   * with its own URL, isn't shown. */
   private renderReferences() {
     return this.item.references
-      .filter((reference) => reference.name)
+      .filter((reference) => reference.name && reference.url != this.item.url)
       .map((reference) => {
         let icon = reference.icon ? parseIcon(reference.icon) : null;
         let badge = html`<wa-tag size="s" variant="neutral">
