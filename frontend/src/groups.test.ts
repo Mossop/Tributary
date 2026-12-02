@@ -4,8 +4,16 @@ import type { Item, ItemKind } from "./api.ts";
 import { groupItems } from "./groups.ts";
 import { makeItem } from "./test-helpers.ts";
 
+/** `references` are written `source:id`. */
 function item(id: string, kind: ItemKind, references: string[]): Item {
-  return makeItem({ id, kind, references });
+  return makeItem({
+    id,
+    kind,
+    references: references.map((reference) => {
+      let [source, refId] = reference.split(":");
+      return { source, id: refId ?? "", name: null, url: null };
+    }),
+  });
 }
 
 function ids(groups: Item[][]): string[][] {

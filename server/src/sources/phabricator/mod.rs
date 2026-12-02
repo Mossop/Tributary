@@ -197,6 +197,11 @@ impl PhabricatorSource {
 }
 
 static TITLE_BUG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*bug\s+(\d+)\b").unwrap());
+/// "Bug N" starting a title, with any punctuation after it (e.g. "Bug N:"
+/// or "Bug N -"), which is shown as a reference instead. Brackets aren't
+/// stripped, so they stay balanced.
+static TITLE_BUG_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*bug\s+\d+\b[\s\p{Pd}\p{Po}]*").unwrap());
 
 /// The bug a revision is for: Mozilla's bug field, or else a title starting
 /// "Bug N".
@@ -223,7 +228,9 @@ fn item(revision: &Revision, description: String) -> SourceItem {
     SourceItem {
         id: format!("D{}", revision.id),
         kind: ItemKind::Patch,
-        title: revision.fields.title.clone(),
+        title: TITLE_BUG_PREFIX
+            .replace(&revision.fields.title, "")
+            .into_owned(),
         url: revision.fields.uri.clone(),
         icon: None,
         modified: DateTime::from_timestamp(revision.fields.date_modified, 0).unwrap_or_default(),
@@ -572,23 +579,42 @@ mod tests {
     fn references_the_revision_and_its_bug() {
         let mut r = revision(ME, &[]);
         r.id = 7;
-        assert_eq!(item(&r, String::new()).references, ["phab:D7"]);
+        assert_eq!(item(&r, String::new()).references, [references::phab(7)]);
 
         r.fields.title = "Bug 123 - Fix it r=alice".into();
         assert_eq!(
             item(&r, String::new()).references,
-            ["phab:D7", "bugzilla:123"]
+            [references::phab(7), references::bugzilla(123)]
         );
 
         // Mozilla's bug field wins over the title.
         r.fields.bug_id = Some(json!("456"));
         assert_eq!(
             item(&r, String::new()).references,
-            ["phab:D7", "bugzilla:456"]
+            [references::phab(7), references::bugzilla(456)]
         );
         r.fields.bug_id = Some(json!(""));
         r.fields.title = "No bug here".into();
-        assert_eq!(item(&r, String::new()).references, ["phab:D7"]);
+        assert_eq!(item(&r, String::new()).references, [references::phab(7)]);
+    }
+
+    #[test]
+    fn strips_the_bug_from_titles() {
+        let mut r = revision(ME, &[]);
+        for (title, expected) in [
+            ("Bug 123: Fix it", "Fix it"),
+            ("bug 12345678 - Fix it r=alice", "Fix it r=alice"),
+            ("Bug 123 -Fix it", "Fix it"),
+            ("Bug 123 Fix it", "Fix it"),
+            ("Bug 123 — Fix it", "Fix it"),
+            ("Bug 123, part 2: Fix it", "part 2: Fix it"),
+            ("Bug 123 (part 2) Fix it", "(part 2) Fix it"),
+            ("Bug 1234x: Fix it", "Bug 1234x: Fix it"),
+            ("Fix bug 123: properly", "Fix bug 123: properly"),
+        ] {
+            r.fields.title = title.into();
+            assert_eq!(item(&r, String::new()).title, expected, "{title}");
+        }
     }
 
     fn transaction(kind: &str, at: i64, fields: serde_json::Value) -> Transaction {

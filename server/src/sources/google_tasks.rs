@@ -416,7 +416,10 @@ mod tests {
             "updated": "2026-11-20T10:00:00Z",
         }))
         .into_item("inbox", None);
-        assert_eq!(item.references, ["phab:D9", "bugzilla:42"]);
+        assert_eq!(
+            item.references,
+            [references::phab(9), references::bugzilla(42)]
+        );
     }
 
     #[test]

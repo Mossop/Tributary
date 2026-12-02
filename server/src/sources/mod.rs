@@ -104,11 +104,11 @@ pub struct SourceItem {
     /// [`SourceContext::wants_due_from`]. Ignored when `due` is set.
     #[serde(default)]
     pub due_from: Option<DateTime<Utc>>,
-    /// Identifiers of what the item is about, including itself, e.g.
-    /// `bugzilla:123`, `phab:D456` or `github:owner/repo:7` (see
-    /// [`references`]). Items sharing any are grouped in the dashboard.
+    /// What the item is about, including itself (first), e.g. bug 123 or
+    /// revision D456 (see [`references`]). Items sharing any are grouped in
+    /// the dashboard.
     #[serde(default)]
-    pub references: Vec<String>,
+    pub references: Vec<references::Reference>,
 }
 
 /// Something that can be done to an item directly from the dashboard.

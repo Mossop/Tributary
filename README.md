@@ -289,15 +289,20 @@ and `perform` isn't called. An item's
 `id` should contain whatever `perform` needs, e.g. `list/task` for Google
 Tasks.
 
-An item's `references` name what it's about, including itself; items
-sharing any are grouped, transitively. Use the helpers in
-`server/src/sources/references.rs`: `bugzilla:<id>` (Mozilla's Bugzilla),
-`phab:D<id>` and `github:<owner>/<repo>:<number>`. `references::in_text`
-finds them as links in free text. Currently:
+An item's `references` name what it's about, including itself (first);
+items sharing any are grouped, transitively, and each row lists its
+references. A reference is a `source` and an `id`, e.g. `bugzilla` and
+`263547`. `Reference::name` and `Reference::url` turn known ones into a
+readable name and a link ("Bug 263547" and its `show_bug.cgi` URL); rows
+leave out references without a name. Use the helpers in
+`server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
+`<id>`), `phab` (id `D<id>`) and `github` (id `<owner>/<repo>#<number>`).
+`references::in_text` finds them as links in free text. Currently:
 
 - Bugzilla bugs reference themselves.
 - Phabricator revisions reference themselves and their bug (Mozilla's bug
-  field, or a title starting "Bug N").
+  field, or a title starting "Bug N"). A leading "Bug N", and any
+  punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
 - Google tasks reference any Bugzilla, Phabricator or GitHub links in their

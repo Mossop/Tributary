@@ -9,6 +9,7 @@ use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
+use tributary::sources::references;
 
 use common::{TestApp, item, item_with_action, start, start_with, time, wait_for};
 
@@ -482,9 +483,33 @@ async fn link_actions_are_not_performed() {
 async fn items_carry_their_references() {
     let app = setup().await;
     let mut referencing = item("1", 1, None);
-    referencing.references = vec!["bugzilla:1".to_string(), "phab:D2".to_string()];
+    referencing.references = vec![
+        references::bugzilla(1),
+        references::phab(2),
+        references::Reference {
+            source: "other".into(),
+            id: "x".into(),
+        },
+    ];
     app.source("a").set_items(vec![referencing]);
     app.refresh("work").await;
     let items = app.get("/api/contexts/work/items").await;
-    assert_eq!(items[0]["references"], json!(["bugzilla:1", "phab:D2"]));
+    assert_eq!(
+        items[0]["references"],
+        json!([
+            {
+                "source": "bugzilla",
+                "id": "1",
+                "name": "Bug 1",
+                "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+            },
+            {
+                "source": "phab",
+                "id": "D2",
+                "name": "D2",
+                "url": "https://phabricator.services.mozilla.com/D2",
+            },
+            { "source": "other", "id": "x", "name": null, "url": null },
+        ])
+    );
 }

@@ -143,9 +143,18 @@ export interface Item {
   snoozed_until: string | null;
   snoozed_forever: boolean;
   actions: QuickAction[];
-  /** Identifiers of what the item is about, including itself, e.g.
-   * `bugzilla:123`. Items sharing one are shown together. */
-  references: string[];
+  /** What the item is about, including itself (first). Items sharing one
+   * are shown together. */
+  references: Reference[];
+}
+
+/** Something an item is about, e.g. bug 123. */
+export interface Reference {
+  source: string;
+  id: string;
+  /** Human readable, e.g. "Bug 123". */
+  name: string | null;
+  url: string | null;
 }
 
 export type ServerEvent =

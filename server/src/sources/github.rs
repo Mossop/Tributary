@@ -474,7 +474,7 @@ mod tests {
     fn references_the_issue_and_what_a_pr_closes() {
         assert_eq!(
             issue("open", None).into_item().references,
-            ["github:owner/repo:1"]
+            [references::github("owner/repo", 1)]
         );
         let closing = Issue {
             body: Some("Fixes #3 and closes other/thing#4. See #5.".into()),
@@ -483,9 +483,9 @@ mod tests {
         assert_eq!(
             closing.into_item().references,
             [
-                "github:owner/repo:1",
-                "github:owner/repo:3",
-                "github:other/thing:4"
+                references::github("owner/repo", 1),
+                references::github("owner/repo", 3),
+                references::github("other/thing", 4)
             ]
         );
         // Issues' bodies don't close anything.
@@ -493,7 +493,10 @@ mod tests {
             body: Some("Fixes #3".into()),
             ..issue("open", None)
         };
-        assert_eq!(mentioning.into_item().references, ["github:owner/repo:1"]);
+        assert_eq!(
+            mentioning.into_item().references,
+            [references::github("owner/repo", 1)]
+        );
     }
 
     fn event(kind: &str, at: u32, reviewer: Option<&str>, team: Option<&str>) -> TimelineEvent {

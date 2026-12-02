@@ -350,12 +350,29 @@ async fn lists_patches_waiting_for_my_review() {
         .find(|i| i["id"] == "D1")
         .unwrap();
     assert_eq!(item["kind"], "patch");
-    assert_eq!(item["title"], "Bug 1 - Change 1");
+    // The bug is shown as a reference instead.
+    assert_eq!(item["title"], "Change 1");
     assert_eq!(item["url"], "https://phab.test/D1");
     assert_eq!(item["modified"], "2023-11-14T22:13:21Z");
     assert_eq!(item["actions"], json!([]));
     // Its own id, and the bug from its title.
-    assert_eq!(item["references"], json!(["phab:D1", "bugzilla:1"]));
+    assert_eq!(
+        item["references"],
+        json!([
+            {
+                "source": "phab",
+                "id": "D1",
+                "name": "D1",
+                "url": "https://phabricator.services.mozilla.com/D1",
+            },
+            {
+                "source": "bugzilla",
+                "id": "1",
+                "name": "Bug 1",
+                "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+            },
+        ])
+    );
 }
 
 #[tokio::test]

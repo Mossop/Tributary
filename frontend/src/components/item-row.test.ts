@@ -57,7 +57,7 @@ describe("item-row", () => {
     expect(link.href).toBe("https://github.com/owner/repo/pull/1");
     expect(link.target).toBe("_blank");
 
-    expect(root.querySelector(".meta")!.textContent).toContain(
+    expect(root.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );
     expect(root.querySelector(".meta")!.textContent).toContain("Updated");
@@ -66,9 +66,39 @@ describe("item-row", () => {
 
   it("doesn't show the source name", async () => {
     let row = await render({ item: makeItem() });
-    expect(row.shadowRoot!.querySelector(".meta")!.textContent).not.toContain(
+    expect(row.shadowRoot!.querySelector(".main")!.textContent).not.toContain(
       "GitHub",
     );
+  });
+
+  it("shows references with a name, linked when they have a URL", async () => {
+    let row = await render({
+      item: makeItem({
+        references: [
+          {
+            source: "phab",
+            id: "D1",
+            name: "D1",
+            url: "https://phabricator.services.mozilla.com/D1",
+          },
+          { source: "local", id: "x", name: "Local", url: null },
+          { source: "other", id: "y", name: null, url: null },
+        ],
+      }),
+    });
+    let references = row.shadowRoot!.querySelector(".references")!;
+    expect(
+      [...references.children].map((c) => [c.localName, c.textContent]),
+    ).toEqual([
+      ["a", "D1"],
+      ["span", "Local"],
+    ]);
+    let link = references.querySelector("a")!;
+    expect(link.getAttribute("href")).toBe(
+      "https://phabricator.services.mozilla.com/D1",
+    );
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noopener noreferrer");
   });
 
   it("links URLs in the description", async () => {
@@ -76,7 +106,9 @@ describe("item-row", () => {
       item: makeItem({ description: "Notes: https://example.com/doc." }),
     });
     let description = row.shadowRoot!.querySelector(".description")!;
-    expect(description.textContent).toBe("Notes: https://example.com/doc.");
+    expect(description.textContent!.trim()).toBe(
+      "Notes: https://example.com/doc.",
+    );
     let link = description.querySelector("a")!;
     expect(link.getAttribute("href")).toBe("https://example.com/doc");
     expect(link.target).toBe("_blank");

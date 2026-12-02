@@ -1,26 +1,92 @@
 //! Reference identifiers, which the dashboard uses to group related items.
 //!
-//! An item's references name what it is about, including the item itself:
-//! a bug is `bugzilla:<id>`, a Phabricator revision `phab:D<id>` and a
-//! GitHub issue or pull request `github:<owner>/<repo>:<number>` (they share
-//! a number space). `bugzilla:` refers to Mozilla's Bugzilla.
+//! An item's references name what it is about, including the item itself
+//! (first, where the item can be referenced). Each is a `source` and an `id`
+//! within it: a bug is `bugzilla` `<id>`, a Phabricator revision `phab`
+//! `D<id>` and a GitHub issue or pull request `github` `<owner>/<repo>#<number>`
+//! (they share a number space). `bugzilla` refers to Mozilla's Bugzilla.
+//! Known references also have a human readable name and a URL.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
-pub fn bugzilla(id: impl std::fmt::Display) -> String {
-    format!("bugzilla:{id}")
+/// Something an item is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reference {
+    pub source: String,
+    pub id: String,
+}
+
+/// A reference along with its name and URL, as the API sends it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Described {
+    #[serde(flatten)]
+    pub reference: Reference,
+    pub name: Option<String>,
+    pub url: Option<String>,
+}
+
+impl Reference {
+    fn new(source: &str, id: String) -> Self {
+        Reference {
+            source: source.to_string(),
+            id,
+        }
+    }
+
+    /// A human readable name, e.g. "Bug 123".
+    pub fn name(&self) -> Option<String> {
+        match self.source.as_str() {
+            "bugzilla" => Some(format!("Bug {}", self.id)),
+            "phab" | "github" => Some(self.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Where to view what's referenced.
+    pub fn url(&self) -> Option<String> {
+        match self.source.as_str() {
+            "bugzilla" => Some(format!(
+                "https://bugzilla.mozilla.org/show_bug.cgi?id={}",
+                self.id
+            )),
+            "phab" => Some(format!(
+                "https://phabricator.services.mozilla.com/{}",
+                self.id
+            )),
+            // GitHub redirects an issue URL to the pull request when the
+            // number is one.
+            "github" => {
+                let (repo, number) = self.id.split_once('#')?;
+                Some(format!("https://github.com/{repo}/issues/{number}"))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn describe(self) -> Described {
+        Described {
+            name: self.name(),
+            url: self.url(),
+            reference: self,
+        }
+    }
+}
+
+pub fn bugzilla(id: impl std::fmt::Display) -> Reference {
+    Reference::new("bugzilla", id.to_string())
 }
 
 /// A Phabricator revision, by its number without the `D`.
-pub fn phab(id: impl std::fmt::Display) -> String {
-    format!("phab:D{id}")
+pub fn phab(id: impl std::fmt::Display) -> Reference {
+    Reference::new("phab", format!("D{id}"))
 }
 
 /// A GitHub issue or pull request in `owner/repo`.
-pub fn github(repo: &str, number: impl std::fmt::Display) -> String {
-    format!("github:{repo}:{number}")
+pub fn github(repo: &str, number: impl std::fmt::Display) -> Reference {
+    Reference::new("github", format!("{repo}#{number}"))
 }
 
 static BUGZILLA_URL: LazyLock<Regex> = LazyLock::new(|| {
@@ -45,15 +111,15 @@ static GITHUB_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Adds `reference` unless it's already there.
-pub fn push(references: &mut Vec<String>, reference: String) {
+pub fn push(references: &mut Vec<Reference>, reference: Reference) {
     if !references.contains(&reference) {
         references.push(reference);
     }
 }
 
 /// References found as links in free text, e.g. a task's notes.
-pub fn in_text(text: &str) -> Vec<String> {
-    let mut found: Vec<(usize, String)> = Vec::new();
+pub fn in_text(text: &str) -> Vec<Reference> {
+    let mut found: Vec<(usize, Reference)> = Vec::new();
     for c in BUGZILLA_URL.captures_iter(text) {
         found.push((c.get(0).unwrap().start(), bugzilla(&c[1])));
     }
@@ -73,7 +139,7 @@ pub fn in_text(text: &str) -> Vec<String> {
 
 /// The GitHub issues a pull request in `repo` says it closes, e.g.
 /// "Fixes #12".
-pub fn github_closing(text: &str, repo: &str) -> Vec<String> {
+pub fn github_closing(text: &str, repo: &str) -> Vec<Reference> {
     let mut references = Vec::new();
     for c in GITHUB_CLOSING.captures_iter(text) {
         let reference = match (c.get(1), c.get(2), c.get(3), c.get(4)) {
@@ -99,11 +165,11 @@ mod tests {
                 "See https://bugzilla.mozilla.org/show_bug.cgi?id=123 and \
                  http://bugzilla.mozilla.org/456, https://bugzil.la/789."
             ),
-            ["bugzilla:123", "bugzilla:456", "bugzilla:789"]
+            [bugzilla(123), bugzilla(456), bugzilla(789)]
         );
         assert_eq!(
             in_text("https://bugzilla.mozilla.org/show_bug.cgi?format=default&id=5#c3"),
-            ["bugzilla:5"]
+            [bugzilla(5)]
         );
     }
 
@@ -114,7 +180,7 @@ mod tests {
                 "Patch: https://phabricator.services.mozilla.com/D42 for \
                  https://github.com/owner/repo/issues/7 (also https://github.com/o/r.js/pull/8)"
             ),
-            ["phab:D42", "github:owner/repo:7", "github:o/r.js:8"]
+            [phab(42), github("owner/repo", 7), github("o/r.js", 8)]
         );
     }
 
@@ -129,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             in_text("https://bugzil.la/1 https://bugzilla.mozilla.org/1"),
-            ["bugzilla:1"]
+            [bugzilla(1)]
         );
     }
 
@@ -140,9 +206,9 @@ mod tests {
         assert_eq!(
             github_closing(text, "owner/repo"),
             [
-                "github:owner/repo:12",
-                "github:other/repo:3",
-                "github:a/b:4"
+                github("owner/repo", 12),
+                github("other/repo", 3),
+                github("a/b", 4)
             ]
         );
         for keyword in [
@@ -150,10 +216,46 @@ mod tests {
         ] {
             assert_eq!(
                 github_closing(&format!("{keyword} #1"), "o/r"),
-                ["github:o/r:1"],
+                [github("o/r", 1)],
                 "{keyword}"
             );
         }
         assert!(github_closing("See #5 and prefix #6", "o/r").is_empty());
+    }
+
+    #[test]
+    fn describes_references() {
+        let describe = |r: Reference| {
+            let d = r.describe();
+            (d.reference.id, d.name, d.url)
+        };
+        assert_eq!(
+            describe(bugzilla(263547)),
+            (
+                "263547".into(),
+                Some("Bug 263547".into()),
+                Some("https://bugzilla.mozilla.org/show_bug.cgi?id=263547".into())
+            )
+        );
+        assert_eq!(
+            describe(phab(42)),
+            (
+                "D42".into(),
+                Some("D42".into()),
+                Some("https://phabricator.services.mozilla.com/D42".into())
+            )
+        );
+        assert_eq!(
+            describe(github("owner/repo", 7)),
+            (
+                "owner/repo#7".into(),
+                Some("owner/repo#7".into()),
+                Some("https://github.com/owner/repo/issues/7".into())
+            )
+        );
+        assert_eq!(
+            describe(Reference::new("other", "x".into())),
+            ("x".into(), None, None)
+        );
     }
 }

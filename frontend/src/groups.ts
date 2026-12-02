@@ -24,9 +24,10 @@ export function groupItems(items: Item[]): Item[][] {
   let owner = new Map<string, number>();
   items.forEach((item, index) => {
     for (let reference of item.references) {
-      let other = owner.get(reference);
+      let key = `${reference.source}:${reference.id}`;
+      let other = owner.get(key);
       if (other == undefined) {
-        owner.set(reference, index);
+        owner.set(key, index);
       } else {
         // Keep the higher-placed item as the root, so a group's root is its
         // first member.

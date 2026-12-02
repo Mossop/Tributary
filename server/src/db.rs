@@ -8,6 +8,7 @@ use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::sources::references::{Described, Reference};
 use crate::sources::{ItemKind, QuickAction, SourceItem};
 
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
@@ -64,7 +65,7 @@ pub struct Item {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
     pub actions: Vec<QuickAction>,
-    pub references: Vec<String>,
+    pub references: Vec<Described>,
 }
 
 #[derive(FromRow)]
@@ -103,7 +104,13 @@ impl From<ItemRow> for Item {
             snoozed_until: row.snoozed_until.map(from_ms),
             snoozed_forever: row.snoozed_forever,
             actions: parse_actions(&row.actions),
-            references: serde_json::from_str(&row.refs).unwrap_or_default(),
+            // Rows from before references were structured don't parse; the
+            // next poll rewrites them.
+            references: serde_json::from_str::<Vec<Reference>>(&row.refs)
+                .unwrap_or_default()
+                .into_iter()
+                .map(Reference::describe)
+                .collect(),
         }
     }
 }

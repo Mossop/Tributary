@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
         assert_eq!(item.url, message.permalink);
         assert_eq!(item.created, Some(message.time));
-        assert_eq!(item.references, ["bugzilla:123"]);
+        assert_eq!(item.references, [references::bugzilla(123)]);
 
         let empty = Message {
             text: String::new(),

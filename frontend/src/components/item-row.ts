@@ -89,6 +89,21 @@ export class ItemRow extends LitElement {
       min-width: 0;
     }
 
+    /* The title and description beside the buttons, then the references
+       beside when it was updated and is due. */
+    .top,
+    .bottom {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-m);
+    }
+
+    .text,
+    .references {
+      flex: 1;
+      min-width: 0;
+    }
+
     .title {
       display: block;
       color: var(--wa-color-text-normal);
@@ -103,13 +118,23 @@ export class ItemRow extends LitElement {
       text-decoration: underline;
     }
 
+    .description,
+    .references,
+    .meta {
+      color: var(--wa-color-text-quiet);
+      font-size: var(--wa-font-size-s);
+    }
+
+    .references,
     .meta {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       gap: var(--wa-space-xs) var(--wa-space-s);
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
+    }
+
+    .meta {
+      justify-content: flex-end;
     }
 
     .description a {
@@ -117,8 +142,16 @@ export class ItemRow extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    .actions {
+    .references a {
+      color: inherit;
+    }
+
+    .actions,
+    .meta {
       flex: none;
+    }
+
+    .actions {
       display: flex;
     }
 
@@ -349,48 +382,71 @@ export class ItemRow extends LitElement {
     `;
   }
 
+  /** The references with a name, linked when they have a URL. */
+  private renderReferences() {
+    return this.item.references
+      .filter((reference) => reference.name)
+      .map((reference) =>
+        reference.url
+          ? html`<a
+              href=${reference.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              >${reference.name}</a
+            >`
+          : html`<span>${reference.name}</span>`,
+      );
+  }
+
   render() {
     let modified = new Date(this.item.modified);
     return html`
       ${this.renderIcon()}
       <div class="main">
-        <a
-          class="title"
-          href=${this.item.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          >${this.item.title}</a
-        >
-        <div class="meta">
-          ${
-            this.item.description
-              ? html`<span class="description"
-                  >${linkify(this.item.description).map((part) =>
-                    "url" in part
-                      ? html`<a
-                          href=${part.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          >${part.url}</a
-                        >`
-                      : part.text,
-                  )}</span
-                >`
-              : nothing
-          }
-          <span title=${absoluteTime(modified)}
-            >Updated ${relativeTime(modified, this.now)}</span
-          >
-          ${this.renderDue()}
-          ${
-            isQueuedLater(this.item, this.now)
-              ? html`<span>Queued for tomorrow</span>`
-              : nothing
-          }
-          ${this.snoozed ? this.renderSnoozedUntil() : nothing}
+        <div class="top">
+          <div class="text">
+            <a
+              class="title"
+              href=${this.item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              >${this.item.title}</a
+            >
+            <div class="description">
+              ${
+                this.item.description
+                  ? linkify(this.item.description).map((part) =>
+                      "url" in part
+                        ? html`<a
+                            href=${part.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            >${part.url}</a
+                          >`
+                        : part.text,
+                    )
+                  : nothing
+              }
+            </div>
+          </div>
+          <div class="actions">${this.renderActions()}</div>
+        </div>
+        <div class="bottom">
+          <div class="references">${this.renderReferences()}</div>
+          <div class="meta">
+            <span title=${absoluteTime(modified)}
+              >Updated ${relativeTime(modified, this.now)}</span
+            >
+            ${this.renderDue()}
+            ${
+              isQueuedLater(this.item, this.now)
+                ? html`<span>Queued for tomorrow</span>`
+                : nothing
+            }
+            ${this.snoozed ? this.renderSnoozedUntil() : nothing}
+          </div>
         </div>
       </div>
-      <div class="actions">${this.renderActions()}</div>
     `;
   }
 }

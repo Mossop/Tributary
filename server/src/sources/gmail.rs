@@ -430,7 +430,7 @@ mod tests {
         );
         assert_eq!(item.created.unwrap().timestamp(), 1_795_694_773);
         assert_eq!(item.modified.timestamp(), 1_795_698_373);
-        assert_eq!(item.references, ["bugzilla:42"]);
+        assert_eq!(item.references, [references::bugzilla(42)]);
         // Labels on any message count.
         let actions: Vec<_> = item.actions.into_iter().map(|a| a.id).collect();
         assert_eq!(actions, ["mark-read", "archive"]);
