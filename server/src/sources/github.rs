@@ -1,19 +1,19 @@
 //! Lists GitHub issues and pull requests matching a search query.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
+use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
 
 use super::{
-    Field, FieldKind, ITEM_REQUESTS, ItemKind, Source, SourceContext, SourceError, SourceItem,
-    SourceType, references,
+    Field, FieldKind, ItemKind, Source, SourceContext, SourceError, SourceItem, SourceType,
+    references,
 };
 use crate::accounts::{Accounts, GITHUB};
 
@@ -34,6 +34,10 @@ const ISSUE_OPEN: &str = include_str!("octicons/issue-opened.svg");
 const ISSUE_CLOSED: &str = include_str!("octicons/issue-closed.svg");
 const ISSUE_NOT_PLANNED: &str = include_str!("octicons/skip.svg");
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
+
+/// How many timelines to fetch at once. Fewer than other sources'
+/// `ITEM_REQUESTS`, as GitHub's secondary rate limits punish concurrency.
+const TIMELINE_REQUESTS: usize = 4;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GithubConfig {
@@ -155,7 +159,16 @@ pub struct GithubSource {
     /// Work out when reviews of pull requests were requested, which costs a
     /// call per pull request.
     due_from: bool,
+    /// When review of each pull request from the last fetch was requested,
+    /// by item id, with the pull request's `updated_at` then. Timelines are
+    /// only fetched again for pull requests that have changed since.
+    requested: Mutex<HashMap<String, Requested>>,
+    /// Until when GitHub asked us, with `retry-after`, not to make requests.
+    retry_after: Mutex<Option<DateTime<Utc>>>,
 }
+
+/// A pull request's `updated_at`, and when review of it was requested then.
+type Requested = (DateTime<Utc>, Option<DateTime<Utc>>);
 
 impl GithubSource {
     pub fn new(context: &SourceContext, config: GithubConfig) -> anyhow::Result<Self> {
@@ -165,10 +178,39 @@ impl GithubSource {
             account: config.account,
             query: config.query,
             due_from: context.wants_due_from,
+            requested: Mutex::default(),
+            retry_after: Mutex::default(),
         })
     }
 
+    /// Fails if GitHub asked us to wait, without making a request.
+    fn check_retry_after(&self) -> anyhow::Result<()> {
+        if let Some(until) = *self.retry_after.lock().unwrap()
+            && Utc::now() < until
+        {
+            bail!(rate_limited(until));
+        }
+        Ok(())
+    }
+
+    /// Remembers how long a failed response asked us to wait, if it did,
+    /// and fails if so.
+    fn note_retry_after(&self, response: &reqwest::Response) -> anyhow::Result<()> {
+        let seconds = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        if let Some(seconds) = seconds {
+            let until = Utc::now() + chrono::Duration::seconds(seconds);
+            *self.retry_after.lock().unwrap() = Some(until);
+            bail!(rate_limited(until));
+        }
+        Ok(())
+    }
+
     async fn search(&self) -> anyhow::Result<Vec<SourceItem>> {
+        self.check_retry_after()?;
         let (account, token) = self.accounts.token(&self.account, GITHUB, "GitHub").await?;
         let api_url = api_url(account.api_url.as_deref());
         let response = self
@@ -193,6 +235,7 @@ impl GithubSource {
             );
         }
         if !status.is_success() {
+            self.note_retry_after(&response)?;
             bail!("GitHub returned {}", error_message(status, response).await);
         }
         let body: SearchResponse = response
@@ -200,25 +243,38 @@ impl GithubSource {
             .await
             .context("unexpected response from GitHub")?;
 
-        let (api_url, token, account) = (&api_url, &token, &account);
-        stream::iter(body.items)
+        let previous = self.requested.lock().unwrap().clone();
+        let (api_url, token, account, previous) = (&api_url, &token, &account, &previous);
+        let items: Vec<SourceItem> = stream::iter(body.items)
             .map(|issue| async move {
-                let timeline = match (&issue.pull_request, self.due_from) {
-                    (Some(_), true) => Some(
-                        self.timeline(api_url, token, &issue.repository_url, issue.number)
-                            .await?,
-                    ),
-                    _ => None,
-                };
-                let mut item = issue.into_item();
-                if let Some(events) = timeline {
-                    item.due_from = review_requested_at(&events, &account.name);
+                if issue.pull_request.is_none() || !self.due_from {
+                    return anyhow::Ok(issue.into_item());
                 }
+                let (repository_url, number) = (issue.repository_url.clone(), issue.number);
+                let mut item = issue.into_item();
+                item.due_from = match previous.get(&item.id) {
+                    Some((updated, requested)) if *updated == item.modified => *requested,
+                    _ => {
+                        let events = self
+                            .timeline(api_url, token, &repository_url, number)
+                            .await?;
+                        review_requested_at(&events, &account.name)
+                    }
+                };
                 anyhow::Ok(item)
             })
-            .buffered(ITEM_REQUESTS)
+            .buffered(TIMELINE_REQUESTS)
             .try_collect()
-            .await
+            .await?;
+
+        if self.due_from {
+            *self.requested.lock().unwrap() = items
+                .iter()
+                .filter(|item| item.kind == ItemKind::Patch)
+                .map(|item| (item.id.clone(), (item.modified, item.due_from)))
+                .collect();
+        }
+        Ok(items)
     }
 
     /// The events on an issue or pull request, oldest first. `repository_url`
@@ -236,6 +292,8 @@ impl GithubSource {
             .unwrap_or(repository_url);
         let mut events = Vec::new();
         for page in 1..=TIMELINE_PAGES {
+            // Another timeline request may have been asked to wait.
+            self.check_retry_after()?;
             let response = self
                 .client
                 .get(format!("{api_url}/repos/{repo}/issues/{number}/timeline"))
@@ -245,6 +303,7 @@ impl GithubSource {
                 .await?;
             let status = response.status();
             if !status.is_success() {
+                self.note_retry_after(&response)?;
                 bail!("GitHub returned {}", error_message(status, response).await);
             }
             let page: Vec<TimelineEvent> = response
@@ -259,6 +318,13 @@ impl GithubSource {
         }
         Ok(events)
     }
+}
+
+fn rate_limited(until: DateTime<Utc>) -> String {
+    format!(
+        "GitHub rate limited requests; waiting until {} before trying again",
+        until.format("%H:%M:%S UTC")
+    )
 }
 
 /// Stops runaway paging of very long timelines.

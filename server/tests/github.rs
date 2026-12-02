@@ -260,6 +260,46 @@ async fn reports_api_errors() {
 }
 
 #[tokio::test]
+async fn waits_as_long_as_github_asks() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    Mock::given(method("GET"))
+        .and(path("/search/issues"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .insert_header("retry-after", "60")
+                .set_body_json(json!({
+                    "message": "You have exceeded a secondary rate limit",
+                })),
+        )
+        .mount(&github)
+        .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    let error = last_error(&app).await;
+    assert!(
+        error
+            .as_str()
+            .unwrap()
+            .starts_with("GitHub rate limited requests; waiting until "),
+        "{error}"
+    );
+
+    // Refreshing again within the minute doesn't ask GitHub.
+    app.refresh("default").await;
+    let searches = github
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/search/issues")
+        .count();
+    assert_eq!(searches, 1);
+    assert_eq!(last_error(&app).await, error);
+}
+
+#[tokio::test]
 async fn reports_malformed_responses() {
     let github = MockServer::start().await;
     let app = start().await;
@@ -407,6 +447,83 @@ async fn reviews_are_due_after_they_were_requested() {
     assert_eq!(issue["due"], Value::Null);
 }
 
+/// Mocks a search finding pull request 12, last updated at `updated_at`.
+async fn mock_pr_search(github: &MockServer, updated_at: &str) {
+    Mock::given(method("GET"))
+        .and(path("/search/issues"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [{
+            "number": 12,
+            "title": "Fix the thing",
+            "html_url": "https://github.com/owner/repo/pull/12",
+            "repository_url": "https://api.github.com/repos/owner/repo",
+            "updated_at": updated_at,
+            "user": { "login": "bob" },
+            "state": "open",
+            "pull_request": { "merged_at": null },
+        }]})))
+        .mount(github)
+        .await;
+}
+
+async fn timeline_requests(github: &MockServer) -> usize {
+    github
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/timeline"))
+        .count()
+}
+
+#[tokio::test]
+async fn fetches_timelines_again_only_for_changed_pull_requests() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_pr_search(&github, "2026-03-04T05:06:07Z").await;
+    Mock::given(method("GET"))
+        .and(path("/repos/owner/repo/issues/12/timeline"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "event": "review_requested",
+            "created_at": "2026-03-02T10:00:00Z",
+            "requested_reviewer": { "login": "alice" },
+        }])))
+        .mount(&github)
+        .await;
+    add_source_with(
+        &app,
+        &github,
+        "is:open",
+        json!({ "days": 2, "business_days": false, "from": "requested" }),
+    )
+    .await;
+
+    app.refresh("default").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(timeline_requests(&github).await, 1);
+    let items = app.get("/api/contexts/default/items").await;
+    assert_eq!(items[0]["due"], "2026-03-04T10:00:00Z");
+
+    // Once the pull request changes, its timeline is fetched again.
+    github.reset().await;
+    mock_user(&github, "secret").await;
+    mock_pr_search(&github, "2026-03-05T00:00:00Z").await;
+    Mock::given(method("GET"))
+        .and(path("/repos/owner/repo/issues/12/timeline"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "event": "review_requested",
+            "created_at": "2026-03-05T00:00:00Z",
+            "requested_reviewer": { "login": "alice" },
+        }])))
+        .mount(&github)
+        .await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(timeline_requests(&github).await, 1);
+    let items = app.get("/api/contexts/default/items").await;
+    assert_eq!(items[0]["due"], "2026-03-07T00:00:00Z");
+}
+
 #[tokio::test]
 async fn fetches_review_requests_concurrently() {
     let github = MockServer::start().await;
@@ -452,7 +569,8 @@ async fn fetches_review_requests_concurrently() {
 
     let started = std::time::Instant::now();
     app.refresh("default").await;
-    // One at a time would take 8 delays.
+    // Four at a time takes 2 delays; one at a time would take 8.
+    assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
     assert!(started.elapsed() < delay * 4, "{:?}", started.elapsed());
     assert_eq!(last_error(&app).await, Value::Null);
     let items = app.get("/api/contexts/default/items").await;
