@@ -151,6 +151,36 @@ describe("item-row", () => {
     ).toEqual(["owner/repo#2"]);
   });
 
+  it("doesn't show references to the other items in its group", async () => {
+    let row = await render({
+      item: makeItem({
+        references: [
+          {
+            source: "bugzilla",
+            id: "1",
+            name: "Bug 1",
+            url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+            icon: null,
+          },
+          {
+            source: "bugzilla",
+            id: "2",
+            name: "Bug 2",
+            url: "https://bugzilla.mozilla.org/show_bug.cgi?id=2",
+            icon: null,
+          },
+        ],
+      }),
+      groupUrls: ["https://bugzilla.mozilla.org/show_bug.cgi?id=1"],
+    });
+    let references = row.shadowRoot!.querySelector(".references")!;
+    expect(
+      [...references.querySelectorAll("wa-tag")].map((c) =>
+        c.textContent!.trim(),
+      ),
+    ).toEqual(["Bug 2"]);
+  });
+
   it("links URLs in the description", async () => {
     let row = await render({
       item: makeItem({ description: "Notes: https://example.com/doc." }),

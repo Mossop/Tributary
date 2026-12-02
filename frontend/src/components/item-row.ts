@@ -50,6 +50,9 @@ export class ItemRow extends LitElement {
   @property({ type: Boolean }) busy = false;
   /** Shown under a related item, as part of its group. */
   @property({ type: Boolean, reflect: true }) nested = false;
+  /** The URLs of the other items in its group, which its references to
+   * aren't shown. */
+  @property({ attribute: false }) groupUrls: string[] = [];
   @property({ attribute: false }) now = new Date();
 
   static styles = css`
@@ -410,11 +413,16 @@ export class ItemRow extends LitElement {
   }
 
   /** Badges for the references with a name, with their service's icon,
-   * linked when they have a URL. The item's reference to itself, the one
-   * with its own URL, isn't shown. */
+   * linked when they have a URL. References to the item itself, the one
+   * with its own URL, and to the other items in its group aren't shown. */
   private renderReferences() {
     return this.item.references
-      .filter((reference) => reference.name && reference.url != this.item.url)
+      .filter(
+        (reference) =>
+          reference.name &&
+          reference.url != this.item.url &&
+          !(reference.url && this.groupUrls.includes(reference.url)),
+      )
       .map((reference) => {
         let icon = reference.icon ? parseIcon(reference.icon) : null;
         let badge = html`<wa-tag size="s" variant="neutral">

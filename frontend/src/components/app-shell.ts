@@ -483,11 +483,12 @@ export class AppShell extends LitElement {
     }
     let now = new Date();
     let sourcesById = new Map(sources.map((s) => [s.id, s]));
-    let row = (item: Item, nested: boolean) =>
+    let row = (item: Item, nested: boolean, group: Item[]) =>
       html`<item-row
         .item=${item}
         .source=${sourcesById.get(item.source_id)}
         .now=${now}
+        .groupUrls=${group.filter((other) => other != item).map((other) => other.url)}
         ?snoozed=${snoozed}
         ?nested=${nested}
         ?busy=${this.state.busy.includes(itemKey(item))}
@@ -499,11 +500,13 @@ export class AppShell extends LitElement {
       repeat(
         groupItems(items),
         ([lead]) => itemKey(lead),
-        ([lead, ...related]) =>
-          html`<div class="group">
-            ${row(lead, false)}
-            ${repeat(related, itemKey, (item) => row(item, true))}
-          </div>`,
+        (group) => {
+          let [lead, ...related] = group;
+          return html`<div class="group">
+            ${row(lead, false, group)}
+            ${repeat(related, itemKey, (item) => row(item, true, group))}
+          </div>`;
+        },
       );
     let card = (items: Item[], title: string | null = null) =>
       html`<div class="card">
