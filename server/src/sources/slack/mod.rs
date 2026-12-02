@@ -212,8 +212,21 @@ fn item(message: &Message) -> SourceItem {
         due_from: None,
         // The raw text, which has the URLs that links hide.
         references: references::in_text(&message.text),
-        link: None,
+        link: app_link(&message.permalink),
     }
+}
+
+/// A Slack workspace URL, `https://<workspace>.slack.com/...` (the
+/// workspace may have several parts, as in `org.enterprise`), rewritten to
+/// `https://app.slack.com/...`, or None if it isn't one.
+fn app_link(url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(url).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https" || host == "app.slack.com" || !host.ends_with(".slack.com") {
+        return None;
+    }
+    url.set_host(Some("app.slack.com")).ok()?;
+    Some(url.into())
 }
 
 #[async_trait]
@@ -246,6 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn links_to_slack_through_the_app() {
+        assert_eq!(
+            app_link("https://mozilla.enterprise.slack.com/archives/C1/p1?thread_ts=1.2")
+                .as_deref(),
+            Some("https://app.slack.com/archives/C1/p1?thread_ts=1.2")
+        );
+        assert_eq!(app_link("https://app.slack.com/archives/C1/p1"), None);
+        assert_eq!(app_link("https://slack.com/archives/C1/p1"), None);
+        assert_eq!(app_link("https://notslack.com/archives/C1/p1"), None);
+        assert_eq!(app_link("not a url"), None);
+    }
+
+    #[test]
     fn maps_messages_to_items() {
         let message = Message {
             channel_id: "C1".into(),
@@ -261,6 +287,10 @@ mod tests {
         assert_eq!(item.title, "See the bug");
         assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
         assert_eq!(item.url, message.permalink);
+        assert_eq!(
+            item.link.as_deref(),
+            Some("https://app.slack.com/archives/C1/p1795694773642799")
+        );
         assert_eq!(item.created, Some(message.time));
         assert_eq!(item.references, [references::bugzilla(123)]);
 
