@@ -68,6 +68,14 @@ hide = true
 depends = ["install"]
 run = "mise watch --restart --skip-deps dev:frontend"
 
+[tasks.demo]
+description = "Run the dev servers against a fresh demo database of stub items, for trying out layouts"
+depends = ["demo:server", "watch:frontend"]
+
+[tasks."demo:server"]
+description = "Run the API server on :8081 against a fresh demo database of stub items"
+run = "bash dev/demo.sh"
+
 [tasks."test:server"]
 description = "Run server tests"
 run = "cargo test --manifest-path server/Cargo.toml"

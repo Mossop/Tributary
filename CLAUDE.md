@@ -7,7 +7,10 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 - Use mise tasks (`mise tasks`): `test`, `lint`, `fmt`, `build`, `dev` (both
   dev servers under `mise watch`), `dev:server`, `dev:frontend`,
-  `docker:build` (skipped when its `sources` are unchanged), `docker:run`.
+  `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
+  `demo` (the dev servers against a fresh `data/demo` database of stub items
+  from `dev/demo-items.jq`, seeded through the API by `dev/demo.sh`; for
+  trying out layouts).
   Keep task `sources` up to date when adding files the tasks depend on. Pass `-C <repo root>` rather
   than changing directory.
 - Version control is jujutsu (`jj`), colocated with git.

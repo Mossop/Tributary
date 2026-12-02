@@ -1,0 +1,138 @@
+# Items for the demo's stub source, showing off the item row's features.
+# Times are relative to now, so they read the same whenever it's run.
+
+def at(hours): (now | floor) + hours * 3600 | todate;
+def bug(id): {source: "bugzilla", id: "\(id)"};
+def phab(id): {source: "phab", id: "D\(id)"};
+def github(repo; number): {source: "github", id: "\(repo)#\(number)"};
+
+[
+  {
+    id: "overdue-pr",
+    kind: "patch",
+    title: "Fix the race between the scheduler and source restarts",
+    url: "https://github.com/owner/repo/pull/12",
+    icon: "symbol:merge",
+    modified: at(-30),
+    description: "owner/repo #12 · PR by alice",
+    due: at(-50),
+    references: [github("owner/repo"; 12), github("owner/repo"; 3)]
+  },
+  {
+    id: "issue",
+    kind: "issue",
+    title: "Scheduler sometimes polls a stopped source",
+    url: "https://github.com/owner/repo/issues/3",
+    icon: "symbol:error",
+    modified: at(-72),
+    description: "owner/repo #3 · Issue",
+    references: [github("owner/repo"; 3)]
+  },
+  {
+    id: "bug",
+    kind: "issue",
+    title: "Crash when opening a new window with a pinned tab",
+    url: "https://bugzilla.mozilla.org/show_bug.cgi?id=263547",
+    icon: "symbol:bug_report",
+    modified: at(-5),
+    description: "Bug 263547 · Firefox :: Tabbed Browser · NEW",
+    due: at(24 * 5),
+    references: [bug(263547)]
+  },
+  {
+    id: "revision",
+    kind: "patch",
+    title: "Don't restore pinned tabs into a closing window r=bob",
+    url: "https://phabricator.services.mozilla.com/D4242",
+    icon: "symbol:rate_review",
+    modified: at(-2),
+    description: "D4242 · by carol",
+    due: at(20),
+    actions: [
+      {
+        id: "lando",
+        label: "Open in Lando",
+        icon: "symbol:flight_takeoff",
+        url: "https://lando.moz.tools/D4242/"
+      }
+    ],
+    references: [phab(4242), bug(263547)]
+  },
+  {
+    id: "task-links",
+    kind: "task",
+    title: "Follow up on the review comments",
+    url: "https://tasks.google.com/",
+    modified: at(-26),
+    description: "Notes: see https://phabricator.services.mozilla.com/D4242 and the doc at https://example.com/a/rather/long/path/to/a/document.",
+    references: [phab(4242)]
+  },
+  {
+    id: "task-bare",
+    kind: "task",
+    title: "Book travel",
+    url: "https://tasks.google.com/",
+    modified: at(-200)
+  },
+  {
+    id: "task-unnamed-reference",
+    kind: "task",
+    title: "Has a reference without a name or URL, which isn't shown",
+    url: "https://tasks.google.com/",
+    modified: at(-8),
+    due: at(24 * 30),
+    references: [{source: "unknown", id: "x"}]
+  },
+  {
+    id: "long",
+    kind: "task",
+    title: "An item with a very long title that keeps going well past the width of the row so that it has to be truncated with an ellipsis",
+    url: "https://tasks.google.com/",
+    modified: at(-1),
+    description: "And a long description too, which should wrap onto further lines rather than being cut off, so there's some text here to show how that looks next to the buttons.",
+    due: at(3),
+    references: [bug(1), bug(22), bug(333), bug(4444), bug(55555), bug(666666), phab(7), phab(88), github("owner/repo"; 99)]
+  },
+  {
+    id: "today",
+    kind: "task",
+    title: "Queued for today",
+    url: "https://tasks.google.com/",
+    modified: at(-4),
+    description: "Shown in the Today card",
+    due: at(6)
+  },
+  {
+    id: "today-2",
+    kind: "issue",
+    title: "Also queued for today",
+    url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1900000",
+    icon: "symbol:bug_report",
+    modified: at(-48),
+    references: [bug(1900000)]
+  },
+  {
+    id: "tomorrow",
+    kind: "task",
+    title: "Queued for tomorrow",
+    url: "https://tasks.google.com/",
+    modified: at(-10)
+  },
+  {
+    id: "overridden",
+    kind: "task",
+    title: "Due date overridden",
+    url: "https://tasks.google.com/",
+    modified: at(-12),
+    description: "The source says it's due in a week",
+    due: at(24 * 7)
+  },
+  {
+    id: "snoozed",
+    kind: "task",
+    title: "Snoozed until next week",
+    url: "https://tasks.google.com/",
+    modified: at(-30),
+    description: "Shown in the snoozed view"
+  }
+]
