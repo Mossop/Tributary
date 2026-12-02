@@ -245,8 +245,8 @@ async fn reports_api_errors() {
     let app = start().await;
     Mock::given(method("GET"))
         .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
-            "message": "API rate limit exceeded",
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "message": "Validation Failed",
         })))
         .mount(&github)
         .await;
@@ -255,7 +255,7 @@ async fn reports_api_errors() {
     app.refresh("default").await;
     assert_eq!(
         last_error(&app).await,
-        "GitHub returned 403 Forbidden: API rate limit exceeded"
+        "GitHub returned 422 Unprocessable Entity: Validation Failed"
     );
 }
 

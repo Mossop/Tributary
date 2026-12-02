@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, TryStreamExt as _, stream};
@@ -193,20 +193,19 @@ impl GithubSource {
         Ok(())
     }
 
-    /// Remembers how long a failed response asked us to wait, if it did,
-    /// and fails if so.
-    fn note_retry_after(&self, response: &reqwest::Response) -> anyhow::Result<()> {
-        let seconds = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<i64>().ok());
-        if let Some(seconds) = seconds {
-            let until = Utc::now() + chrono::Duration::seconds(seconds);
-            *self.retry_after.lock().unwrap() = Some(until);
-            bail!(rate_limited(until));
+    /// Fails with an error for an unsuccessful response, first remembering
+    /// how long to wait if it was rate limited.
+    async fn fail(&self, response: reqwest::Response) -> anyhow::Error {
+        let status = response.status();
+        let headers = response.headers().clone();
+        let message = error_message(status, response).await;
+        match rate_limited_until(status, &headers, &message, Utc::now()) {
+            Some(until) => {
+                *self.retry_after.lock().unwrap() = Some(until);
+                anyhow!(rate_limited(until))
+            }
+            None => anyhow!("GitHub returned {message}"),
         }
-        Ok(())
     }
 
     async fn search(&self) -> anyhow::Result<Vec<SourceItem>> {
@@ -235,8 +234,7 @@ impl GithubSource {
             );
         }
         if !status.is_success() {
-            self.note_retry_after(&response)?;
-            bail!("GitHub returned {}", error_message(status, response).await);
+            return Err(self.fail(response).await);
         }
         let body: SearchResponse = response
             .json()
@@ -303,8 +301,7 @@ impl GithubSource {
                 .await?;
             let status = response.status();
             if !status.is_success() {
-                self.note_retry_after(&response)?;
-                bail!("GitHub returned {}", error_message(status, response).await);
+                return Err(self.fail(response).await);
             }
             let page: Vec<TimelineEvent> = response
                 .json()
@@ -318,6 +315,38 @@ impl GithubSource {
         }
         Ok(events)
     }
+}
+
+/// How long to wait when GitHub doesn't say but has rate limited us.
+const RATE_LIMIT_WAIT: chrono::Duration = chrono::Duration::minutes(1);
+
+/// When to try again after an unsuccessful response, if it was rate
+/// limited, following GitHub's advice: as long as `retry-after` says, else
+/// until `x-ratelimit-reset` if no requests remain, else a minute.
+fn rate_limited_until(
+    status: StatusCode,
+    headers: &HeaderMap,
+    message: &str,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<i64>().ok())
+    };
+    if let Some(seconds) = header(RETRY_AFTER.as_str()) {
+        return Some(now + chrono::Duration::seconds(seconds));
+    }
+    if header("x-ratelimit-remaining") == Some(0)
+        && let Some(reset) =
+            header("x-ratelimit-reset").and_then(|s| DateTime::from_timestamp(s, 0))
+    {
+        return Some(reset);
+    }
+    let limited = status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN && message.to_lowercase().contains("rate limit"));
+    limited.then(|| now + RATE_LIMIT_WAIT)
 }
 
 fn rate_limited(until: DateTime<Utc>) -> String {
@@ -613,6 +642,61 @@ mod tests {
         both.push(event("review_requested", 1, Some("me"), None));
         assert_eq!(review_requested_at(&both, "me"), day(1));
         assert_eq!(review_requested_at(&[], "me"), None);
+    }
+
+    #[test]
+    fn waits_as_long_as_rate_limits_say() {
+        let now = DateTime::from_timestamp(1_000_000, 0).unwrap();
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for (name, value) in pairs {
+                headers.insert(*name, HeaderValue::from_static(value));
+            }
+            headers
+        };
+        let until = |status, pairs: &[_], message| {
+            rate_limited_until(status, &headers(pairs), message, now)
+                .map(|until| (until - now).num_seconds())
+        };
+        let forbidden = StatusCode::FORBIDDEN;
+
+        assert_eq!(until(forbidden, &[("retry-after", "30")], ""), Some(30));
+        assert_eq!(
+            until(
+                forbidden,
+                &[
+                    ("x-ratelimit-remaining", "0"),
+                    ("x-ratelimit-reset", "1000600")
+                ],
+                ""
+            ),
+            Some(600)
+        );
+        assert_eq!(
+            until(
+                forbidden,
+                &[],
+                "403 Forbidden: You have exceeded a secondary rate limit"
+            ),
+            Some(60)
+        );
+        assert_eq!(until(StatusCode::TOO_MANY_REQUESTS, &[], ""), Some(60));
+        // Requests remaining means the reset doesn't matter.
+        assert_eq!(
+            until(
+                forbidden,
+                &[
+                    ("x-ratelimit-remaining", "10"),
+                    ("x-ratelimit-reset", "1000600")
+                ],
+                "403 Forbidden: Resource not accessible"
+            ),
+            None
+        );
+        assert_eq!(
+            until(StatusCode::NOT_FOUND, &[], "404 Not Found: Not Found"),
+            None
+        );
     }
 
     #[test]
