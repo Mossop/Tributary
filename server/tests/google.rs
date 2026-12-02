@@ -394,7 +394,7 @@ async fn fetches_tasks_from_one_list() {
     assert_eq!(items[0]["description"], "Some notes");
     assert_eq!(items[0]["due"], "2026-02-01T12:00:00Z");
     // Without a link, the item links to Google Tasks itself.
-    assert_eq!(items[0]["url"], "https://tasks.google.com/");
+    assert_eq!(items[0]["url"], "https://tasks.google.com/#t1");
     assert_eq!(items[1]["title"], "Second");
     assert_eq!(items[1]["url"], "https://tasks.google.com/task/t2");
     assert_eq!(items.as_array().unwrap().len(), 2);

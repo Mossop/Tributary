@@ -289,6 +289,13 @@ and `perform` isn't called. An item's
 `id` should contain whatever `perform` needs, e.g. `list/task` for Google
 Tasks.
 
+An item's `url` identifies it, so it must be unique to that item: the
+dashboard shows items with the same URL from several sources once, and
+snoozes, due date overrides and queueing apply to them all. Use the item's
+canonical URL, so that every source finds the same item at the same URL. If
+an item has no URL of its own, make one unique to it, e.g. by adding a
+fragment with its id to a generic page's URL (as Google Tasks does).
+
 An item's `references` name what it's about, including itself (first);
 items sharing any are grouped, transitively, and each row lists its
 references. A reference is a `source` and an `id`, e.g. `bugzilla` and

@@ -17,13 +17,12 @@ use crate::db::{self, Filter, Item};
 use crate::events::Event;
 use crate::settings;
 
-async fn find_item(ws: &Workspace, source_id: &str, item_id: &str) -> ApiResult<()> {
+/// The URL of an item, which its state is kept by.
+async fn find_item(ws: &Workspace, source_id: &str, item_id: &str) -> ApiResult<String> {
     find_source(ws, source_id).await?;
-    if db::item_exists(&ws.pool, source_id, item_id).await? {
-        Ok(())
-    } else {
-        Err(ApiError::NotFound(format!("unknown item `{item_id}`")))
-    }
+    db::item_url(&ws.pool, source_id, item_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item_id}`")))
 }
 
 async fn items(ws: &Workspace, context: &str, filter: Filter) -> ApiResult<Json<Vec<Item>>> {
@@ -93,8 +92,8 @@ pub async fn snooze_item(
     Path((source, item)): Path<(String, String)>,
     Json(body): Json<SnoozeBody>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::set_snooze(&ws.pool, &source, &item, body.until).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::set_snooze(&ws.pool, &url, body.until).await?;
     Ok(state_changed(&ws, source, item))
 }
 
@@ -102,8 +101,8 @@ pub async fn unsnooze_item(
     State(ws): State<AppState>,
     Path((source, item)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::clear_snooze(&ws.pool, &source, &item).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::clear_snooze(&ws.pool, &url).await?;
     Ok(state_changed(&ws, source, item))
 }
 
@@ -117,8 +116,8 @@ pub async fn set_due(
     Path((source, item)): Path<(String, String)>,
     Json(body): Json<DueBody>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::set_due_override(&ws.pool, &source, &item, Some(body.due)).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::set_due_override(&ws.pool, &url, Some(body.due)).await?;
     Ok(state_changed(&ws, source, item))
 }
 
@@ -126,8 +125,8 @@ pub async fn clear_due(
     State(ws): State<AppState>,
     Path((source, item)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::set_due_override(&ws.pool, &source, &item, None).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::set_due_override(&ws.pool, &url, None).await?;
     Ok(state_changed(&ws, source, item))
 }
 
@@ -142,8 +141,8 @@ pub async fn queue_item(
     Path((source, item)): Path<(String, String)>,
     Json(body): Json<QueueBody>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::set_queued_for(&ws.pool, &source, &item, Some(body.day)).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::set_queued_for(&ws.pool, &url, Some(body.day)).await?;
     Ok(state_changed(&ws, source, item))
 }
 
@@ -151,8 +150,8 @@ pub async fn unqueue_item(
     State(ws): State<AppState>,
     Path((source, item)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    find_item(&ws, &source, &item).await?;
-    db::set_queued_for(&ws.pool, &source, &item, None).await?;
+    let url = find_item(&ws, &source, &item).await?;
+    db::set_queued_for(&ws.pool, &url, None).await?;
     Ok(state_changed(&ws, source, item))
 }
 

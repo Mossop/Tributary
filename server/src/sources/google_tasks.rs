@@ -143,7 +143,11 @@ impl Task {
             id: format!("{list_id}/{}", self.id),
             kind: ItemKind::Task,
             title,
-            url: self.web_view_link.unwrap_or_else(|| TASKS_URL.to_string()),
+            // The URL identifies the item, so one without a link of its
+            // own gets a fragment to tell it apart from other tasks.
+            url: self
+                .web_view_link
+                .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id)),
             icon: None,
             modified: self.updated,
             // The Tasks API doesn't say when tasks were created.
@@ -398,7 +402,7 @@ mod tests {
         let item = task(json.clone()).into_item("shop", Some("Groceries"));
         assert_eq!(item.title, "(No title)");
         assert_eq!(item.description.as_deref(), Some("Groceries"));
-        assert_eq!(item.url, TASKS_URL);
+        assert_eq!(item.url, "https://tasks.google.com/#t1");
         assert_eq!(item.due, None);
 
         let mut with_notes = json;

@@ -134,6 +134,9 @@ pub enum Filter {
 /// first, earliest first: overdue ones, longest overdue first, then upcoming
 /// ones, soonest first. Then come items without a due date, most recently
 /// modified first.
+///
+/// Items are identified by their URL: when several sources yield the same
+/// one, only the copy that would be listed first is.
 pub async fn list_items(
     pool: &SqlitePool,
     source_ids: &[&str],
@@ -146,9 +149,16 @@ pub async fn list_items(
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.icon, i.description,
                i.modified, i.due, s.due_override, s.queued_for, s.snoozed_until,
                COALESCE(s.snoozed_forever, 0) AS snoozed_forever, i.actions, i.refs
-        FROM items i
-        LEFT JOIN item_state s ON s.source_id = i.source_id AND s.item_id = i.item_id
-        WHERE i.source_id IN (SELECT value FROM json_each(?1))
+        FROM (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY url
+                ORDER BY due IS NULL, due, modified DESC, source_id, item_id
+            ) AS copy
+            FROM items
+            WHERE source_id IN (SELECT value FROM json_each(?1))
+        ) i
+        LEFT JOIN item_state s ON s.url = i.url
+        WHERE i.copy = 1
           AND (COALESCE(s.snoozed_forever, 0) = 1 OR COALESCE(s.snoozed_until, 0) > ?2) = ?3
         ORDER BY COALESCE(s.due_override, i.due) IS NULL,
                  COALESCE(s.due_override, i.due),
@@ -165,14 +175,18 @@ pub async fn list_items(
     Ok(rows.into_iter().map(Item::from).collect())
 }
 
-pub async fn item_exists(pool: &SqlitePool, source_id: &str, item_id: &str) -> sqlx::Result<bool> {
-    let row: Option<(i64,)> =
-        sqlx::query_as("SELECT 1 FROM items WHERE source_id = ?1 AND item_id = ?2")
-            .bind(source_id)
-            .bind(item_id)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.is_some())
+/// The URL of a stored item, which its state is kept by, or None if there is
+/// no such item.
+pub async fn item_url(
+    pool: &SqlitePool,
+    source_id: &str,
+    item_id: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2")
+        .bind(source_id)
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await
 }
 
 /// The quick actions a stored item offers, or None if there is no such item.
@@ -302,26 +316,27 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
         .collect())
 }
 
-/// Snoozes an item until the given time, or forever if `until` is `None`.
-/// This takes it out of the today/tomorrow queue.
+// The user's state for items is kept by the item's URL, shared by every
+// source that yields it.
+
+/// Snoozes the item at `url` until the given time, or forever if `until` is
+/// `None`. This takes it out of the today/tomorrow queue.
 pub async fn set_snooze(
     pool: &SqlitePool,
-    source_id: &str,
-    item_id: &str,
+    url: &str,
     until: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         r#"
-        INSERT INTO item_state (source_id, item_id, snoozed_until, snoozed_forever)
-        VALUES (?1, ?2, ?3, ?4)
-        ON CONFLICT (source_id, item_id) DO UPDATE SET
+        INSERT INTO item_state (url, snoozed_until, snoozed_forever)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT (url) DO UPDATE SET
             snoozed_until = excluded.snoozed_until,
             snoozed_forever = excluded.snoozed_forever,
             queued_for = NULL
         "#,
     )
-    .bind(source_id)
-    .bind(item_id)
+    .bind(url)
     .bind(until.map(to_ms))
     .bind(until.is_none())
     .execute(pool)
@@ -329,61 +344,52 @@ pub async fn set_snooze(
     Ok(())
 }
 
-pub async fn clear_snooze(pool: &SqlitePool, source_id: &str, item_id: &str) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE item_state SET snoozed_until = NULL, snoozed_forever = 0
-        WHERE source_id = ?1 AND item_id = ?2
-        "#,
-    )
-    .bind(source_id)
-    .bind(item_id)
-    .execute(pool)
-    .await?;
+pub async fn clear_snooze(pool: &SqlitePool, url: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE item_state SET snoozed_until = NULL, snoozed_forever = 0 WHERE url = ?1")
+        .bind(url)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
-/// Sets (or with `None` clears) the user's override of an item's due date.
+/// Sets (or with `None` clears) the user's override of the due date of the
+/// item at `url`.
 pub async fn set_due_override(
     pool: &SqlitePool,
-    source_id: &str,
-    item_id: &str,
+    url: &str,
     due: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         r#"
-        INSERT INTO item_state (source_id, item_id, due_override)
-        VALUES (?1, ?2, ?3)
-        ON CONFLICT (source_id, item_id) DO UPDATE SET
+        INSERT INTO item_state (url, due_override)
+        VALUES (?1, ?2)
+        ON CONFLICT (url) DO UPDATE SET
             due_override = excluded.due_override
         "#,
     )
-    .bind(source_id)
-    .bind(item_id)
+    .bind(url)
     .bind(due.map(to_ms))
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// Queues an item for the day starting at `day`, or with `None` takes it out
-/// of the queue.
+/// Queues the item at `url` for the day starting at `day`, or with `None`
+/// takes it out of the queue.
 pub async fn set_queued_for(
     pool: &SqlitePool,
-    source_id: &str,
-    item_id: &str,
+    url: &str,
     day: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         r#"
-        INSERT INTO item_state (source_id, item_id, queued_for)
-        VALUES (?1, ?2, ?3)
-        ON CONFLICT (source_id, item_id) DO UPDATE SET
+        INSERT INTO item_state (url, queued_for)
+        VALUES (?1, ?2)
+        ON CONFLICT (url) DO UPDATE SET
             queued_for = excluded.queued_for
         "#,
     )
-    .bind(source_id)
-    .bind(item_id)
+    .bind(url)
     .bind(day.map(to_ms))
     .execute(pool)
     .await?;
@@ -400,12 +406,16 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap()
     }
 
+    fn url(id: &str) -> String {
+        format!("https://example.com/{id}")
+    }
+
     fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         SourceItem {
             id: id.to_string(),
             kind: ItemKind::Task,
             title: format!("Item {id}"),
-            url: format!("https://example.com/{id}"),
+            url: url(id),
             icon: None,
             modified: time(modified),
             created: None,
@@ -513,6 +523,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lists_items_several_sources_yield_once() {
+        let pool = connect_in_memory().await.unwrap();
+        let described = |description: &str, due| SourceItem {
+            description: Some(description.to_string()),
+            ..item("bug", 1, due)
+        };
+        replace_items(&pool, "a", &[described("Assigned", None)], time(1))
+            .await
+            .unwrap();
+        replace_items(
+            &pool,
+            "b",
+            &[described("Needinfo", Some(10)), item("other", 1, None)],
+            time(1),
+        )
+        .await
+        .unwrap();
+
+        // The copy listed first, the one due, stands for both.
+        let items = list_items(&pool, &["a", "b"], Filter::Active, time(1))
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].source_id, "b");
+        assert_eq!(items[0].description.as_deref(), Some("Needinfo"));
+        // Either source alone still lists its copy.
+        assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/bug"]);
+
+        // State is shared, so snoozing one copy snoozes both.
+        set_snooze(&pool, &url("bug"), None).await.unwrap();
+        assert_eq!(
+            ids(&pool, &["a", "b"], Filter::Active, 1).await,
+            ["b/other"]
+        );
+        assert_eq!(ids(&pool, &["a", "b"], Filter::Snoozed, 1).await, ["b/bug"]);
+        assert!(ids(&pool, &["a"], Filter::Active, 1).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn due_override_changes_order() {
         let pool = connect_in_memory().await.unwrap();
         replace_items(
@@ -523,7 +572,7 @@ mod tests {
         )
         .await
         .unwrap();
-        set_due_override(&pool, "a", "2", Some(time(5)))
+        set_due_override(&pool, &url("2"), Some(time(5)))
             .await
             .unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/2", "a/1"]);
@@ -534,7 +583,7 @@ mod tests {
         assert_eq!(items[0].due, None);
         assert_eq!(items[0].due_override, Some(time(5)));
 
-        set_due_override(&pool, "a", "2", None).await.unwrap();
+        set_due_override(&pool, &url("2"), None).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/1", "a/2"]);
     }
 
@@ -552,17 +601,17 @@ mod tests {
         };
         assert_eq!(queued_for().await, None);
 
-        set_queued_for(&pool, "a", "1", Some(time(2)))
+        set_queued_for(&pool, &url("1"), Some(time(2)))
             .await
             .unwrap();
         assert_eq!(queued_for().await, Some(time(2)));
         // Other state is kept.
-        set_due_override(&pool, "a", "1", Some(time(5)))
+        set_due_override(&pool, &url("1"), Some(time(5)))
             .await
             .unwrap();
         assert_eq!(queued_for().await, Some(time(2)));
 
-        set_queued_for(&pool, "a", "1", None).await.unwrap();
+        set_queued_for(&pool, &url("1"), None).await.unwrap();
         assert_eq!(queued_for().await, None);
     }
 
@@ -573,16 +622,16 @@ mod tests {
             .await
             .unwrap();
         for until in [Some(time(5)), None] {
-            set_queued_for(&pool, "a", "1", Some(time(1)))
+            set_queued_for(&pool, &url("1"), Some(time(1)))
                 .await
                 .unwrap();
-            set_snooze(&pool, "a", "1", until).await.unwrap();
+            set_snooze(&pool, &url("1"), until).await.unwrap();
             let snoozed = list_items(&pool, &["a"], Filter::Snoozed, time(2))
                 .await
                 .unwrap();
             assert_eq!(snoozed[0].queued_for, None, "snoozed until {until:?}");
             // Unsnoozing doesn't queue it again.
-            clear_snooze(&pool, "a", "1").await.unwrap();
+            clear_snooze(&pool, &url("1")).await.unwrap();
             let active = list_items(&pool, &["a"], Filter::Active, time(2))
                 .await
                 .unwrap();
@@ -601,7 +650,7 @@ mod tests {
         )
         .await
         .unwrap();
-        set_snooze(&pool, "a", "1", Some(time(5))).await.unwrap();
+        set_snooze(&pool, &url("1"), Some(time(5))).await.unwrap();
 
         assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await, ["a/2"]);
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 4).await, ["a/1"]);
@@ -640,14 +689,14 @@ mod tests {
         replace_items(&pool, "a", &[item("1", 1, None)], time(1))
             .await
             .unwrap();
-        set_snooze(&pool, "a", "1", None).await.unwrap();
+        set_snooze(&pool, &url("1"), None).await.unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 30).await.is_empty());
         let snoozed = list_items(&pool, &["a"], Filter::Snoozed, time(30))
             .await
             .unwrap();
         assert!(snoozed[0].snoozed_forever);
 
-        clear_snooze(&pool, "a", "1").await.unwrap();
+        clear_snooze(&pool, &url("1")).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 30).await, ["a/1"]);
         assert!(ids(&pool, &["a"], Filter::Snoozed, 30).await.is_empty());
     }
@@ -663,8 +712,8 @@ mod tests {
         )
         .await
         .unwrap();
-        set_snooze(&pool, "a", "1", None).await.unwrap();
-        set_due_override(&pool, "a", "2", Some(time(9)))
+        set_snooze(&pool, &url("1"), None).await.unwrap();
+        set_due_override(&pool, &url("2"), Some(time(9)))
             .await
             .unwrap();
 
@@ -690,7 +739,7 @@ mod tests {
 
         replace_items(&pool, "a", &[], time(3)).await.unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 3).await.is_empty());
-        assert!(!item_exists(&pool, "a", "2").await.unwrap());
+        assert_eq!(item_url(&pool, "a", "2").await.unwrap(), None);
     }
 
     #[tokio::test]

@@ -83,8 +83,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   milliseconds. Query functions take `now` explicitly. Sorting lives in
   `list_items`: by due date (the override, else the source's) ascending, so
   overdue items (longest overdue first) come before upcoming ones, then
-  undated ones by `modified` descending. `item_state` holds the user's
-  state per item: snooze, due override and `queued_for` (today/tomorrow).
+  undated ones by `modified` descending. An item's URL identifies it:
+  when several sources yield the same URL, `list_items` returns only the
+  copy that sorts first. `item_state` holds the user's state per URL, so
+  copies share it: snooze, due override and `queued_for` (today/tomorrow).
   Snoozing an item clears `queued_for`, and unsnoozing doesn't restore it.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items
