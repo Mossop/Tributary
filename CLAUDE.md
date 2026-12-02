@@ -26,8 +26,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   version) in a layer of their own, so code-only changes reuse it. It's
   deliberately not a `target` cache mount: CI's `type=gha` cache stores
   layers, not cache mounts.
-- CI (`.github/workflows/ci.yml`) runs `lint` and `test`, then on pushes to
-  `main` builds and pushes `ghcr.io/<owner>/<repo>:latest`.
+- CI (`.github/workflows/ci.yml`) runs `lint` and `test`. On pushes to
+  `main`, `docker-build` builds the image alongside them (using the `gha`
+  layer cache) and uploads it as an artifact, and once all three pass
+  `docker` loads it and pushes `ghcr.io/<owner>/<repo>:latest`.
 
 ## Server layout (`server/src`)
 
