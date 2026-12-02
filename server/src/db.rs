@@ -52,6 +52,8 @@ pub struct Item {
     pub kind: ItemKind,
     pub title: String,
     pub url: String,
+    /// What to link to instead of `url`, which identifies the item.
+    pub link: Option<String>,
     pub icon: Option<String>,
     pub description: Option<String>,
     pub modified: DateTime<Utc>,
@@ -75,6 +77,7 @@ struct ItemRow {
     kind: String,
     title: String,
     url: String,
+    link: Option<String>,
     icon: Option<String>,
     description: Option<String>,
     modified: i64,
@@ -95,6 +98,7 @@ impl From<ItemRow> for Item {
             kind: ItemKind::parse(&row.kind).unwrap_or(ItemKind::Task),
             title: row.title,
             url: row.url,
+            link: row.link,
             icon: row.icon,
             description: row.description,
             modified: from_ms(row.modified),
@@ -146,7 +150,7 @@ pub async fn list_items(
     let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
-        SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.icon, i.description,
+        SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
                i.modified, i.due, s.due_override, s.queued_for, s.snoozed_until,
                COALESCE(s.snoozed_forever, 0) AS snoozed_forever, i.actions, i.refs
         FROM (
@@ -220,9 +224,9 @@ pub async fn replace_items(
         sqlx::query(
             r#"
             INSERT OR REPLACE INTO items
-                (source_id, item_id, kind, title, url, icon, description, modified, due, actions,
-                 refs)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                (source_id, item_id, kind, title, url, link, icon, description, modified, due,
+                 actions, refs)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             "#,
         )
         .bind(source_id)
@@ -230,6 +234,7 @@ pub async fn replace_items(
         .bind(item.kind.as_str())
         .bind(&item.title)
         .bind(&item.url)
+        .bind(&item.link)
         .bind(&item.icon)
         .bind(&item.description)
         .bind(to_ms(item.modified))
@@ -424,6 +429,7 @@ mod tests {
             actions: Vec::new(),
             due_from: None,
             references: Vec::new(),
+            link: None,
         }
     }
 

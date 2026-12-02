@@ -82,8 +82,13 @@ pub struct SourceItem {
     pub id: String,
     pub kind: ItemKind,
     pub title: String,
-    /// Where to view the full details of the item.
+    /// Where to view the full details of the item. It identifies the item,
+    /// so it must be unique to it (see the README).
     pub url: String,
+    /// What the dashboard links to instead of `url`, if anything, e.g. `url`
+    /// through Google's account chooser.
+    #[serde(default)]
+    pub link: Option<String>,
     /// A custom icon for this item. When absent the source's icon is used.
     #[serde(default)]
     pub icon: Option<String>,

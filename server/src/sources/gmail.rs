@@ -15,6 +15,7 @@ use super::{
     SourceItem, SourceType, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
+use crate::google;
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png";
 /// Reading messages and changing their labels, which marking them read and
@@ -171,12 +172,14 @@ impl Thread {
         let refs = references::in_text(&format!("{subject}\n{snippet}"));
         let created = first.time();
         let modified = last.time();
+        let url = format!(
+            "https://mail.google.com/mail/?authuser={}#all/{}",
+            query_value(email),
+            self.id
+        );
         Some(SourceItem {
-            url: format!(
-                "https://mail.google.com/mail/?authuser={}#all/{}",
-                query_value(email),
-                self.id
-            ),
+            link: Some(google::account_chooser(email, &url)),
+            url,
             id: self.id,
             kind: ItemKind::Task,
             title: subject,

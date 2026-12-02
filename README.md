@@ -294,7 +294,10 @@ dashboard shows items with the same URL from several sources once, and
 snoozes, due date overrides and queueing apply to them all. Use the item's
 canonical URL, so that every source finds the same item at the same URL. If
 an item has no URL of its own, make one unique to it, e.g. by adding a
-fragment with its id to a generic page's URL (as Google Tasks does).
+fragment with its id to a generic page's URL (as Google Tasks does). To
+link somewhere other than the `url`, set `link`: Google items link through
+Google's account chooser (`google::account_chooser`) so they open as the
+right account.
 
 An item's `references` name what it's about, including itself (first);
 items sharing any are grouped, transitively, and each row lists its

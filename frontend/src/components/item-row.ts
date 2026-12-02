@@ -457,7 +457,7 @@ export class ItemRow extends LitElement {
             <a
               class="title"
               title=${this.item.title}
-              href=${this.item.url}
+              href=${this.item.link ?? this.item.url}
               target="_blank"
               rel="noopener noreferrer"
               >${this.item.title}</a

@@ -72,6 +72,7 @@ async fn items_are_filtered_by_context_and_sorted() {
             "kind": "task",
             "title": "Item 4",
             "url": "https://example.com/4",
+            "link": null,
             "icon": null,
             "description": null,
             "modified": "2026-01-01T00:00:00Z",

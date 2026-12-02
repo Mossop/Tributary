@@ -110,6 +110,7 @@ pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         actions: Vec::new(),
         due_from: None,
         references: Vec::new(),
+        link: None,
     }
 }
 

@@ -212,6 +212,7 @@ fn item(message: &Message) -> SourceItem {
         due_from: None,
         // The raw text, which has the URLs that links hide.
         references: references::in_text(&message.text),
+        link: None,
     }
 }
 

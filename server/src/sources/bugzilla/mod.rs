@@ -176,6 +176,7 @@ fn item(client: &Bugzilla, bug: &Bug, description: String) -> SourceItem {
         actions: Vec::new(),
         due_from: None,
         references: vec![references::bugzilla(bug.id)],
+        link: None,
     }
 }
 

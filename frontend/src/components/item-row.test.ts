@@ -69,6 +69,14 @@ describe("item-row", () => {
     expect(root.querySelector(".main")!.textContent).not.toContain("Updated");
   });
 
+  it("links to the item's link instead of its URL when it has one", async () => {
+    let link =
+      "https://accounts.google.com/AccountChooser?Email=me%40example.com";
+    let row = await render({ item: makeItem({ link }) });
+    let title = row.shadowRoot!.querySelector<HTMLAnchorElement>("a.title")!;
+    expect(title.getAttribute("href")).toBe(link);
+  });
+
   it("doesn't show the source name", async () => {
     let row = await render({ item: makeItem() });
     expect(row.shadowRoot!.querySelector(".main")!.textContent).not.toContain(

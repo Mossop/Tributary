@@ -131,7 +131,10 @@ export interface Item {
   id: string;
   kind: ItemKind;
   title: string;
+  /** Identifies the item: items with the same URL are the same item. */
   url: string;
+  /** What to link to instead of `url`, if anything. */
+  link: string | null;
   icon: string | null;
   description: string | null;
   modified: string;

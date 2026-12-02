@@ -12,7 +12,8 @@ use super::{
     Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceContext, SourceError,
     SourceItem, SourceType, references,
 };
-use crate::accounts::{Accounts, GOOGLE};
+use crate::accounts::{self, Accounts, GOOGLE};
+use crate::google;
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/tasks_48dp.png";
 /// Read and write access; writing is needed to complete tasks.
@@ -119,9 +120,9 @@ struct Task {
 }
 
 impl Task {
-    /// The item for a task in list `list_id`. `list_title` is given when
-    /// showing every list.
-    fn into_item(self, list_id: &str, list_title: Option<&str>) -> SourceItem {
+    /// The item for a task in list `list_id` of `email`'s tasks. `list_title`
+    /// is given when showing every list.
+    fn into_item(self, email: &str, list_id: &str, list_title: Option<&str>) -> SourceItem {
         let notes = self.notes.filter(|n| !n.trim().is_empty());
         let refs = references::in_text(&format!(
             "{}\n{}",
@@ -138,16 +139,18 @@ impl Task {
         } else {
             self.title
         };
+        // The URL identifies the item, so one without a link of its own gets a
+        // fragment to tell it apart from other tasks.
+        let url = self
+            .web_view_link
+            .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id));
         SourceItem {
             // Completing a task needs its list.
             id: format!("{list_id}/{}", self.id),
             kind: ItemKind::Task,
             title,
-            // The URL identifies the item, so one without a link of its
-            // own gets a fragment to tell it apart from other tasks.
-            url: self
-                .web_view_link
-                .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id)),
+            link: Some(google::account_chooser(email, &url)),
+            url,
             icon: None,
             modified: self.updated,
             // The Tasks API doesn't say when tasks were created.
@@ -300,11 +303,15 @@ impl GoogleTasksSource {
     async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
         let client = &self.client;
         let token = client.accounts.access_token(&client.account).await?;
+        let account = accounts::get_account(client.accounts.pool(), &client.account)
+            .await?
+            .ok_or_else(|| anyhow!("unknown account `{}`", client.account))?;
+        let email = account.name.as_str();
         if self.list != ALL_LISTS {
             let tasks = client.tasks(&token, &self.list).await?;
             return Ok(tasks
                 .into_iter()
-                .map(|t| t.into_item(&self.list, None))
+                .map(|t| t.into_item(email, &self.list, None))
                 .collect());
         }
         let mut items = Vec::new();
@@ -313,7 +320,7 @@ impl GoogleTasksSource {
             items.extend(
                 tasks
                     .into_iter()
-                    .map(|t| t.into_item(&list.id, Some(&list.title))),
+                    .map(|t| t.into_item(email, &list.id, Some(&list.title))),
             );
         }
         Ok(items)
@@ -379,13 +386,20 @@ mod tests {
             "updated": "2026-11-20T10:00:00.000Z",
             "webViewLink": "https://tasks.google.com/task/t1",
         }))
-        .into_item("inbox", None);
+        .into_item("me@example.com", "inbox", None);
         assert_eq!(item.id, "inbox/t1");
         assert_eq!(item.kind, ItemKind::Task);
         assert_eq!(item.actions.len(), 1);
         assert_eq!(item.actions[0].id, "complete");
         assert_eq!(item.title, "Buy milk");
         assert_eq!(item.url, "https://tasks.google.com/task/t1");
+        assert_eq!(
+            item.link.as_deref(),
+            Some(
+                "https://accounts.google.com/AccountChooser?Email=me%40example.com\
+                 &continue=https%3A%2F%2Ftasks.google.com%2Ftask%2Ft1"
+            )
+        );
         assert_eq!(item.description.as_deref(), Some("Semi-skimmed"));
         assert_eq!(item.modified.to_rfc3339(), "2026-11-20T10:00:00+00:00");
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-12-01T12:00:00+00:00");
@@ -399,7 +413,7 @@ mod tests {
             "title": "",
             "updated": "2026-11-20T10:00:00Z",
         });
-        let item = task(json.clone()).into_item("shop", Some("Groceries"));
+        let item = task(json.clone()).into_item("me@example.com", "shop", Some("Groceries"));
         assert_eq!(item.title, "(No title)");
         assert_eq!(item.description.as_deref(), Some("Groceries"));
         assert_eq!(item.url, "https://tasks.google.com/#t1");
@@ -407,7 +421,7 @@ mod tests {
 
         let mut with_notes = json;
         with_notes["notes"] = "Some notes".into();
-        let item = task(with_notes).into_item("shop", Some("Groceries"));
+        let item = task(with_notes).into_item("me@example.com", "shop", Some("Groceries"));
         assert_eq!(item.description.as_deref(), Some("Groceries · Some notes"));
     }
 
@@ -419,7 +433,7 @@ mod tests {
             "notes": "For https://bugzilla.mozilla.org/show_bug.cgi?id=42",
             "updated": "2026-11-20T10:00:00Z",
         }))
-        .into_item("inbox", None);
+        .into_item("me@example.com", "inbox", None);
         assert_eq!(
             item.references,
             [references::phab(9), references::bugzilla(42)]

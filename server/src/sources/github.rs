@@ -521,6 +521,7 @@ impl Issue {
             actions: Vec::new(),
             due_from: None,
             references: refs,
+            link: None,
         }
     }
 }

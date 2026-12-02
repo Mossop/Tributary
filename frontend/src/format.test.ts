@@ -20,6 +20,7 @@ function item(fields: Partial<Item> = {}): Item {
     kind: "task",
     title: "Item",
     url: "https://example.com",
+    link: null,
     icon: null,
     description: null,
     modified: "2026-01-01T00:00:00Z",

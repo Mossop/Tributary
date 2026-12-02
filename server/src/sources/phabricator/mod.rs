@@ -242,6 +242,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         actions: Vec::new(),
         due_from: None,
         references: refs,
+        link: None,
     }
 }
 

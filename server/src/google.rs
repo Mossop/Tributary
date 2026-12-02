@@ -155,9 +155,29 @@ impl GoogleClient {
     }
 }
 
+/// A link to `url` through Google's account chooser, so it opens as the
+/// account `email` whichever accounts the browser is signed in to.
+pub(crate) fn account_chooser(email: &str, url: &str) -> String {
+    let mut chooser = Url::parse("https://accounts.google.com/AccountChooser").unwrap();
+    chooser
+        .query_pairs_mut()
+        .append_pair("Email", email)
+        .append_pair("continue", url);
+    chooser.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_through_the_account_chooser() {
+        assert_eq!(
+            account_chooser("me@example.com", "https://tasks.google.com/task/t1?sa=6"),
+            "https://accounts.google.com/AccountChooser?Email=me%40example.com\
+             &continue=https%3A%2F%2Ftasks.google.com%2Ftask%2Ft1%3Fsa%3D6"
+        );
+    }
 
     fn client() -> GoogleClient {
         let config: GoogleConfig = serde_json::from_value(serde_json::json!({
