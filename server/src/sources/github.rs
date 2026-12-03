@@ -385,8 +385,15 @@ fn advised_wait(headers: &HeaderMap, now: DateTime<Utc>) -> Option<DateTime<Utc>
     None
 }
 
+/// The errors' messages, each once: GitHub repeats one for each place in
+/// the query it applies to.
 fn messages(errors: &[GraphqlError]) -> String {
-    let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+    let mut messages: Vec<&str> = Vec::new();
+    for error in errors {
+        if !messages.contains(&error.message.as_str()) {
+            messages.push(&error.message);
+        }
+    }
     if messages.is_empty() {
         "no results".to_string()
     } else {

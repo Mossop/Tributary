@@ -114,7 +114,8 @@ client_secret = "…"             # or set TRIBUTARY_GOOGLE__CLIENT_SECRET
 GitHub sources use a GitHub account added in the Accounts section of
 settings ("Add account" → GitHub) with a
 [personal access token](https://github.com/settings/tokens). For private
-repositories a classic token needs the `repo` scope; for organisations that
+repositories a classic token needs the `repo` scope, and `read:org` to see
+which teams were asked for reviews; for organisations that
 use SSO, also authorize the token for them ("Configure SSO" on the token);
 results from organisations it isn't authorized for are left out.
 For GitHub Enterprise, give its API URL, e.g.

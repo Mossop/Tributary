@@ -322,7 +322,11 @@ async fn reports_api_errors() {
     mock_search(
         &github,
         ResponseTemplate::new(200).set_body_json(json!({
-            "errors": [{ "message": "Something went wrong" }],
+            // Repeated for each place in the query it applies to.
+            "errors": [
+                { "message": "Something went wrong" },
+                { "message": "Something went wrong" },
+            ],
         })),
     )
     .await;
