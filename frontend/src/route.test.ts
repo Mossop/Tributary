@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseRoute, routeUrl } from "./route.ts";
+import { hidesSwitcher, parseRoute, routeUrl } from "./route.ts";
 
 describe("parseRoute", () => {
   it("parses context routes", () => {
@@ -39,5 +39,23 @@ describe("routeUrl", () => {
     );
     expect(routeUrl({ view: "items", context: "a b" })).toBe("/c/a%20b");
     expect(routeUrl({ view: "settings", context: null })).toBe("/settings");
+  });
+
+  it("keeps the context switcher hidden", () => {
+    expect(routeUrl({ view: "snoozed", context: "work" }, true)).toBe(
+      "/c/work/snoozed?switcher=hide",
+    );
+    expect(routeUrl({ view: "settings", context: null }, true)).toBe(
+      "/settings?switcher=hide",
+    );
+  });
+});
+
+describe("hidesSwitcher", () => {
+  it("reads the query", () => {
+    expect(hidesSwitcher("?switcher=hide")).toBe(true);
+    expect(hidesSwitcher("?a=b&switcher=hide")).toBe(true);
+    expect(hidesSwitcher("?switcher=show")).toBe(false);
+    expect(hidesSwitcher("")).toBe(false);
   });
 });

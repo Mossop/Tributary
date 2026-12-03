@@ -10,7 +10,7 @@ import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
 import type { Item } from "../api.ts";
-import { type Route, parseRoute, routeUrl } from "../route.ts";
+import { type Route, hidesSwitcher, parseRoute, routeUrl } from "../route.ts";
 import { groupItems } from "../groups.ts";
 import { splitToday } from "../queue.ts";
 import { ITEM_KINDS, visibleItems } from "../kinds.ts";
@@ -185,15 +185,18 @@ export class AppShell extends LitElement {
     }
   `;
 
+  /** `?switcher=hide` was in the URL the page loaded with. */
+  private hideSwitcher = hidesSwitcher(location.search);
+
   private onChange = () => {
     this.state = this.store.state;
     // Reflect a defaulted or redirected route (e.g. "/" -> "/c/work") in the
     // URL.
     let { route } = this.state;
-    let url = routeUrl(route);
+    let url = routeUrl(route, this.hideSwitcher);
     if (
       (route.context != null || route.view == "settings") &&
-      url != location.pathname
+      url != location.pathname + location.search
     ) {
       history.replaceState(null, "", url);
     }
@@ -228,7 +231,7 @@ export class AppShell extends LitElement {
   }
 
   private async go(route: Route) {
-    history.pushState(null, "", routeUrl(route));
+    history.pushState(null, "", routeUrl(route, this.hideSwitcher));
     await this.store.navigate(route);
   }
 
@@ -331,7 +334,7 @@ export class AppShell extends LitElement {
     }
     return html`<header>
       <img class="logo" src="/tributary.svg" alt="" />
-      ${this.renderContextSwitcher()}
+      ${this.hideSwitcher ? nothing : this.renderContextSwitcher()}
       <span class="spacer"></span>
       ${
         route.view == "snoozed"

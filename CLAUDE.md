@@ -122,7 +122,9 @@ frontend in `frontend/`. See README.md for features and configuration.
 ## Frontend layout (`frontend/src`)
 
 - `api.ts` — typed API client; `store.ts` — state, SSE subscription, activity
-  pings; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs;
+  pings; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs
+  (`?switcher=hide` hides the context switcher; `app-shell` reads it on
+  load and keeps it in the URLs it writes);
   `format.ts` — date helpers; `groups.ts` — groups items sharing
   references; `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
   start of the local day chosen; items whose day has started are today's

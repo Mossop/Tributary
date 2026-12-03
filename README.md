@@ -6,7 +6,8 @@ list, so you can see everything you need to do in one place.
 
 - **Contexts** are separate views (e.g. work and personal), each at its own URL
   (`/c/<context>`). Each source is shown in one or more contexts. A switcher in
-  the header moves between them.
+  the header moves between them; add `?switcher=hide` to the URL to hide it,
+  e.g. for a tab kept on one context.
 - Items are sorted with overdue ones first (longest overdue first), then
   those due later (soonest first), followed by the rest, most recently
   modified first.

@@ -3,7 +3,17 @@
  *   /c/<context>          items in a context
  *   /c/<context>/snoozed  snoozed items in a context
  *   /settings             contexts and sources
+ *
+ * Any of them may add `?switcher=hide` to hide the context switcher, e.g.
+ * for a tab kept on one context. It's kept while navigating.
  */
+
+const HIDE_SWITCHER = "switcher=hide";
+
+/** Whether a URL's query (`location.search`) hides the context switcher. */
+export function hidesSwitcher(search: string): boolean {
+  return new URLSearchParams(search).get("switcher") == "hide";
+}
 
 export type View = "items" | "snoozed" | "settings";
 
@@ -27,7 +37,12 @@ export function parseRoute(pathname: string): Route {
   };
 }
 
-export function routeUrl(route: Route): string {
+export function routeUrl(route: Route, hideSwitcher = false): string {
+  let url = routePath(route);
+  return hideSwitcher ? `${url}?${HIDE_SWITCHER}` : url;
+}
+
+function routePath(route: Route): string {
   if (route.view == "settings") {
     return "/settings";
   }
