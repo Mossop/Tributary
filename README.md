@@ -26,7 +26,10 @@ list, so you can see everything you need to do in one place.
   ends, until they're taken out of the queue (by choosing the ticked
   Today or Tomorrow again). Items queued for tomorrow stay
   in the main list until tomorrow, then move to today. Snoozing an item
-  takes it out of the queue.
+  takes it out of the queue. The Today and Everything else sections show
+  how many items they hold, and clicking a section's title collapses or
+  expands it; each context remembers which are collapsed. A section shown
+  on its own is never collapsed.
 - Some items have **quick actions**, such as marking a Google task complete,
   done straight from the list. The item's source is refreshed afterwards.
 - Sources are polled on their own schedule, more slowly while nobody is using

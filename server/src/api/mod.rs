@@ -35,6 +35,10 @@ pub fn router(workspace: AppState) -> Router {
             "/contexts/{context}/hidden-kinds",
             put(settings_api::set_hidden_kinds),
         )
+        .route(
+            "/contexts/{context}/collapsed-sections",
+            put(settings_api::set_collapsed_sections),
+        )
         .route("/contexts/{context}/items", get(items::context_items))
         .route("/contexts/{context}/snoozed", get(items::context_snoozed))
         .route("/contexts/{context}/refresh", post(items::refresh_context))

@@ -9,7 +9,7 @@ import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
-import type { Item } from "../api.ts";
+import type { Item, Section } from "../api.ts";
 import { type Route, hidesSwitcher, parseRoute, routeUrl } from "../route.ts";
 import { groupItems } from "../groups.ts";
 import { splitToday } from "../queue.ts";
@@ -143,12 +143,34 @@ export class AppShell extends LitElement {
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
     }
 
-    /* A list's title, when there's more than one list. */
+    /* A list's title, when there's more than one list. Clicking it
+       collapses or expands the list. */
     .card > h3 {
       margin: 0;
-      padding: var(--wa-space-s) var(--wa-space-m);
       font-size: var(--wa-font-size-m);
       font-weight: var(--wa-font-weight-semibold);
+    }
+
+    .card > h3 > .title {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-xs);
+      padding: var(--wa-space-s) var(--wa-space-m);
+    }
+
+    .card > h3 > button.title {
+      width: 100%;
+      border: none;
+      background: none;
+      color: inherit;
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .card > h3 .count {
+      color: var(--wa-color-text-quiet);
+      font-weight: var(--wa-font-weight-normal);
     }
 
     .kinds {
@@ -511,10 +533,41 @@ export class AppShell extends LitElement {
           </div>`;
         },
       );
-    let card = (items: Item[], title: string | null = null) =>
-      html`<div class="card">
-        ${title ? html`<h3>${title}</h3>` : nothing} ${groups(items)}
+    let card = (items: Item[]) =>
+      html`<div class="card">${groups(items)}</div>`;
+    // A titled list, collapsed or expanded by clicking its title. A list
+    // that's the only one can't be collapsed.
+    let collapsed = this.store.collapsedSections();
+    let section = (
+      items: Item[],
+      title: string,
+      section: Section,
+      only = false,
+    ) => {
+      let label = html`${title} <span class="count">${items.length}</span>`;
+      if (only) {
+        return html`<div class="card">
+          <h3><span class="title">${label}</span></h3>
+          ${groups(items)}
+        </div>`;
+      }
+      let isCollapsed = collapsed.includes(section);
+      return html`<div class="card">
+        <h3>
+          <button
+            class="title"
+            aria-expanded=${isCollapsed ? "false" : "true"}
+            @click=${() => this.store.toggleSection(section)}
+          >
+            <wa-icon
+              name=${isCollapsed ? "chevron_right" : "expand_more"}
+            ></wa-icon>
+            ${label}
+          </button>
+        </h3>
+        ${isCollapsed ? nothing : groups(items)}
       </div>`;
+    };
     if (snoozed) {
       return card(shown);
     }
@@ -523,9 +576,12 @@ export class AppShell extends LitElement {
     if (today.length == 0) {
       return card(rest);
     }
+    if (rest.length == 0) {
+      return section(today, "Today", "today", true);
+    }
     return html`
-      ${card(today, "Today")}
-      ${rest.length > 0 ? card(rest, "Everything else") : nothing}
+      ${section(today, "Today", "today")}
+      ${section(rest, "Everything else", "rest")}
     `;
   }
 

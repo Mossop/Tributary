@@ -5,6 +5,7 @@ import type {
   Context,
   Item,
   ItemKind,
+  Section,
   ServerEvent,
   Source,
   SourceType,
@@ -219,6 +220,40 @@ export class Store extends EventTarget {
       await api.setHiddenKinds(id, hidden);
     } catch (error) {
       setHidden(before);
+      this.fail(error);
+    }
+  }
+
+  /** The sections collapsed in the current context. */
+  collapsedSections(): Section[] {
+    let context = this.state.contexts.find(
+      (c) => c.id == this.state.route.context,
+    );
+    return context?.collapsed_sections ?? [];
+  }
+
+  /** Collapses or expands a section in the current context. The change is
+   * shown straight away and saved in the background. */
+  async toggleSection(section: Section) {
+    let id = this.state.route.context;
+    if (id == null) {
+      return;
+    }
+    let before = this.collapsedSections();
+    let after = before.includes(section)
+      ? before.filter((s) => s != section)
+      : [...before, section];
+    let setCollapsed = (collapsed: Section[]) =>
+      this.update({
+        contexts: this.state.contexts.map((c) =>
+          c.id == id ? { ...c, collapsed_sections: collapsed } : c,
+        ),
+      });
+    setCollapsed(after);
+    try {
+      await api.setCollapsedSections(id, after);
+    } catch (error) {
+      setCollapsed(before);
       this.fail(error);
     }
   }

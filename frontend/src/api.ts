@@ -11,9 +11,14 @@ export interface ContextSettings {
   icon: string | null;
 }
 
+/** A section of the items view: today's items, or everything else. */
+export type Section = "today" | "rest";
+
 export interface Context extends ContextSettings {
   /** Item kinds not shown in the context. */
   hidden_kinds: ItemKind[];
+  /** Sections of the items view shown collapsed. */
+  collapsed_sections: Section[];
 }
 
 export interface SourceStatus {
@@ -293,6 +298,15 @@ export function updateContext(id: string, context: ContextSettings) {
 /** Sets which item kinds a context hides. */
 export function setHiddenKinds(context: string, kinds: ItemKind[]) {
   return request<Context>("PUT", `${contextPath(context)}/hidden-kinds`, kinds);
+}
+
+/** Sets which sections a context shows collapsed. */
+export function setCollapsedSections(context: string, sections: Section[]) {
+  return request<Context>(
+    "PUT",
+    `${contextPath(context)}/collapsed-sections`,
+    sections,
+  );
 }
 
 export function deleteContext(id: string) {

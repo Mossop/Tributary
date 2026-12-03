@@ -20,6 +20,22 @@ pub struct Context {
     #[serde(default)]
     #[sqlx(json)]
     pub hidden_kinds: Vec<ItemKind>,
+    /// Sections of the items view shown collapsed. Changed with
+    /// [`set_collapsed_sections`]; ignored when creating or updating a
+    /// context.
+    #[serde(default)]
+    #[sqlx(json)]
+    pub collapsed_sections: Vec<Section>,
+}
+
+/// A section of a context's items view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Section {
+    /// Items queued for today.
+    Today,
+    /// Everything else, under Today.
+    Rest,
 }
 
 pub const DEFAULT_CONTEXT: &str = "default";
@@ -40,16 +56,21 @@ pub struct SourceRecord {
 }
 
 pub async fn list_contexts(pool: &SqlitePool) -> sqlx::Result<Vec<Context>> {
-    sqlx::query_as("SELECT id, name, icon, hidden_kinds FROM contexts ORDER BY position, rowid")
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(
+        "SELECT id, name, icon, hidden_kinds, collapsed_sections FROM contexts \
+         ORDER BY position, rowid",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn get_context(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Context>> {
-    sqlx::query_as("SELECT id, name, icon, hidden_kinds FROM contexts WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+    sqlx::query_as(
+        "SELECT id, name, icon, hidden_kinds, collapsed_sections FROM contexts WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Adds a context after the existing ones.
@@ -96,6 +117,21 @@ pub async fn set_hidden_kinds(
     Ok(result.rows_affected() > 0)
 }
 
+/// Sets which sections a context shows collapsed. Returns false if there
+/// was no context with `id`.
+pub async fn set_collapsed_sections(
+    pool: &SqlitePool,
+    id: &str,
+    sections: &[Section],
+) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE contexts SET collapsed_sections = ?1 WHERE id = ?2")
+        .bind(serde_json::to_string(sections).expect("sections serialize"))
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn delete_context(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let result = sqlx::query("DELETE FROM contexts WHERE id = ?1")
         .bind(id)
@@ -131,6 +167,7 @@ pub async fn ensure_default_context(pool: &SqlitePool) -> sqlx::Result<()> {
                 name: "Default".to_string(),
                 icon: None,
                 hidden_kinds: Vec::new(),
+                collapsed_sections: Vec::new(),
             },
         )
         .await?;
@@ -287,6 +324,7 @@ mod tests {
             name: id.to_uppercase(),
             icon: None,
             hidden_kinds: Vec::new(),
+            collapsed_sections: Vec::new(),
         }
     }
 
@@ -324,6 +362,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stores_collapsed_sections() {
+        let pool = connect_in_memory().await.unwrap();
+        insert_context(&pool, &context("work")).await.unwrap();
+        assert!(
+            set_collapsed_sections(&pool, "work", &[Section::Rest])
+                .await
+                .unwrap()
+        );
+
+        // Updating the rest of the context keeps them.
+        update_context(&pool, "work", &context("office"))
+            .await
+            .unwrap();
+        let office = get_context(&pool, "office").await.unwrap().unwrap();
+        assert_eq!(office.collapsed_sections, [Section::Rest]);
+
+        assert!(!set_collapsed_sections(&pool, "nope", &[]).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn default_context_created_only_when_empty() {
         let pool = connect_in_memory().await.unwrap();
         ensure_default_context(&pool).await.unwrap();
@@ -336,6 +394,7 @@ mod tests {
                 name: "Default".to_string(),
                 icon: None,
                 hidden_kinds: Vec::new(),
+                collapsed_sections: Vec::new(),
             }]
         );
     }

@@ -16,7 +16,7 @@ async fn creates_default_context() {
     let app = start().await;
     assert_eq!(
         app.get("/api/contexts").await,
-        json!([{ "id": "default", "name": "Default", "icon": null, "hidden_kinds": [] }])
+        json!([{ "id": "default", "name": "Default", "icon": null, "hidden_kinds": [], "collapsed_sections": [] }])
     );
 }
 
@@ -33,7 +33,7 @@ async fn creates_and_updates_contexts() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         body,
-        json!({ "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [] })
+        json!({ "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [] })
     );
 
     let (status, _) = app
@@ -48,8 +48,8 @@ async fn creates_and_updates_contexts() {
     assert_eq!(
         app.get("/api/contexts").await,
         json!([
-            { "id": "personal", "name": "Personal", "icon": null, "hidden_kinds": [] },
-            { "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [] },
+            { "id": "personal", "name": "Personal", "icon": null, "hidden_kinds": [], "collapsed_sections": [] },
+            { "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [] },
         ])
     );
 }
@@ -77,7 +77,7 @@ async fn contexts_remember_hidden_kinds() {
         .request(
             Method::PUT,
             "/api/contexts/default",
-            Some(json!({ "id": "default", "name": "Home", "hidden_kinds": [] })),
+            Some(json!({ "id": "default", "name": "Home", "hidden_kinds": [], "collapsed_sections": [] })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -99,6 +99,53 @@ async fn contexts_remember_hidden_kinds() {
         .request(
             Method::PUT,
             "/api/contexts/nope/hidden-kinds",
+            Some(json!([])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn contexts_remember_collapsed_sections() {
+    let app = start().await;
+    let mut events = app.workspace.events.subscribe();
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            "/api/contexts/default/collapsed-sections",
+            Some(json!(["rest", "today", "rest"])),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["collapsed_sections"], json!(["today", "rest"]));
+    assert_eq!(
+        events.try_recv().unwrap(),
+        tributary::events::Event::SettingsChanged
+    );
+
+    // Editing the context doesn't change them, even if the body has some.
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            "/api/contexts/default",
+            Some(json!({ "id": "default", "name": "Home", "collapsed_sections": [] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["collapsed_sections"], json!(["today", "rest"]));
+
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            "/api/contexts/default/collapsed-sections",
+            Some(json!(["bogus"])),
+        )
+        .await;
+    assert!(status.is_client_error());
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            "/api/contexts/nope/collapsed-sections",
             Some(json!([])),
         )
         .await;

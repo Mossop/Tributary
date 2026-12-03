@@ -12,7 +12,7 @@ use crate::accounts;
 use crate::db::{self, SourceStatus};
 use crate::due::{self, DefaultDue};
 use crate::events::Event;
-use crate::settings::{self, Context, SourceRecord};
+use crate::settings::{self, Context, Section, SourceRecord};
 use crate::sources::{Field, FieldKind, FieldOption, ItemKind, SourceType};
 
 fn settings_changed(ws: &Workspace) {
@@ -39,8 +39,10 @@ fn validate_context(body: Context) -> ApiResult<Context> {
             .icon
             .map(|i| i.trim().to_string())
             .filter(|i| !i.is_empty()),
-        // Set separately, with `set_hidden_kinds`.
+        // Set separately, with `set_hidden_kinds` and
+        // `set_collapsed_sections`.
         hidden_kinds: Vec::new(),
+        collapsed_sections: Vec::new(),
     };
     if !valid_slug(&context.id) {
         return Err(ApiError::BadRequest(
@@ -101,6 +103,20 @@ pub async fn set_hidden_kinds(
     kinds.sort_by_key(|k| k.as_str());
     kinds.dedup();
     settings::set_hidden_kinds(&ws.pool, &id, &kinds).await?;
+    settings_changed(&ws);
+    Ok(Json(find_context(&ws, &id).await?))
+}
+
+/// Sets which sections a context shows collapsed.
+pub async fn set_collapsed_sections(
+    State(ws): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut sections): Json<Vec<Section>>,
+) -> ApiResult<Json<Context>> {
+    find_context(&ws, &id).await?;
+    sections.sort();
+    sections.dedup();
+    settings::set_collapsed_sections(&ws.pool, &id, &sections).await?;
     settings_changed(&ws);
     Ok(Json(find_context(&ws, &id).await?))
 }

@@ -62,7 +62,15 @@ async function render(sources = [makeSource()]) {
   let store = { loadSettings: vi.fn(async () => {}) };
   Object.assign(page, {
     store: store as unknown as Store,
-    contexts: [{ id: "work", name: "Work", icon: null, hidden_kinds: [] }],
+    contexts: [
+      {
+        id: "work",
+        name: "Work",
+        icon: null,
+        hidden_kinds: [],
+        collapsed_sections: [],
+      },
+    ],
     sources,
     sourceTypes: [tasks],
     accounts: [account],

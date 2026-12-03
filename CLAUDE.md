@@ -135,7 +135,11 @@ frontend in `frontend/`. See README.md for features and configuration.
 - `app-shell` lays the items view out as cards: the kind filter bar (shift
   or middle click shows only that kind), then a "Today" card and an
   "Everything else" card. Each card is titled only when Today has items;
-  otherwise there's a single untitled list. Rows are keyed by item with
+  otherwise there's a single untitled list. Titles show the item count
+  and collapse or expand the card; the collapsed ones are saved per
+  context in `contexts.collapsed_sections` (`today`, `rest`), like
+  `hidden_kinds`. A card shown alone (Today with nothing else) is never
+  collapsed and its title isn't a toggle. Rows are keyed by item with
   `repeat`, so state like an open menu stays with its item. Checkbox
   dropdown items (the queue menu) bind `.checked=${live(..)}`, because
   choosing one ticks it inside Web Awesome without Lit knowing. Choosing

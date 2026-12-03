@@ -103,6 +103,16 @@ describe("api", () => {
     });
   });
 
+  it("sets collapsed sections", async () => {
+    let calls = mockFetch();
+    await api.setCollapsedSections("a b", ["today"]);
+    expect(calls[0]).toEqual({
+      method: "PUT",
+      url: "/api/contexts/a%20b/collapsed-sections",
+      body: ["today"],
+    });
+  });
+
   it("sends due overrides", async () => {
     let calls = mockFetch();
     await api.setDue(makeItem(), new Date("2026-02-01T09:00:00Z"));

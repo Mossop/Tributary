@@ -6,8 +6,20 @@ import { type EventSourceLike, Store } from "./store.ts";
 import { makeItem, makeSource, mockFetch } from "./test-helpers.ts";
 
 let contexts: Context[] = [
-  { id: "work", name: "Work", icon: "work", hidden_kinds: [] },
-  { id: "home", name: "Home", icon: null, hidden_kinds: [] },
+  {
+    id: "work",
+    name: "Work",
+    icon: "work",
+    hidden_kinds: [],
+    collapsed_sections: [],
+  },
+  {
+    id: "home",
+    name: "Home",
+    icon: null,
+    hidden_kinds: [],
+    collapsed_sections: [],
+  },
 ];
 
 let sourceTypes: SourceType[] = [
@@ -208,6 +220,42 @@ describe("Store", () => {
     expect(calls.map((c) => c.body)).toEqual([["issue"], ["task", "patch"]]);
   });
 
+  it("collapses sections in the current context", async () => {
+    routes();
+    await store.start(work);
+    expect(store.collapsedSections()).toEqual([]);
+
+    let calls = routes();
+    let done = store.toggleSection("rest");
+    // Shown straight away, before the server replies.
+    expect(store.collapsedSections()).toEqual(["rest"]);
+    await done;
+    await store.toggleSection("today");
+    await store.toggleSection("rest");
+    expect(store.collapsedSections()).toEqual(["today"]);
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["PUT", "/api/contexts/work/collapsed-sections", ["rest"]],
+      ["PUT", "/api/contexts/work/collapsed-sections", ["rest", "today"]],
+      ["PUT", "/api/contexts/work/collapsed-sections", ["today"]],
+    ]);
+    // Other contexts are unaffected.
+    expect(store.state.contexts[1].collapsed_sections).toEqual([]);
+  });
+
+  it("undoes a section change the server rejects", async () => {
+    routes();
+    await store.start(work);
+    routes({
+      "PUT /api/contexts/work/collapsed-sections": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.toggleSection("today");
+    expect(store.collapsedSections()).toEqual([]);
+    expect(store.state.error).toBe("database error");
+  });
+
   it("notices a new build of the frontend", async () => {
     routes();
     await store.start(work);
@@ -378,7 +426,13 @@ describe("Store", () => {
     await store.start(work);
 
     let renamed = [
-      { id: "office", name: "Office", icon: null, hidden_kinds: [] },
+      {
+        id: "office",
+        name: "Office",
+        icon: null,
+        hidden_kinds: [],
+        collapsed_sections: [],
+      },
       contexts[1],
     ];
     let calls = routes({ "GET /api/contexts": renamed });
