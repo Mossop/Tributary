@@ -198,6 +198,51 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
 }
 
 #[tokio::test]
+async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    let with = |id, attachments: Value| {
+        let mut bug = bug(id, json!([]));
+        bug["attachments"] = attachments;
+        bug
+    };
+    let revision = |creator: &str, obsolete: u8| {
+        json!({
+            "content_type": "text/x-phabricator-request",
+            "creator": creator,
+            "creator_detail": {},
+            "is_obsolete": obsolete,
+        })
+    };
+    let bugs = json!([
+        with(1, json!([revision(ME, 0)])),
+        // Abandoned.
+        with(2, json!([revision(ME, 1)])),
+        // Someone else's.
+        with(3, json!([revision("other@example.com", 0)])),
+        // Not a revision.
+        with(
+            4,
+            json!([{ "content_type": "text/plain", "creator": ME, "is_obsolete": 0 }]),
+        ),
+        with(5, json!([])),
+        with(6, json!([revision(ME, 1), revision(ME, 0)])),
+    ]);
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", "assigned_to"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": bugs })))
+        .mount(&bugzilla)
+        .await;
+
+    add_source(&app, &bugzilla, "assigned").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    let mut ids: Vec<_> = items(&app).await.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    assert_eq!(ids, ["2", "3", "4", "5"]);
+}
+
+#[tokio::test]
 async fn lists_bugs_with_a_flag_requested_of_me() {
     let bugzilla = MockServer::start().await;
     let app = start().await;
@@ -467,7 +512,8 @@ async fn bugs_can_be_due_after_they_were_created() {
         .and(query_param("f1", "assigned_to"))
         .and(query_param(
             "include_fields",
-            "id,summary,status,product,component,creation_time,last_change_time",
+            "id,summary,status,product,component,creation_time,last_change_time,\
+             attachments.content_type,attachments.creator,attachments.is_obsolete",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [created] })))
         .mount(&bugzilla)

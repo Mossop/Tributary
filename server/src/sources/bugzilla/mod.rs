@@ -180,7 +180,8 @@ fn item(client: &Bugzilla, bug: &Bug, description: String) -> SourceItem {
     }
 }
 
-/// Open bugs assigned to me.
+/// Open bugs assigned to me, leaving out those with a Phabricator patch of
+/// mine that isn't obsolete.
 async fn assigned(client: &Bugzilla, me: &str) -> Result<Vec<SourceItem>, BugzillaError> {
     let bugs = client
         .search(&[
@@ -190,12 +191,16 @@ async fn assigned(client: &Bugzilla, me: &str) -> Result<Vec<SourceItem>, Bugzil
             ("status", "__open__".to_string()),
             (
                 "include_fields",
-                "id,summary,status,product,component,creation_time,last_change_time".to_string(),
+                format!(
+                    "id,summary,status,product,component,creation_time,last_change_time,{}",
+                    client::REVISION_FIELDS
+                ),
             ),
         ])
         .await?;
     Ok(bugs
         .iter()
+        .filter(|bug| !bug.has_revision_by(me))
         .map(|bug| {
             let description = format!(
                 "Bug {} · {} :: {} · {}",

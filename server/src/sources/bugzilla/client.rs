@@ -181,6 +181,39 @@ pub struct Bug {
     pub last_change_time: DateTime<Utc>,
     #[serde(default)]
     pub flags: Vec<Flag>,
+    /// Only when a search asks for [`REVISION_FIELDS`].
+    #[serde(default)]
+    attachments: Vec<BugAttachment>,
+}
+
+/// The content type of an attachment linking to a Phabricator revision.
+const PHABRICATOR_REQUEST: &str = "text/x-phabricator-request";
+
+/// Fields for a search's `include_fields`, to know a bug's revisions with
+/// [`Bug::has_revision_by`].
+pub const REVISION_FIELDS: &str =
+    "attachments.content_type,attachments.creator,attachments.is_obsolete";
+
+impl Bug {
+    /// Whether the bug has a Phabricator revision by `login` that isn't
+    /// obsolete (abandoned revisions' attachments are made obsolete).
+    pub fn has_revision_by(&self, login: &str) -> bool {
+        self.attachments.iter().any(|a| {
+            a.content_type == PHABRICATOR_REQUEST
+                && !a.is_obsolete
+                && a.creator.eq_ignore_ascii_case(login)
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BugAttachment {
+    #[serde(default)]
+    content_type: String,
+    #[serde(default)]
+    creator: String,
+    #[serde(default, deserialize_with = "truthy")]
+    is_obsolete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
