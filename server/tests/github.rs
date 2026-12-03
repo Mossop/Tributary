@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start};
@@ -65,6 +65,50 @@ async fn add_source_with(
 
 async fn last_error(app: &TestApp) -> Value {
     app.get("/api/sources").await[0]["status"]["last_error"].clone()
+}
+
+/// A search result for pull request `number` in `owner/repo`.
+fn pr(number: u64, updated_at: &str) -> Value {
+    json!({
+        "__typename": "PullRequest",
+        "number": number,
+        "title": format!("PR {number}"),
+        "url": format!("https://github.com/owner/repo/pull/{number}"),
+        "repository": { "nameWithOwner": "owner/repo" },
+        "updatedAt": updated_at,
+        "createdAt": "2026-02-27T08:00:00Z",
+        "author": { "login": "bob" },
+        "state": "OPEN",
+        "isDraft": false,
+        "body": "",
+    })
+}
+
+/// A page of search results, the last unless `next` gives the next cursor.
+fn page(nodes: Value, next: Option<&str>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "data": { "search": {
+        "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next },
+        "nodes": nodes,
+    }}}))
+}
+
+/// Mocks GitHub's GraphQL endpoint, answering every search with `response`.
+async fn mock_search(github: &MockServer, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .respond_with(response)
+        .mount(github)
+        .await;
+}
+
+async fn searches(github: &MockServer) -> usize {
+    github
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/graphql")
+        .count()
 }
 
 #[tokio::test]
@@ -134,43 +178,47 @@ async fn lists_github_as_a_token_provider() {
 async fn searches_and_maps_items() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .and(query_param("q", "is:open author:@me"))
-        .and(query_param("per_page", "100"))
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
         .and(header("authorization", "Bearer secret"))
-        .and(header("accept", "application/vnd.github+json"))
-        .and(header("x-github-api-version", "2022-11-28"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "total_count": 2,
-            "incomplete_results": false,
-            "items": [
+        // Without a default due date, review requests aren't asked for.
+        .and(body_partial_json(json!({ "variables": {
+            "q": "is:open author:@me sort:updated-desc",
+            "first": 50,
+            "after": null,
+            "requested": false,
+        }})))
+        .respond_with(page(
+            json!([
                 {
+                    "__typename": "PullRequest",
                     "number": 12,
                     "title": "Fix the thing",
-                    "html_url": "https://github.com/owner/repo/pull/12",
-                    "repository_url": "https://api.github.com/repos/owner/repo",
-                    "updated_at": "2026-03-04T05:06:07Z",
-                    "user": { "login": "alice" },
-                    "state": "open",
-                    "draft": false,
-                    "pull_request": {
-                        "url": "https://api.github.com/repos/owner/repo/pulls/12",
-                        "merged_at": null,
-                    },
+                    "url": "https://github.com/owner/repo/pull/12",
+                    "repository": { "nameWithOwner": "owner/repo" },
+                    "updatedAt": "2026-03-04T05:06:07Z",
+                    "createdAt": "2026-03-01T00:00:00Z",
+                    "author": { "login": "alice" },
+                    "state": "OPEN",
+                    "isDraft": false,
+                    "body": "",
                 },
                 {
+                    "__typename": "Issue",
                     "number": 3,
                     "title": "Broken",
-                    "html_url": "https://github.com/owner/other/issues/3",
-                    "repository_url": "https://api.github.com/repos/owner/other",
-                    "updated_at": "2026-02-01T00:00:00Z",
-                    "user": null,
-                    "state": "closed",
-                    "state_reason": "completed",
+                    "url": "https://github.com/owner/other/issues/3",
+                    "repository": { "nameWithOwner": "owner/other" },
+                    "updatedAt": "2026-02-01T00:00:00Z",
+                    "createdAt": "2026-01-01T00:00:00Z",
+                    "author": null,
+                    "state": "CLOSED",
+                    "stateReason": "COMPLETED",
+                    "body": null,
                 },
-            ],
-        })))
+            ]),
+            None,
+        ))
         .mount(&github)
         .await;
 
@@ -181,16 +229,6 @@ async fn searches_and_maps_items() {
         app.get("/api/sources").await[0]["icon"],
         "https://github.com/favicon.ico"
     );
-
-    // Without a default due date, timelines aren't fetched.
-    let timelines = github
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path().ends_with("/timeline"))
-        .count();
-    assert_eq!(timelines, 0);
 
     let items = app.get("/api/contexts/default/items").await;
     // Most recently updated first.
@@ -240,40 +278,122 @@ async fn searches_and_maps_items() {
 }
 
 #[tokio::test]
-async fn reports_api_errors() {
+async fn fetches_a_second_page_at_most() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
-            "message": "Validation Failed",
-        })))
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(json!({ "variables": { "after": null } })))
+        .respond_with(page(json!([pr(1, "2026-03-04T00:00:00Z")]), Some("one")))
+        .mount(&github)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "after": "one" } }),
+        ))
+        .respond_with(page(json!([pr(2, "2026-03-03T00:00:00Z")]), Some("two")))
         .mount(&github)
         .await;
 
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    // The third page isn't asked for.
+    let third = github
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/graphql")
+        .filter(|r| r.body_json::<Value>().unwrap()["variables"]["after"] == "two")
+        .count();
+    assert_eq!(third, 0);
+    let items = app.get("/api/contexts/default/items").await;
+    let ids: Vec<_> = items.as_array().unwrap().iter().map(|i| &i["id"]).collect();
+    assert_eq!(ids, ["owner/repo#1", "owner/repo#2"]);
+}
+
+#[tokio::test]
+async fn reports_api_errors() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    // GraphQL reports bad queries with a 200.
+    mock_search(
+        &github,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "errors": [{ "message": "Something went wrong" }],
+        })),
+    )
+    .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
     assert_eq!(
         last_error(&app).await,
-        "GitHub returned 422 Unprocessable Entity: Validation Failed"
+        "GitHub returned Something went wrong"
     );
+}
+
+#[tokio::test]
+async fn reports_http_errors() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_search(
+        &github,
+        ResponseTemplate::new(502).set_body_json(json!({ "message": "Bad gateway" })),
+    )
+    .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        "GitHub returned 502 Bad Gateway: Bad gateway"
+    );
+}
+
+#[tokio::test]
+async fn skips_results_github_withholds() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_search(
+        &github,
+        ResponseTemplate::new(200).set_body_json(json!({
+            "data": { "search": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [null, pr(12, "2026-03-04T05:06:07Z")],
+            }},
+            "errors": [{
+                "type": "FORBIDDEN",
+                "path": ["search", "nodes", 0],
+                "message": "Resource protected by organization SAML enforcement.",
+            }],
+        })),
+    )
+    .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    let items = app.get("/api/contexts/default/items").await;
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["id"], "owner/repo#12");
 }
 
 #[tokio::test]
 async fn waits_as_long_as_github_asks() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(
-            ResponseTemplate::new(403)
-                .insert_header("retry-after", "60")
-                .set_body_json(json!({
-                    "message": "You have exceeded a secondary rate limit",
-                })),
-        )
-        .mount(&github)
-        .await;
+    mock_search(
+        &github,
+        ResponseTemplate::new(403)
+            .insert_header("retry-after", "60")
+            .set_body_json(json!({
+                "message": "You have exceeded a secondary rate limit",
+            })),
+    )
+    .await;
 
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
@@ -288,26 +408,52 @@ async fn waits_as_long_as_github_asks() {
 
     // Refreshing again within the minute doesn't ask GitHub.
     app.refresh("default").await;
-    let searches = github
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/search/issues")
-        .count();
-    assert_eq!(searches, 1);
+    assert_eq!(searches(&github).await, 1);
     assert_eq!(last_error(&app).await, error);
+}
+
+#[tokio::test]
+async fn waits_when_graphql_points_run_out() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    let reset = chrono::Utc::now().timestamp() + 600;
+    mock_search(
+        &github,
+        ResponseTemplate::new(200)
+            .insert_header("x-ratelimit-remaining", "0")
+            .insert_header("x-ratelimit-reset", reset.to_string().as_str())
+            .set_body_json(json!({
+                "errors": [{
+                    "type": "RATE_LIMITED",
+                    "message": "API rate limit exceeded for user ID 42.",
+                }],
+            })),
+    )
+    .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    let until = chrono::DateTime::from_timestamp(reset, 0).unwrap();
+    assert_eq!(
+        last_error(&app).await,
+        format!(
+            "GitHub rate limited requests; waiting until {} before trying again",
+            until.format("%H:%M:%S UTC")
+        )
+    );
+    app.refresh("default").await;
+    assert_eq!(searches(&github).await, 1);
 }
 
 #[tokio::test]
 async fn reports_malformed_responses() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
-        .mount(&github)
-        .await;
+    mock_search(
+        &github,
+        ResponseTemplate::new(200).set_body_string("not json"),
+    )
+    .await;
 
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
@@ -324,18 +470,18 @@ async fn reports_malformed_responses() {
 async fn rejected_tokens_need_reconnecting() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
         .and(header("authorization", "Bearer secret"))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({
             "message": "Bad credentials",
         })))
         .mount(&github)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
         .and(header("authorization", "Bearer newer"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })))
+        .respond_with(page(json!([]), None))
         .mount(&github)
         .await;
 
@@ -381,42 +527,41 @@ async fn sources_need_a_github_account() {
 async fn reviews_are_due_after_they_were_requested() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [
-            {
-                "number": 12,
-                "title": "Fix the thing",
-                "html_url": "https://github.com/owner/repo/pull/12",
-                "repository_url": "https://api.github.com/repos/owner/repo",
-                "updated_at": "2026-03-04T05:06:07Z",
-                "user": { "login": "bob" },
-                "state": "open",
-                "pull_request": { "merged_at": null },
-            },
-            {
-                "number": 3,
-                "title": "Broken",
-                "html_url": "https://github.com/owner/repo/issues/3",
-                "repository_url": "https://api.github.com/repos/owner/repo",
-                "updated_at": "2026-03-01T00:00:00Z",
-                "user": null,
-                "state": "open",
-            },
-        ]})))
-        .mount(&github)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo/issues/12/timeline"))
-        .and(header("authorization", "Bearer secret"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-            { "event": "committed" },
-            {
-                "event": "review_requested",
-                "created_at": "2026-03-02T10:00:00Z",
-                "requested_reviewer": { "login": "alice" },
-            },
-        ])))
+    let mut requested = pr(12, "2026-03-04T05:06:07Z");
+    requested["timelineItems"] = json!({ "nodes": [
+        {
+            "__typename": "ReviewRequestedEvent",
+            "createdAt": "2026-03-01T10:00:00Z",
+            "requestedReviewer": { "login": "carol" },
+        },
+        {
+            "__typename": "ReviewRequestedEvent",
+            "createdAt": "2026-03-02T10:00:00Z",
+            "requestedReviewer": { "login": "alice" },
+        },
+    ]});
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "requested": true } }),
+        ))
+        .respond_with(page(
+            json!([
+                requested,
+                {
+                    "__typename": "Issue",
+                    "number": 3,
+                    "title": "Broken",
+                    "url": "https://github.com/owner/repo/issues/3",
+                    "repository": { "nameWithOwner": "owner/repo" },
+                    "updatedAt": "2026-03-01T00:00:00Z",
+                    "author": null,
+                    "state": "OPEN",
+                    "stateReason": null,
+                },
+            ]),
+            None,
+        ))
         .mount(&github)
         .await;
 
@@ -447,160 +592,17 @@ async fn reviews_are_due_after_they_were_requested() {
     assert_eq!(issue["due"], Value::Null);
 }
 
-/// Mocks a search finding pull request 12, last updated at `updated_at`.
-async fn mock_pr_search(github: &MockServer, updated_at: &str) {
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [{
-            "number": 12,
-            "title": "Fix the thing",
-            "html_url": "https://github.com/owner/repo/pull/12",
-            "repository_url": "https://api.github.com/repos/owner/repo",
-            "updated_at": updated_at,
-            "user": { "login": "bob" },
-            "state": "open",
-            "pull_request": { "merged_at": null },
-        }]})))
-        .mount(github)
-        .await;
-}
-
-async fn timeline_requests(github: &MockServer) -> usize {
-    github
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path().ends_with("/timeline"))
-        .count()
-}
-
-#[tokio::test]
-async fn fetches_timelines_again_only_for_changed_pull_requests() {
-    let github = MockServer::start().await;
-    let app = start().await;
-    mock_pr_search(&github, "2026-03-04T05:06:07Z").await;
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo/issues/12/timeline"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "event": "review_requested",
-            "created_at": "2026-03-02T10:00:00Z",
-            "requested_reviewer": { "login": "alice" },
-        }])))
-        .mount(&github)
-        .await;
-    add_source_with(
-        &app,
-        &github,
-        "is:open",
-        json!({ "days": 2, "business_days": false, "from": "requested" }),
-    )
-    .await;
-
-    app.refresh("default").await;
-    app.refresh("default").await;
-    assert_eq!(last_error(&app).await, Value::Null);
-    assert_eq!(timeline_requests(&github).await, 1);
-    let items = app.get("/api/contexts/default/items").await;
-    assert_eq!(items[0]["due"], "2026-03-04T10:00:00Z");
-
-    // Once the pull request changes, its timeline is fetched again.
-    github.reset().await;
-    mock_user(&github, "secret").await;
-    mock_pr_search(&github, "2026-03-05T00:00:00Z").await;
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo/issues/12/timeline"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "event": "review_requested",
-            "created_at": "2026-03-05T00:00:00Z",
-            "requested_reviewer": { "login": "alice" },
-        }])))
-        .mount(&github)
-        .await;
-    app.refresh("default").await;
-    assert_eq!(last_error(&app).await, Value::Null);
-    assert_eq!(timeline_requests(&github).await, 1);
-    let items = app.get("/api/contexts/default/items").await;
-    assert_eq!(items[0]["due"], "2026-03-07T00:00:00Z");
-}
-
-#[tokio::test]
-async fn fetches_review_requests_concurrently() {
-    let github = MockServer::start().await;
-    let app = start().await;
-    let prs: Vec<Value> = (1..=8)
-        .map(|n| {
-            json!({
-                "number": n,
-                "title": format!("PR {n}"),
-                "html_url": format!("https://github.com/owner/repo/pull/{n}"),
-                "repository_url": "https://api.github.com/repos/owner/repo",
-                "updated_at": "2026-03-04T05:06:07Z",
-                "user": { "login": "bob" },
-                "state": "open",
-                "pull_request": { "merged_at": null },
-            })
-        })
-        .collect();
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": prs })))
-        .mount(&github)
-        .await;
-    let delay = std::time::Duration::from_millis(300);
-    Mock::given(method("GET"))
-        .and(wiremock::matchers::path_regex(
-            r"^/repos/owner/repo/issues/\d+/timeline$",
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!([]))
-                .set_delay(delay),
-        )
-        .mount(&github)
-        .await;
-    add_source_with(
-        &app,
-        &github,
-        "is:open",
-        json!({ "days": 2, "business_days": false, "from": "requested" }),
-    )
-    .await;
-
-    let started = std::time::Instant::now();
-    app.refresh("default").await;
-    // Four at a time takes 2 delays; one at a time would take 8.
-    assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
-    assert!(started.elapsed() < delay * 4, "{:?}", started.elapsed());
-    assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
-    assert_eq!(items.as_array().unwrap().len(), 8);
-}
-
 #[tokio::test]
 async fn items_can_be_due_after_they_were_created() {
     let github = MockServer::start().await;
     let app = start().await;
-    Mock::given(method("GET"))
-        .and(path("/search/issues"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [{
-            "number": 12,
-            "title": "Fix the thing",
-            "html_url": "https://github.com/owner/repo/pull/12",
-            "repository_url": "https://api.github.com/repos/owner/repo",
-            "created_at": "2026-02-27T08:00:00Z",
-            "updated_at": "2026-03-04T05:06:07Z",
-            "user": { "login": "bob" },
-            "state": "open",
-            "pull_request": { "merged_at": null },
-        }]})))
-        .mount(&github)
-        .await;
     // Review requests aren't needed.
-    Mock::given(method("GET"))
-        .and(path("/repos/owner/repo/issues/12/timeline"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-        .expect(0)
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "requested": false } }),
+        ))
+        .respond_with(page(json!([pr(12, "2026-03-04T05:06:07Z")]), None))
         .mount(&github)
         .await;
 

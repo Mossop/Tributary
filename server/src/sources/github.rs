@@ -1,4 +1,6 @@
-//! Lists GitHub issues and pull requests matching a search query.
+//! Lists GitHub issues and pull requests matching a search query, through
+//! GitHub's GraphQL API, which returns when reviews were requested along
+//! with the results rather than needing a request per pull request.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -6,10 +8,11 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use futures::{StreamExt as _, TryStreamExt as _, stream};
 use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
+use serde_json::json;
+use tracing::warn;
 
 use super::{
     Field, FieldKind, ItemKind, Source, SourceContext, SourceError, SourceItem, SourceType,
@@ -35,9 +38,50 @@ const ISSUE_CLOSED: &str = include_str!("octicons/issue-closed.svg");
 const ISSUE_NOT_PLANNED: &str = include_str!("octicons/skip.svg");
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 
-/// How many timelines to fetch at once. Fewer than other sources'
-/// `ITEM_REQUESTS`, as GitHub's secondary rate limits punish concurrency.
-const TIMELINE_REQUESTS: usize = 4;
+/// Search results per page. Pages of 100 with review requests can time out
+/// on GitHub's side (502 Bad Gateway).
+const PAGE_SIZE: u32 = 50;
+/// Pages of results to fetch at most.
+const SEARCH_PAGES: usize = 2;
+
+/// The search, with review requests of pull requests when `$requested`.
+/// `totalCount` would count all timeline items, ignoring `itemTypes`, so it
+/// isn't asked for.
+const SEARCH_QUERY: &str = r#"
+query($q: String!, $first: Int!, $after: String, $requested: Boolean!) {
+  search(type: ISSUE, query: $q, first: $first, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      __typename
+      ... on Issue {
+        number title url updatedAt createdAt body state stateReason
+        author { login }
+        repository { nameWithOwner }
+      }
+      ... on PullRequest {
+        number title url updatedAt createdAt body state isDraft
+        author { login }
+        repository { nameWithOwner }
+        timelineItems(
+          itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]
+          last: 100
+        ) @include(if: $requested) {
+          nodes {
+            __typename
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { ...reviewer } }
+            ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...reviewer } }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment reviewer on RequestedReviewer {
+  ... on User { login }
+  ... on Team { slug }
+}
+"#;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GithubConfig {
@@ -88,6 +132,24 @@ pub fn api_url(configured: Option<&str>) -> String {
         .unwrap_or(DEFAULT_API_URL)
         .trim_end_matches('/')
         .to_string()
+}
+
+/// The GraphQL endpoint for a REST API URL: `<host>/api/graphql` for GitHub
+/// Enterprise's `<host>/api/v3`, else `<api_url>/graphql`.
+fn graphql_url(api_url: &str) -> String {
+    match api_url.strip_suffix("/api/v3") {
+        Some(host) => format!("{host}/api/graphql"),
+        None => format!("{api_url}/graphql"),
+    }
+}
+
+/// The search query, most recently updated first unless it says otherwise.
+fn sorted(query: &str) -> String {
+    if query.contains("sort:") {
+        query.to_string()
+    } else {
+        format!("{query} sort:updated-desc")
+    }
 }
 
 /// An HTTP client with the headers GitHub's API expects. Requests add the
@@ -156,19 +218,11 @@ pub struct GithubSource {
     accounts: Arc<Accounts>,
     account: String,
     query: String,
-    /// Work out when reviews of pull requests were requested, which costs a
-    /// call per pull request.
+    /// Work out when reviews of pull requests were requested.
     due_from: bool,
-    /// When review of each pull request from the last fetch was requested,
-    /// by item id, with the pull request's `updated_at` then. Timelines are
-    /// only fetched again for pull requests that have changed since.
-    requested: Mutex<HashMap<String, Requested>>,
     /// Until when GitHub asked us, with `retry-after`, not to make requests.
     retry_after: Mutex<Option<DateTime<Utc>>>,
 }
-
-/// A pull request's `updated_at`, and when review of it was requested then.
-type Requested = (DateTime<Utc>, Option<DateTime<Utc>>);
 
 impl GithubSource {
     pub fn new(context: &SourceContext, config: GithubConfig) -> anyhow::Result<Self> {
@@ -178,7 +232,6 @@ impl GithubSource {
             account: config.account,
             query: config.query,
             due_from: context.wants_due_from,
-            requested: Mutex::default(),
             retry_after: Mutex::default(),
         })
     }
@@ -200,120 +253,99 @@ impl GithubSource {
         let headers = response.headers().clone();
         let message = error_message(status, response).await;
         match rate_limited_until(status, &headers, &message, Utc::now()) {
-            Some(until) => {
-                *self.retry_after.lock().unwrap() = Some(until);
-                anyhow!(rate_limited(until))
-            }
+            Some(until) => self.back_off(until),
             None => anyhow!("GitHub returned {message}"),
         }
+    }
+
+    /// Remembers not to make requests until `until`, returning the error to
+    /// report meanwhile.
+    fn back_off(&self, until: DateTime<Utc>) -> anyhow::Error {
+        *self.retry_after.lock().unwrap() = Some(until);
+        anyhow!(rate_limited(until))
     }
 
     async fn search(&self) -> anyhow::Result<Vec<SourceItem>> {
         self.check_retry_after()?;
         let (account, token) = self.accounts.token(&self.account, GITHUB, "GitHub").await?;
-        let api_url = api_url(account.api_url.as_deref());
-        let response = self
-            .client
-            .get(format!("{api_url}/search/issues"))
-            .bearer_auth(&token)
-            .query(&[
-                ("q", self.query.as_str()),
-                ("per_page", "100"),
-                ("sort", "updated"),
-                ("order", "desc"),
-            ])
-            .send()
-            .await?;
-
-        let status = response.status();
-        if status == StatusCode::UNAUTHORIZED {
-            self.accounts.mark_revoked(&self.account);
-            bail!(
-                "GitHub account {} needs reconnecting in settings",
-                account.name
-            );
-        }
-        if !status.is_success() {
-            return Err(self.fail(response).await);
-        }
-        let body: SearchResponse = response
-            .json()
-            .await
-            .context("unexpected response from GitHub")?;
-
-        let previous = self.requested.lock().unwrap().clone();
-        let (api_url, token, account, previous) = (&api_url, &token, &account, &previous);
-        let items: Vec<SourceItem> = stream::iter(body.items)
-            .map(|issue| async move {
-                if issue.pull_request.is_none() || !self.due_from {
-                    return anyhow::Ok(issue.into_item());
-                }
-                let (repository_url, number) = (issue.repository_url.clone(), issue.number);
-                let mut item = issue.into_item();
-                item.due_from = match previous.get(&item.id) {
-                    Some((updated, requested)) if *updated == item.modified => *requested,
-                    _ => {
-                        let events = self
-                            .timeline(api_url, token, &repository_url, number)
-                            .await?;
-                        review_requested_at(&events, &account.name)
-                    }
-                };
-                anyhow::Ok(item)
-            })
-            .buffered(TIMELINE_REQUESTS)
-            .try_collect()
-            .await?;
-
-        if self.due_from {
-            *self.requested.lock().unwrap() = items
-                .iter()
-                .filter(|item| item.kind == ItemKind::Patch)
-                .map(|item| (item.id.clone(), (item.modified, item.due_from)))
-                .collect();
-        }
-        Ok(items)
-    }
-
-    /// The events on an issue or pull request, oldest first. `repository_url`
-    /// is the API URL of its repository.
-    async fn timeline(
-        &self,
-        api_url: &str,
-        token: &str,
-        repository_url: &str,
-        number: u64,
-    ) -> anyhow::Result<Vec<TimelineEvent>> {
-        let repo = repository_url
-            .split_once("/repos/")
-            .map(|(_, repo)| repo)
-            .unwrap_or(repository_url);
-        let mut events = Vec::new();
-        for page in 1..=TIMELINE_PAGES {
-            // Another timeline request may have been asked to wait.
-            self.check_retry_after()?;
+        let url = graphql_url(&api_url(account.api_url.as_deref()));
+        let query = sorted(&self.query);
+        let mut items = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..SEARCH_PAGES {
             let response = self
                 .client
-                .get(format!("{api_url}/repos/{repo}/issues/{number}/timeline"))
-                .bearer_auth(token)
-                .query(&[("per_page", "100".to_string()), ("page", page.to_string())])
+                .post(&url)
+                .bearer_auth(&token)
+                .json(&json!({
+                    "query": SEARCH_QUERY,
+                    "variables": {
+                        "q": query,
+                        "first": PAGE_SIZE,
+                        "after": after,
+                        "requested": self.due_from,
+                    },
+                }))
                 .send()
                 .await?;
+
             let status = response.status();
+            if status == StatusCode::UNAUTHORIZED {
+                self.accounts.mark_revoked(&self.account);
+                bail!(
+                    "GitHub account {} needs reconnecting in settings",
+                    account.name
+                );
+            }
             if !status.is_success() {
                 return Err(self.fail(response).await);
             }
-            let page: Vec<TimelineEvent> = response
+            let headers = response.headers().clone();
+            let GraphqlResponse { data, errors } = response
                 .json()
                 .await
-                .context("unexpected timeline from GitHub")?;
-            let done = page.len() < 100;
-            events.extend(page);
-            if done {
+                .context("unexpected response from GitHub")?;
+
+            // GraphQL reports running out of points in `errors`, not with a
+            // status.
+            if errors
+                .iter()
+                .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
+            {
+                let now = Utc::now();
+                return Err(
+                    self.back_off(advised_wait(&headers, now).unwrap_or(now + RATE_LIMIT_WAIT))
+                );
+            }
+            let Some(search) = data.and_then(|data| data.search) else {
+                bail!("GitHub returned {}", messages(&errors));
+            };
+            // Results GitHub withheld, e.g. for SAML single sign-on, are null
+            // and explained in `errors`.
+            if !errors.is_empty() {
+                warn!(
+                    account = account.name,
+                    errors = messages(&errors),
+                    "skipping GitHub results"
+                );
+            }
+            for issue in search.nodes.into_iter().flatten() {
+                // Only present when `due_from` asked for them.
+                let requested = issue
+                    .timeline_items
+                    .as_ref()
+                    .and_then(|timeline| review_requested_at(&timeline.nodes, &account.name));
+                let mut item = issue.into_item();
+                item.due_from = requested;
+                items.push(item);
+            }
+
+            if !search.page_info.has_next_page {
                 break;
             }
+            after = search.page_info.end_cursor;
         }
-        Ok(events)
+        Ok(items)
     }
 }
 
@@ -321,14 +353,23 @@ impl GithubSource {
 const RATE_LIMIT_WAIT: chrono::Duration = chrono::Duration::minutes(1);
 
 /// When to try again after an unsuccessful response, if it was rate
-/// limited, following GitHub's advice: as long as `retry-after` says, else
-/// until `x-ratelimit-reset` if no requests remain, else a minute.
+/// limited, following GitHub's advice ([`advised_wait`]), else a minute.
 fn rate_limited_until(
     status: StatusCode,
     headers: &HeaderMap,
     message: &str,
     now: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
+    advised_wait(headers, now).or_else(|| {
+        let limited = status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::FORBIDDEN && message.to_lowercase().contains("rate limit"));
+        limited.then(|| now + RATE_LIMIT_WAIT)
+    })
+}
+
+/// How long GitHub's headers say to wait: as long as `retry-after` says,
+/// else until `x-ratelimit-reset` if no requests remain.
+fn advised_wait(headers: &HeaderMap, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let header = |name: &str| {
         headers
             .get(name)
@@ -338,15 +379,19 @@ fn rate_limited_until(
     if let Some(seconds) = header(RETRY_AFTER.as_str()) {
         return Some(now + chrono::Duration::seconds(seconds));
     }
-    if header("x-ratelimit-remaining") == Some(0)
-        && let Some(reset) =
-            header("x-ratelimit-reset").and_then(|s| DateTime::from_timestamp(s, 0))
-    {
-        return Some(reset);
+    if header("x-ratelimit-remaining") == Some(0) {
+        return header("x-ratelimit-reset").and_then(|s| DateTime::from_timestamp(s, 0));
     }
-    let limited = status == StatusCode::TOO_MANY_REQUESTS
-        || (status == StatusCode::FORBIDDEN && message.to_lowercase().contains("rate limit"));
-    limited.then(|| now + RATE_LIMIT_WAIT)
+    None
+}
+
+fn messages(errors: &[GraphqlError]) -> String {
+    let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+    if messages.is_empty() {
+        "no results".to_string()
+    } else {
+        messages.join("; ")
+    }
 }
 
 fn rate_limited(until: DateTime<Utc>) -> String {
@@ -356,49 +401,54 @@ fn rate_limited(until: DateTime<Utc>) -> String {
     )
 }
 
-/// Stops runaway paging of very long timelines.
-const TIMELINE_PAGES: usize = 5;
-
+/// A review request of a pull request, or its removal.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TimelineEvent {
-    #[serde(default)]
-    event: String,
+    #[serde(rename = "__typename")]
+    kind: String,
     #[serde(default)]
     created_at: Option<DateTime<Utc>>,
+    /// Null for deleted accounts; neither field for bots and mannequins.
     #[serde(default)]
-    requested_reviewer: Option<User>,
-    #[serde(default)]
-    requested_team: Option<Team>,
+    requested_reviewer: Option<Reviewer>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct Team {
-    slug: String,
+/// A user (`login`) or team (`slug`) asked to review.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Reviewer {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    slug: Option<String>,
 }
 
-/// When review of a pull request was last asked of `login`, from its
-/// timeline: the latest request of them that wasn't removed since, else the
-/// latest outstanding request of a team.
+/// When review of a pull request was last asked of `login`, from its review
+/// requests, oldest first: the latest request of them that wasn't removed
+/// since, else the latest outstanding request of a team.
 fn review_requested_at(events: &[TimelineEvent], login: &str) -> Option<DateTime<Utc>> {
     let mut mine = None;
     let mut teams: HashMap<&str, DateTime<Utc>> = HashMap::new();
     for event in events {
-        let requested = match event.event.as_str() {
-            "review_requested" => true,
-            "review_request_removed" => false,
+        let requested = match event.kind.as_str() {
+            "ReviewRequestedEvent" => true,
+            "ReviewRequestRemovedEvent" => false,
             _ => continue,
         };
-        if let Some(reviewer) = &event.requested_reviewer {
-            if reviewer.login.eq_ignore_ascii_case(login) {
+        let Some(reviewer) = &event.requested_reviewer else {
+            continue;
+        };
+        if let Some(reviewer) = &reviewer.login {
+            if reviewer.eq_ignore_ascii_case(login) {
                 mine = if requested { event.created_at } else { None };
             }
-        } else if let Some(team) = &event.requested_team {
+        } else if let Some(team) = &reviewer.slug {
             match (requested, event.created_at) {
                 (true, Some(at)) => {
-                    teams.insert(team.slug.as_str(), at);
+                    teams.insert(team.as_str(), at);
                 }
                 _ => {
-                    teams.remove(team.slug.as_str());
+                    teams.remove(team.as_str());
                 }
             }
         }
@@ -407,32 +457,79 @@ fn review_requested_at(events: &[TimelineEvent], login: &str) -> Option<DateTime
 }
 
 #[derive(Deserialize)]
-struct SearchResponse {
-    items: Vec<Issue>,
+struct GraphqlResponse {
+    #[serde(default)]
+    data: Option<SearchData>,
+    #[serde(default)]
+    errors: Vec<GraphqlError>,
 }
 
 #[derive(Deserialize)]
+struct GraphqlError {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct SearchData {
+    search: Option<Search>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    page_info: PageInfo,
+    /// Null for results GitHub withheld.
+    nodes: Vec<Option<Issue>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// An issue or pull request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Issue {
+    /// `Issue` or `PullRequest`.
+    #[serde(rename = "__typename")]
+    kind: String,
     number: u64,
     title: String,
-    html_url: String,
-    repository_url: String,
+    url: String,
+    repository: Repository,
     updated_at: DateTime<Utc>,
     #[serde(default)]
     created_at: Option<DateTime<Utc>>,
-    user: Option<User>,
+    /// Null for deleted accounts.
+    author: Option<User>,
+    /// `OPEN` or `CLOSED`, or `MERGED` for pull requests.
     state: String,
+    /// Issues only: why one was closed (or reopened).
+    #[serde(default)]
     state_reason: Option<String>,
     #[serde(default)]
-    draft: bool,
-    pull_request: Option<PullRequest>,
+    is_draft: bool,
     #[serde(default)]
     body: Option<String>,
+    /// Pull requests' review requests, when asked for.
+    #[serde(default)]
+    timeline_items: Option<Timeline>,
 }
 
 #[derive(Deserialize)]
-struct PullRequest {
-    merged_at: Option<DateTime<Utc>>,
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    name_with_owner: String,
+}
+
+#[derive(Deserialize)]
+struct Timeline {
+    nodes: Vec<TimelineEvent>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -465,43 +562,48 @@ pub(crate) fn octicon(svg: &str, color: &str) -> String {
 }
 
 impl Issue {
+    fn is_pull_request(&self) -> bool {
+        self.kind == "PullRequest"
+    }
+
     fn icon(&self) -> String {
-        let closed = self.state == "closed";
-        match &self.pull_request {
-            Some(pr) if pr.merged_at.is_some() => octicon(PR_MERGED, DONE),
-            Some(_) if closed => octicon(PR_CLOSED, CLOSED),
-            Some(_) if self.draft => octicon(PR_DRAFT, NEUTRAL),
-            Some(_) => octicon(PR_OPEN, OPEN),
-            None if !closed => octicon(ISSUE_OPEN, OPEN),
-            None => match self.state_reason.as_deref() {
-                Some("not_planned" | "duplicate") => octicon(ISSUE_NOT_PLANNED, NEUTRAL),
+        let closed = self.state != "OPEN";
+        if self.is_pull_request() {
+            match self.state.as_str() {
+                "MERGED" => octicon(PR_MERGED, DONE),
+                _ if closed => octicon(PR_CLOSED, CLOSED),
+                _ if self.is_draft => octicon(PR_DRAFT, NEUTRAL),
+                _ => octicon(PR_OPEN, OPEN),
+            }
+        } else if !closed {
+            octicon(ISSUE_OPEN, OPEN)
+        } else {
+            match self.state_reason.as_deref() {
+                Some("NOT_PLANNED" | "DUPLICATE") => octicon(ISSUE_NOT_PLANNED, NEUTRAL),
                 _ => octicon(ISSUE_CLOSED, DONE),
-            },
+            }
         }
     }
 
     fn into_item(self) -> SourceItem {
         let icon = self.icon();
-        let repo = self
-            .repository_url
-            .split_once("/repos/")
-            .map(|(_, repo)| repo.to_string())
-            .unwrap_or(self.repository_url);
-        let (kind, item_kind) = if self.pull_request.is_some() {
+        let pull_request = self.is_pull_request();
+        let repo = self.repository.name_with_owner;
+        let (kind, item_kind) = if pull_request {
             ("PR", ItemKind::Patch)
         } else {
             ("Issue", ItemKind::Issue)
         };
-        let description = match self.user {
+        let description = match self.author {
             Some(user) => format!("{repo} #{} · {kind} by {}", self.number, user.login),
             None => format!("{repo} #{} · {kind}", self.number),
         };
-        let mut refs = vec![if self.pull_request.is_some() {
+        let mut refs = vec![if pull_request {
             references::github_pr(&repo, self.number)
         } else {
             references::github_issue(&repo, self.number)
         }];
-        if self.pull_request.is_some() {
+        if pull_request {
             let body = self.body.as_deref().unwrap_or_default();
             for reference in references::github_closing(body, &repo) {
                 references::push(&mut refs, reference);
@@ -512,7 +614,7 @@ impl Issue {
             id: format!("{repo}#{}", self.number),
             kind: item_kind,
             title: self.title,
-            url: self.html_url,
+            url: self.url,
             icon: Some(icon),
             modified: self.updated_at,
             created: self.created_at,
@@ -545,27 +647,28 @@ mod tests {
 
     fn issue(state: &str, state_reason: Option<&str>) -> Issue {
         Issue {
+            kind: "Issue".into(),
             number: 1,
             title: "Title".into(),
-            html_url: "https://github.com/owner/repo/issues/1".into(),
-            repository_url: "https://api.github.com/repos/owner/repo".into(),
+            url: "https://github.com/owner/repo/issues/1".into(),
+            repository: Repository {
+                name_with_owner: "owner/repo".into(),
+            },
             updated_at: DateTime::UNIX_EPOCH,
             created_at: None,
-            user: None,
+            author: None,
             state: state.into(),
             state_reason: state_reason.map(Into::into),
-            draft: false,
-            pull_request: None,
+            is_draft: false,
             body: None,
+            timeline_items: None,
         }
     }
 
-    fn pr(state: &str, draft: bool, merged: bool) -> Issue {
+    fn pr(state: &str, draft: bool) -> Issue {
         Issue {
-            draft,
-            pull_request: Some(PullRequest {
-                merged_at: merged.then_some(DateTime::UNIX_EPOCH),
-            }),
+            kind: "PullRequest".into(),
+            is_draft: draft,
             ..issue(state, None)
         }
     }
@@ -573,12 +676,12 @@ mod tests {
     #[test]
     fn references_the_issue_and_what_a_pr_closes() {
         assert_eq!(
-            issue("open", None).into_item().references,
+            issue("OPEN", None).into_item().references,
             [references::github_issue("owner/repo", 1)]
         );
         let closing = Issue {
             body: Some("Fixes #3 and closes other/thing#4. See #5.".into()),
-            ..pr("open", false, false)
+            ..pr("OPEN", false)
         };
         assert_eq!(
             closing.into_item().references,
@@ -591,7 +694,7 @@ mod tests {
         // Issues' bodies don't close anything.
         let mentioning = Issue {
             body: Some("Fixes #3".into()),
-            ..issue("open", None)
+            ..issue("OPEN", None)
         };
         assert_eq!(
             mentioning.into_item().references,
@@ -599,14 +702,17 @@ mod tests {
         );
     }
 
+    const REQUESTED: &str = "ReviewRequestedEvent";
+    const REMOVED: &str = "ReviewRequestRemovedEvent";
+
     fn event(kind: &str, at: u32, reviewer: Option<&str>, team: Option<&str>) -> TimelineEvent {
         TimelineEvent {
-            event: kind.into(),
+            kind: kind.into(),
             created_at: Some(DateTime::UNIX_EPOCH + chrono::Duration::days(at.into())),
-            requested_reviewer: reviewer.map(|login| User {
-                login: login.into(),
+            requested_reviewer: Some(Reviewer {
+                login: reviewer.map(Into::into),
+                slug: team.map(Into::into),
             }),
-            requested_team: team.map(|slug| Team { slug: slug.into() }),
         }
     }
 
@@ -616,33 +722,56 @@ mod tests {
 
     #[test]
     fn finds_when_review_was_requested() {
+        let deleted = TimelineEvent {
+            requested_reviewer: None,
+            ..event(REQUESTED, 6, None, None)
+        };
         let events = [
-            event("committed", 1, None, None),
-            event("review_requested", 2, Some("Me"), None),
-            event("review_requested", 3, Some("other"), None),
-            event("reviewed", 4, None, None),
-            event("review_requested", 5, Some("me"), None),
+            event(REQUESTED, 2, Some("Me"), None),
+            event(REQUESTED, 3, Some("other"), None),
+            // A bot.
+            event(REQUESTED, 4, None, None),
+            event(REQUESTED, 5, Some("me"), None),
+            deleted,
         ];
         // The latest request of me, ignoring case.
         assert_eq!(review_requested_at(&events, "me"), day(5));
 
         let removed = [
-            event("review_requested", 2, Some("me"), None),
-            event("review_request_removed", 3, Some("me"), None),
+            event(REQUESTED, 2, Some("me"), None),
+            event(REMOVED, 3, Some("me"), None),
         ];
         assert_eq!(review_requested_at(&removed, "me"), None);
 
         // Teams are the fallback.
         let teams = [
-            event("review_requested", 2, None, Some("a")),
-            event("review_requested", 4, None, Some("b")),
-            event("review_request_removed", 5, None, Some("b")),
+            event(REQUESTED, 2, None, Some("a")),
+            event(REQUESTED, 4, None, Some("b")),
+            event(REMOVED, 5, None, Some("b")),
         ];
         assert_eq!(review_requested_at(&teams, "me"), day(2));
         let mut both = teams.to_vec();
-        both.push(event("review_requested", 1, Some("me"), None));
+        both.push(event(REQUESTED, 1, Some("me"), None));
         assert_eq!(review_requested_at(&both, "me"), day(1));
         assert_eq!(review_requested_at(&[], "me"), None);
+    }
+
+    #[test]
+    fn finds_the_graphql_endpoint() {
+        assert_eq!(
+            graphql_url("https://api.github.com"),
+            "https://api.github.com/graphql"
+        );
+        assert_eq!(
+            graphql_url("https://ghe.example.com/api/v3"),
+            "https://ghe.example.com/api/graphql"
+        );
+    }
+
+    #[test]
+    fn sorts_by_update_unless_asked_otherwise() {
+        assert_eq!(sorted("is:pr"), "is:pr sort:updated-desc");
+        assert_eq!(sorted("is:pr sort:created-asc"), "is:pr sort:created-asc");
     }
 
     #[test]
@@ -712,36 +841,33 @@ mod tests {
 
     #[test]
     fn issue_icons_reflect_state() {
-        assert_eq!(issue("open", None).icon(), octicon(ISSUE_OPEN, OPEN));
+        assert_eq!(issue("OPEN", None).icon(), octicon(ISSUE_OPEN, OPEN));
         assert_eq!(
-            issue("open", Some("reopened")).icon(),
+            issue("OPEN", Some("REOPENED")).icon(),
             octicon(ISSUE_OPEN, OPEN)
         );
         assert_eq!(
-            issue("closed", Some("completed")).icon(),
+            issue("CLOSED", Some("COMPLETED")).icon(),
             octicon(ISSUE_CLOSED, DONE)
         );
-        assert_eq!(issue("closed", None).icon(), octicon(ISSUE_CLOSED, DONE));
+        assert_eq!(issue("CLOSED", None).icon(), octicon(ISSUE_CLOSED, DONE));
         assert_eq!(
-            issue("closed", Some("not_planned")).icon(),
+            issue("CLOSED", Some("NOT_PLANNED")).icon(),
             octicon(ISSUE_NOT_PLANNED, NEUTRAL)
         );
         assert_eq!(
-            issue("closed", Some("duplicate")).icon(),
+            issue("CLOSED", Some("DUPLICATE")).icon(),
             octicon(ISSUE_NOT_PLANNED, NEUTRAL)
         );
     }
 
     #[test]
     fn pull_request_icons_reflect_state() {
-        assert_eq!(pr("open", false, false).icon(), octicon(PR_OPEN, OPEN));
-        assert_eq!(pr("open", true, false).icon(), octicon(PR_DRAFT, NEUTRAL));
-        assert_eq!(
-            pr("closed", false, false).icon(),
-            octicon(PR_CLOSED, CLOSED)
-        );
-        assert_eq!(pr("closed", true, false).icon(), octicon(PR_CLOSED, CLOSED));
-        assert_eq!(pr("closed", false, true).icon(), octicon(PR_MERGED, DONE));
+        assert_eq!(pr("OPEN", false).icon(), octicon(PR_OPEN, OPEN));
+        assert_eq!(pr("OPEN", true).icon(), octicon(PR_DRAFT, NEUTRAL));
+        assert_eq!(pr("CLOSED", false).icon(), octicon(PR_CLOSED, CLOSED));
+        assert_eq!(pr("CLOSED", true).icon(), octicon(PR_CLOSED, CLOSED));
+        assert_eq!(pr("MERGED", false).icon(), octicon(PR_MERGED, DONE));
     }
 
     #[test]

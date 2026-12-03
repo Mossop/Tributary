@@ -53,7 +53,13 @@ frontend in `frontend/`. See README.md for features and configuration.
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions
     and references.
-  - Per-item requests (timelines, messages, request lookups) run
+  - GitHub searches through the GraphQL API (`/graphql`, or `/api/graphql`
+    for Enterprise's `/api/v3`), asking for pull requests' review requests
+    in the same query, so there are no per-item requests. Pages are 50
+    results (100 with review requests times out with a 502), two at most.
+    Results GitHub withholds (e.g. for SAML SSO) are null and skipped;
+    running out of points is a `RATE_LIMITED` error with a 200 status.
+  - Per-item requests (messages, request lookups) run
     concurrently, at most `ITEM_REQUESTS` at once, with
     `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
     items, not references: borrowed ones fail inside `async_trait` with

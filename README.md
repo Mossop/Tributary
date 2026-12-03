@@ -113,7 +113,8 @@ GitHub sources use a GitHub account added in the Accounts section of
 settings ("Add account" → GitHub) with a
 [personal access token](https://github.com/settings/tokens). For private
 repositories a classic token needs the `repo` scope; for organisations that
-use SSO, also authorize the token for them ("Configure SSO" on the token).
+use SSO, also authorize the token for them ("Configure SSO" on the token);
+results from organisations it isn't authorized for are left out.
 For GitHub Enterprise, give its API URL, e.g.
 `https://github.example.com/api/v3`. The account is named after the token's
 GitHub login. If GitHub stops accepting the token, the account is marked as
@@ -245,9 +246,9 @@ one of the item's times, chosen in the source's settings:
   - Bugzilla: when the request was made, for requests.
 
 Items without the chosen time (e.g. GitHub issues when counting from
-Requested) get no default due date. Working out the requested time for
-GitHub and Phabricator costs a request per item, so it's only done when
-counting from it. Your own due date overrides still win.
+Requested) get no default due date. Working out the requested time costs
+Phabricator a request per item and makes GitHub's search slower, so it's
+only done when counting from it. Your own due date overrides still win.
 
 Account tokens and secret source settings are stored in the database in
 plain text. They are never sent back to the browser; leave a secret field
