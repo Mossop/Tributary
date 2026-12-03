@@ -139,7 +139,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   and collapse or expand the card; the collapsed ones are saved per
   context in `contexts.collapsed_sections` (`today`, `rest`), like
   `hidden_kinds`. A card shown alone (Today with nothing else) is never
-  collapsed and its title isn't a toggle. Rows are keyed by item with
+  collapsed and its title isn't a toggle. Collapsed items stay rendered
+  (`inert`) so the height change animates (a grid row from `1fr` to
+  `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
+  installed Material Symbols). Rows are keyed by item with
   `repeat`, so state like an open menu stays with its item. Checkbox
   dropdown items (the queue menu) bind `.checked=${live(..)}`, because
   choosing one ticks it inside Web Awesome without Lit knowing. Choosing

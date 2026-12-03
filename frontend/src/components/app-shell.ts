@@ -89,8 +89,9 @@ export class AppShell extends LitElement {
     /* Web Awesome pins a button's badge to its corner, positioned by a
        :has(wa-badge) rule that isn't re-evaluated when the badge is added
        later, so it can end up at the page's corner instead. Show it inline
-       after the label. */
-    .snoozed-count {
+       after the label. A list title's count is drawn the same way. */
+    .snoozed-count,
+    .card > h3 .count {
       position: static;
       translate: none;
       font-size: var(--wa-font-size-2xs);
@@ -103,7 +104,8 @@ export class AppShell extends LitElement {
 
     /* Trimmed to the digits' height, so they're centred in the circle
        rather than sitting high, as digits have no descenders. */
-    .snoozed-count span {
+    .snoozed-count span,
+    .card > h3 .count span {
       display: block;
       text-box: trim-both cap alphabetic;
     }
@@ -168,9 +170,45 @@ export class AppShell extends LitElement {
       cursor: pointer;
     }
 
-    .card > h3 .count {
-      color: var(--wa-color-text-quiet);
-      font-weight: var(--wa-font-weight-normal);
+    /* The chevron points right when collapsed and turns to point down
+       when expanded. */
+    .card > h3 > button.title wa-icon {
+      transition: transform var(--wa-transition-normal)
+        var(--wa-transition-easing);
+    }
+
+    .card > h3 > button.title[aria-expanded="true"] wa-icon {
+      transform: rotate(90deg);
+    }
+
+    /* A collapsible list's items, animating between their full height and
+       none. */
+    .items {
+      display: grid;
+      grid-template-rows: 1fr;
+      transition: grid-template-rows var(--wa-transition-normal)
+        var(--wa-transition-easing);
+    }
+
+    .items.collapsed {
+      grid-template-rows: 0fr;
+    }
+
+    .items > div {
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* On the groups rather than the list, so it's hidden with them. */
+    .items > div > .group {
+      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .items,
+      .card > h3 > button.title wa-icon {
+        transition: none;
+      }
     }
 
     .kinds {
@@ -544,7 +582,10 @@ export class AppShell extends LitElement {
       section: Section,
       only = false,
     ) => {
-      let label = html`${title} <span class="count">${items.length}</span>`;
+      let label = html`${title}
+        <wa-badge class="count" pill variant="neutral"
+          ><span>${items.length}</span></wa-badge
+        >`;
       if (only) {
         return html`<div class="card">
           <h3><span class="title">${label}</span></h3>
@@ -552,6 +593,7 @@ export class AppShell extends LitElement {
         </div>`;
       }
       let isCollapsed = collapsed.includes(section);
+      // The items stay rendered while collapsed so the change animates.
       return html`<div class="card">
         <h3>
           <button
@@ -559,13 +601,13 @@ export class AppShell extends LitElement {
             aria-expanded=${isCollapsed ? "false" : "true"}
             @click=${() => this.store.toggleSection(section)}
           >
-            <wa-icon
-              name=${isCollapsed ? "chevron_right" : "expand_more"}
-            ></wa-icon>
+            <wa-icon name="chevron_right"></wa-icon>
             ${label}
           </button>
         </h3>
-        ${isCollapsed ? nothing : groups(items)}
+        <div class="items ${isCollapsed ? "collapsed" : ""}">
+          <div ?inert=${isCollapsed}>${groups(items)}</div>
+        </div>
       </div>`;
     };
     if (snoozed) {
