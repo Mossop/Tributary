@@ -128,7 +128,7 @@ export class Store extends EventTarget {
     }
     await this.navigate(route);
     this.update({ loaded: true });
-    await this.refresh();
+    await this.refresh(true);
   }
 
   stop() {
@@ -267,14 +267,15 @@ export class Store extends EventTarget {
     }
   }
 
-  async refresh() {
+  /** Refreshes the context's sources, or with `ifStale` only stale ones. */
+  async refresh(ifStale = false) {
     let context = this.state.route.context;
     if (context == null || this.state.refreshing) {
       return;
     }
     this.update({ refreshing: true });
     try {
-      await api.refreshContext(context);
+      await api.refreshContext(context, ifStale);
     } catch (error) {
       this.fail(error);
     }

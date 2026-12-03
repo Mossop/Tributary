@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use chrono::{DateTime, Utc};
@@ -48,9 +48,18 @@ pub async fn context_snoozed(
     items(&ws, &context, Filter::Snoozed).await
 }
 
+#[derive(Deserialize)]
+pub struct RefreshQuery {
+    /// Only refresh sources whose last fetch is stale, as when the
+    /// dashboard loads.
+    #[serde(default)]
+    if_stale: bool,
+}
+
 pub async fn refresh_context(
     State(ws): State<AppState>,
     Path(context): Path<String>,
+    Query(query): Query<RefreshQuery>,
 ) -> ApiResult<StatusCode> {
     find_context(&ws, &context).await?;
     let handles: Vec<_> = settings::context_source_ids(&ws.pool, &context)
@@ -59,7 +68,15 @@ pub async fn refresh_context(
         .filter_map(|id| ws.running(id))
         .map(|running| running.handle)
         .collect();
-    futures::future::join_all(handles.iter().map(|h| h.refresh())).await;
+    let if_stale = query.if_stale;
+    futures::future::join_all(handles.iter().map(|handle| async move {
+        if if_stale {
+            handle.refresh_if_stale().await;
+        } else {
+            handle.refresh().await;
+        }
+    }))
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -183,9 +200,9 @@ pub async fn perform_action(
 
 pub async fn activity(State(ws): State<AppState>) -> StatusCode {
     if ws.activity.ping() {
-        // The dashboard was idle; refresh everything.
+        // The dashboard was idle; refresh everything not fetched recently.
         for running in ws.all_running() {
-            running.handle.wake();
+            running.handle.wake_if_stale();
         }
     }
     StatusCode::NO_CONTENT

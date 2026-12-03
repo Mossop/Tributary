@@ -11,7 +11,7 @@ use serde_json::json;
 use tower::ServiceExt;
 use tributary::sources::{bugzilla, phabricator, references};
 
-use common::{TestApp, item, item_with_action, start, start_with, time, wait_for};
+use common::{TestApp, item, item_with_action, start, start_with, time};
 
 /// Contexts `work` and `home`; source `a` in work and `b` in both.
 async fn setup() -> TestApp {
@@ -261,21 +261,6 @@ async fn queue_and_unqueue() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let items = app.get("/api/contexts/home/items").await;
     assert!(items[0]["queued_for"].is_null());
-}
-
-#[tokio::test]
-async fn activity_after_idle_refreshes_all_sources() {
-    let app = setup().await;
-    wait_for(|| app.source("a").fetches() == 1 && app.source("b").fetches() == 1).await;
-
-    let (status, _) = app.request(Method::POST, "/api/activity", None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    wait_for(|| app.source("a").fetches() == 2 && app.source("b").fetches() == 2).await;
-
-    // Already active, so no further refresh.
-    app.request(Method::POST, "/api/activity", None).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(app.source("a").fetches(), 2);
 }
 
 #[tokio::test]

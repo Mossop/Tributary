@@ -3,8 +3,9 @@
 //! Each running source gets its own task which fetches immediately on start,
 //! then waits for the source's `interval` (while the dashboard is active) or
 //! `idle_interval` (while idle) before fetching again. A fetch can be forced
-//! at any time through the source's [`SourceHandle`]. Dropping every handle
-//! stops the task.
+//! at any time through the source's [`SourceHandle`], or asked for only if
+//! the last one is stale: older than half of `interval`. Dropping every
+//! handle stops the task.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use chrono::Utc;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::activity::Activity;
@@ -20,9 +22,14 @@ use crate::due::DefaultDue;
 use crate::events::{Event, Events};
 use crate::sources::Source;
 
-type Request = Option<oneshot::Sender<()>>;
+struct Request {
+    /// Told when the fetch is done, or straight away if none is needed.
+    done: Option<oneshot::Sender<()>>,
+    /// Only fetch if the last fetch is stale.
+    if_stale: bool,
+}
 
-/// Allows forcing a refresh of a running source.
+/// Allows refreshing a running source.
 #[derive(Clone)]
 pub struct SourceHandle {
     tx: mpsc::UnboundedSender<Request>,
@@ -31,13 +38,39 @@ pub struct SourceHandle {
 impl SourceHandle {
     /// Requests a fetch without waiting for it.
     pub fn wake(&self) {
-        let _ = self.tx.send(None);
+        self.send(false);
+    }
+
+    /// Requests a fetch, if the last one is stale, without waiting for it.
+    pub fn wake_if_stale(&self) {
+        self.send(true);
+    }
+
+    fn send(&self, if_stale: bool) {
+        let _ = self.tx.send(Request {
+            done: None,
+            if_stale,
+        });
     }
 
     /// Requests a fetch and waits for it to complete.
     pub async fn refresh(&self) {
+        self.request(false).await;
+    }
+
+    /// Requests a fetch if the last one is stale, waiting for it to
+    /// complete.
+    pub async fn refresh_if_stale(&self) {
+        self.request(true).await;
+    }
+
+    async fn request(&self, if_stale: bool) {
         let (tx, rx) = oneshot::channel();
-        if self.tx.send(Some(tx)).is_ok() {
+        let request = Request {
+            done: Some(tx),
+            if_stale,
+        };
+        if self.tx.send(request).is_ok() {
             let _ = rx.await;
         }
     }
@@ -63,11 +96,12 @@ pub fn spawn(
 
     tokio::spawn(async move {
         let id = schedule.source_id.as_str();
+        let stale_after = schedule.interval / 2;
         let mut waiters = Vec::new();
-        loop {
+        'poll: loop {
             // Coalesce any requests that arrived while waiting.
             while let Ok(request) = rx.try_recv() {
-                waiters.extend(request);
+                waiters.extend(request.done);
             }
 
             let mut result = fetch(id, source.as_ref()).await;
@@ -83,18 +117,34 @@ pub fn spawn(
             for waiter in waiters.drain(..) {
                 let _ = waiter.send(());
             }
+            let fetched = Instant::now();
 
             let wait = if activity.is_active() {
                 schedule.interval
             } else {
                 schedule.idle_interval
             };
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                request = rx.recv() => match request {
-                    Some(request) => waiters.extend(request),
-                    None => break,
-                },
+            let sleep = tokio::time::sleep(wait);
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    _ = &mut sleep => break,
+                    request = rx.recv() => match request {
+                        // The last fetch is recent enough; keep waiting.
+                        Some(Request { done, if_stale: true })
+                            if fetched.elapsed() < stale_after =>
+                        {
+                            if let Some(done) = done {
+                                let _ = done.send(());
+                            }
+                        }
+                        Some(request) => {
+                            waiters.extend(request.done);
+                            break;
+                        }
+                        None => break 'poll,
+                    },
+                }
             }
         }
         debug!(source = id, "stopped");

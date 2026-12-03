@@ -29,8 +29,10 @@ list, so you can see everything you need to do in one place.
 - Some items have **quick actions**, such as marking a Google task complete,
   done straight from the list. The item's source is refreshed afterwards.
 - Sources are polled on their own schedule, more slowly while nobody is using
-  the dashboard. Opening the dashboard refreshes everything, and there is a
-  refresh button. Updates are pushed to the browser as they arrive.
+  the dashboard. Opening the dashboard, or coming back to it after it was
+  idle, refreshes every source not fetched within half the active polling
+  interval, and there is a refresh button that refreshes everything.
+  Updates are pushed to the browser as they arrive.
 - Contexts and sources are managed on the **settings page** (`/settings`, the
   gear button). A dot on the gear means something there needs a look: a
   source that failed to update (its error is shown on its entry) or an

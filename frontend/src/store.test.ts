@@ -95,7 +95,8 @@ describe("Store", () => {
 
     let requests = calls.map((c) => `${c.method} ${c.url}`);
     expect(requests).toContain("POST /api/activity");
-    expect(requests).toContain("POST /api/contexts/work/refresh");
+    // Only sources not fetched recently.
+    expect(requests).toContain("POST /api/contexts/work/refresh?if_stale=true");
   });
 
   it("loads snoozed items", async () => {

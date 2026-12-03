@@ -226,9 +226,13 @@ export function getSnoozed(context: string) {
   return request<Item[]>("GET", `${contextPath(context)}/snoozed`);
 }
 
-/** Refreshes every source in a context, resolving once they have finished. */
-export function refreshContext(context: string) {
-  return request<void>("POST", `${contextPath(context)}/refresh`);
+/**
+ * Refreshes every source in a context, resolving once they have finished.
+ * With `ifStale`, sources fetched recently are left alone.
+ */
+export function refreshContext(context: string, ifStale = false) {
+  let query = ifStale ? "?if_stale=true" : "";
+  return request<void>("POST", `${contextPath(context)}/refresh${query}`);
 }
 
 /** Snoozes an item until a time, or forever when `until` is null. */

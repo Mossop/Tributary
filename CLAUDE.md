@@ -101,8 +101,12 @@ frontend in `frontend/`. See README.md for features and configuration.
   without `due` one counted from their `due_from` (requested), `created` or
   `modified`, as the source's settings choose.
 - `scheduler.rs` — one polling task per source; `SourceHandle` forces
-  refreshes; dropping all handles stops the task (results of an in-flight
-  fetch are discarded).
+  refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
+  stale, older than half the active interval (`wake_if_stale`,
+  `refresh_if_stale`: the activity ping after idle, and the dashboard's
+  load through `POST /api/contexts/{c}/refresh?if_stale=true`). The refresh
+  button, quick actions and account changes force. Dropping all handles
+  stops the task (results of an in-flight fetch are discarded).
 - `activity.rs` — active/idle tracking from client pings.
 - `events.rs` — broadcast events streamed over SSE at `/api/events`. The
   streams end on `Workspace::shutdown` so graceful shutdown doesn't hang.
