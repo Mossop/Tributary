@@ -19,7 +19,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   in a way macOS 27's dyld rejects ("mis-aligned LINKEDIT string pool"), so
   `mise run build:server` fails on them; don't downgrade.
 - Development: `dev:server` listens on 127.0.0.1:8081 with an empty
-  `static_dir`, and Vite serves the frontend on :8080 (the `public_url`) and
+  `static_dir`, and Vite serves the frontend on :8080 and
   proxies `/api`. Browse :8080 in dev; `frontend/dist` is only for
   production builds.
 - Docker: the `Dockerfile` builds dependencies with cargo-chef (pinned

@@ -97,8 +97,9 @@ pub struct ServerConfig {
     pub database: PathBuf,
     /// Directory containing the built frontend.
     pub static_dir: PathBuf,
-    /// The URL the dashboard is reached at, used for OAuth redirects.
-    pub public_url: String,
+    /// The URL the dashboard is reached at, used for OAuth redirects. When
+    /// unset it's worked out from the request that starts connecting.
+    pub public_url: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -107,7 +108,7 @@ impl Default for ServerConfig {
             listen: ([0, 0, 0, 0], 8080).into(),
             database: PathBuf::from("data/tributary.sqlite"),
             static_dir: PathBuf::from("frontend/dist"),
-            public_url: "http://localhost:8080".to_string(),
+            public_url: None,
         }
     }
 }
@@ -183,7 +184,7 @@ mod tests {
     fn defaults_when_empty() {
         let config = Config::from_toml("").unwrap();
         assert_eq!(config.server.listen, "0.0.0.0:8080".parse().unwrap());
-        assert_eq!(config.server.public_url, "http://localhost:8080");
+        assert_eq!(config.server.public_url, None);
         assert!(config.google.is_none());
         assert_eq!(config.polling.active, Duration::from_secs(5 * 60));
         assert_eq!(config.polling.idle, Duration::from_secs(30 * 60));

@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Redirect;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -382,14 +382,38 @@ pub struct ConnectQuery {
     account: Option<String>,
 }
 
+/// The origin the browser made the request to, e.g.
+/// `https://dash.example`. Honours `X-Forwarded-Proto` and
+/// `X-Forwarded-Host` from a reverse proxy; otherwise assumes plain `http`.
+fn request_origin(headers: &HeaderMap) -> Option<String> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            // Proxies may append, giving a list; the first is the client's.
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let host = header("x-forwarded-host").or_else(|| header("host"))?;
+    let scheme = header("x-forwarded-proto").unwrap_or("http");
+    Some(format!("{scheme}://{host}"))
+}
+
 /// Sends the browser to Google to grant access.
 pub async fn connect_google(
     State(ws): State<AppState>,
     Query(query): Query<ConnectQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Redirect> {
     let Some(google) = ws.accounts.google() else {
         return Ok(to_settings(Some(
             "Google isn't configured on the server; see the [google] settings",
+        )));
+    };
+    let Some(redirect_uri) = google.redirect_uri(request_origin(&headers).as_deref()) else {
+        return Ok(to_settings(Some(
+            "Couldn't tell the dashboard's URL; set public_url in [server]",
         )));
     };
     let login_hint = match &query.account {
@@ -398,8 +422,8 @@ pub async fn connect_google(
     };
     let mut scopes: Vec<String> = IDENTITY_SCOPES.iter().map(|s| s.to_string()).collect();
     scopes.extend(ws.registry.scopes_for(GOOGLE).into_iter().map(String::from));
-    let state = ws.accounts.begin_connect();
-    let url = google.authorize_url(&state, &scopes, login_hint.as_deref());
+    let state = ws.accounts.begin_connect(&redirect_uri);
+    let url = google.authorize_url(&redirect_uri, &state, &scopes, login_hint.as_deref());
     Ok(Redirect::to(url.as_str()))
 }
 
@@ -425,13 +449,11 @@ pub async fn google_callback(
 }
 
 async fn finish_google_connect(ws: &Workspace, query: CallbackQuery) -> Result<(), String> {
-    let valid_state = query
+    let redirect_uri = query
         .state
         .as_deref()
-        .is_some_and(|state| ws.accounts.finish_connect(state));
-    if !valid_state {
-        return Err("The Google sign in expired, please try again".to_string());
-    }
+        .and_then(|state| ws.accounts.finish_connect(state))
+        .ok_or("The Google sign in expired, please try again")?;
     if let Some(error) = query.error {
         return Err(if error == "access_denied" {
             "Access to the Google account wasn't granted".to_string()
@@ -447,7 +469,10 @@ async fn finish_google_connect(ws: &Workspace, query: CallbackQuery) -> Result<(
 
     let failed =
         |error: crate::google::GoogleError| format!("Couldn't connect the Google account: {error}");
-    let tokens = google.exchange_code(&code).await.map_err(failed)?;
+    let tokens = google
+        .exchange_code(&redirect_uri, &code)
+        .await
+        .map_err(failed)?;
     let refresh_token = tokens
         .refresh_token
         .as_deref()

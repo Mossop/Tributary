@@ -75,7 +75,7 @@ mise run dev:frontend   # Vite dev server on :8080, proxies /api to :8081
 ```
 
 Open `http://localhost:8080`, the same address as in production, so the
-default `public_url` and OAuth redirect work unchanged. In development Vite
+OAuth redirect works unchanged. In development Vite
 serves the frontend and `dev:server` serves only the API (it sets
 `listen` and an empty `static_dir` through environment variables, which
 override `tributary.toml`).
@@ -98,7 +98,7 @@ prefixed `TRIBUTARY_`, with `__` between nested keys, e.g.
 listen = "0.0.0.0:8080"
 database = "data/tributary.sqlite"
 static_dir = "frontend/dist"        # empty to serve only the API
-public_url = "http://localhost:8080"  # where the dashboard is reached
+public_url = "https://dash.example"  # where the dashboard is reached; see below
 
 [polling]                       # all optional; applies to every source
 active = "5m"                   # while the dashboard is in use
@@ -166,11 +166,18 @@ account can be shared by many sources. To allow connecting accounts:
 2. Configure the OAuth consent screen, adding yourself as a test user while
    the app is in testing.
 3. Create an OAuth client ID of type "Web application" with the authorised
-   redirect URI `<public_url>/api/oauth/google/callback`, e.g.
+   redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
-   plain `http` for `localhost`; anywhere else needs `https`.
-4. Put the client ID and secret in `[google]`, and set `public_url` if the
-   dashboard isn't at `http://localhost:8080`.
+   plain `http` for `localhost`; anywhere else needs `https`. Register
+   each address you reach the dashboard at.
+4. Put the client ID and secret in `[google]`.
+
+The redirect goes back to the address the browser was on when it started
+connecting, taken from the request's `Host` header, or from
+`X-Forwarded-Host` and `X-Forwarded-Proto` behind a reverse proxy (plain
+`http` is assumed without the latter). Set `public_url` in `[server]` to
+always use one address instead, e.g. if your proxy doesn't send those
+headers.
 
 Then use "Connect Google account" in the Accounts section of settings. If
 an account's access is revoked or expires, or a source type needing more

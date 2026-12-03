@@ -69,7 +69,7 @@ impl Workspace {
         let google = config
             .google
             .clone()
-            .map(|google| GoogleClient::new(google, &config.server.public_url));
+            .map(|google| GoogleClient::new(google, config.server.public_url.as_deref()));
         let events = events::channel();
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let workspace = Arc::new(Self {

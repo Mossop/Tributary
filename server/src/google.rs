@@ -56,19 +56,28 @@ struct ErrorResponse {
 pub struct GoogleClient {
     pub config: GoogleConfig,
     http: reqwest::Client,
-    redirect_uri: String,
+    /// The configured URL of the dashboard, if any.
+    public_url: Option<String>,
 }
 
 impl GoogleClient {
-    pub fn new(config: GoogleConfig, public_url: &str) -> Self {
+    pub fn new(config: GoogleConfig, public_url: Option<&str>) -> Self {
         Self {
-            redirect_uri: format!(
-                "{}/api/oauth/google/callback",
-                public_url.trim_end_matches('/')
-            ),
             config,
             http: reqwest::Client::new(),
+            public_url: public_url.map(String::from),
         }
+    }
+
+    /// Where Google sends the browser back to: under the configured public
+    /// URL, else under `origin`, where the browser started connecting. None
+    /// when there's neither.
+    pub fn redirect_uri(&self, origin: Option<&str>) -> Option<String> {
+        let base = self.public_url.as_deref().or(origin)?;
+        Some(format!(
+            "{}/api/oauth/google/callback",
+            base.trim_end_matches('/')
+        ))
     }
 
     /// An HTTP client for calling Google APIs.
@@ -77,13 +86,19 @@ impl GoogleClient {
     }
 
     /// The consent page to send the user to.
-    pub fn authorize_url(&self, state: &str, scopes: &[String], login_hint: Option<&str>) -> Url {
+    pub fn authorize_url(
+        &self,
+        redirect_uri: &str,
+        state: &str,
+        scopes: &[String],
+        login_hint: Option<&str>,
+    ) -> Url {
         let mut url = Url::parse(&self.config.auth_url).expect("invalid Google auth URL");
         {
             let mut query = url.query_pairs_mut();
             query
                 .append_pair("client_id", &self.config.client_id)
-                .append_pair("redirect_uri", &self.redirect_uri)
+                .append_pair("redirect_uri", redirect_uri)
                 .append_pair("response_type", "code")
                 .append_pair("scope", &scopes.join(" "))
                 .append_pair("access_type", "offline")
@@ -119,13 +134,18 @@ impl GoogleClient {
     }
 
     /// Exchanges the code from the consent redirect for tokens.
-    pub async fn exchange_code(&self, code: &str) -> Result<Tokens, GoogleError> {
+    /// `redirect_uri` must be the one the consent page was given.
+    pub async fn exchange_code(
+        &self,
+        redirect_uri: &str,
+        code: &str,
+    ) -> Result<Tokens, GoogleError> {
         self.token_request(&[
             ("grant_type", "authorization_code"),
             ("code", code),
             ("client_id", &self.config.client_id),
             ("client_secret", &self.config.client_secret),
-            ("redirect_uri", &self.redirect_uri),
+            ("redirect_uri", redirect_uri),
         ])
         .await
     }
@@ -179,19 +199,41 @@ mod tests {
         );
     }
 
-    fn client() -> GoogleClient {
+    fn client(public_url: Option<&str>) -> GoogleClient {
         let config: GoogleConfig = serde_json::from_value(serde_json::json!({
             "client_id": "id",
             "client_secret": "secret",
         }))
         .unwrap();
-        GoogleClient::new(config, "http://localhost:8080/")
+        GoogleClient::new(config, public_url)
+    }
+
+    #[test]
+    fn prefers_the_configured_public_url() {
+        assert_eq!(
+            client(Some("https://dash.example/"))
+                .redirect_uri(Some("http://other:8080"))
+                .as_deref(),
+            Some("https://dash.example/api/oauth/google/callback")
+        );
+        assert_eq!(
+            client(None)
+                .redirect_uri(Some("http://other:8080"))
+                .as_deref(),
+            Some("http://other:8080/api/oauth/google/callback")
+        );
+        assert_eq!(client(None).redirect_uri(None), None);
     }
 
     #[test]
     fn builds_the_consent_url() {
         let scopes = vec!["openid".to_string(), "email".to_string()];
-        let url = client().authorize_url("abc", &scopes, Some("me@example.com"));
+        let url = client(None).authorize_url(
+            "http://localhost:8080/api/oauth/google/callback",
+            "abc",
+            &scopes,
+            Some("me@example.com"),
+        );
         assert_eq!(url.host_str(), Some("accounts.google.com"));
         let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         let get = |key: &str| {

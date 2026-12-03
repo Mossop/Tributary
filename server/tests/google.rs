@@ -17,7 +17,14 @@ const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 
 async fn google_app(google: &MockServer) -> TestApp {
+    google_app_at(google, Some("http://dash.test")).await
+}
+
+async fn google_app_at(google: &MockServer, public_url: Option<&str>) -> TestApp {
     let uri = google.uri();
+    let public_url = public_url
+        .map(|url| format!("public_url = \"{url}\""))
+        .unwrap_or_default();
     start_with(
         &format!(
             r#"
@@ -26,7 +33,7 @@ async fn google_app(google: &MockServer) -> TestApp {
             idle = "1h"
 
             [server]
-            public_url = "http://dash.test"
+            {public_url}
 
             [google]
             client_id = "client"
@@ -45,10 +52,19 @@ async fn google_app(google: &MockServer) -> TestApp {
 
 /// Makes a GET request expecting a redirect, returning its location.
 async fn redirect(app: &TestApp, uri: &str) -> String {
+    redirect_with(app, uri, &[]).await
+}
+
+/// Like `redirect`, sending `headers`.
+async fn redirect_with(app: &TestApp, uri: &str, headers: &[(&str, &str)]) -> String {
+    let mut request = Request::get(uri);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
     let response = app
         .router
         .clone()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+        .oneshot(request.body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER, "GET {uri}");
@@ -212,6 +228,62 @@ async fn connect_redirects_to_google() {
         Some(format!("openid email {GMAIL_SCOPE} {TASKS_SCOPE}").as_str())
     );
     assert!(query(&consent, "state").is_some());
+}
+
+#[tokio::test]
+async fn connect_redirects_back_to_the_requested_origin() {
+    let google = MockServer::start().await;
+    let app = google_app_at(&google, None).await;
+
+    let consent = redirect_with(
+        &app,
+        "/api/accounts/google/connect",
+        &[("host", "localhost:8080")],
+    )
+    .await;
+    assert_eq!(
+        query(&consent, "redirect_uri").as_deref(),
+        Some("http://localhost:8080/api/oauth/google/callback")
+    );
+
+    // Behind a reverse proxy, and exchanging the code with the same URI.
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains(
+            "redirect_uri=https%3A%2F%2Fdash.example%2Fapi%2Foauth%2Fgoogle%2Fcallback",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "first-token",
+            "expires_in": 3600,
+            "refresh_token": "refresh-me",
+            "scope": "openid email",
+        })))
+        .with_priority(1)
+        .expect(1)
+        .mount(&google)
+        .await;
+    mock_consent(&google, "openid email").await;
+    let consent = redirect_with(
+        &app,
+        "/api/accounts/google/connect",
+        &[
+            ("host", "127.0.0.1:8081"),
+            ("x-forwarded-host", "dash.example"),
+            ("x-forwarded-proto", "https"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        query(&consent, "redirect_uri").as_deref(),
+        Some("https://dash.example/api/oauth/google/callback")
+    );
+    let state = query(&consent, "state").unwrap();
+    let back = redirect(
+        &app,
+        &format!("/api/oauth/google/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert_eq!(back, "/settings");
 }
 
 #[tokio::test]
