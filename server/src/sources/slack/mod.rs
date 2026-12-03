@@ -218,7 +218,9 @@ fn item(message: &Message) -> SourceItem {
 
 /// A Slack workspace URL, `https://<workspace>.slack.com/...` (the
 /// workspace may have several parts, as in `org.enterprise`), rewritten to
-/// `https://app.slack.com/...`, or None if it isn't one.
+/// `https://app.slack.com/...`, or None if it isn't one. A message's
+/// `/archives/<channel>/<message>` path becomes
+/// `/messages/<channel>/<message>`.
 fn app_link(url: &str) -> Option<String> {
     let mut url = reqwest::Url::parse(url).ok()?;
     let host = url.host_str()?;
@@ -226,6 +228,16 @@ fn app_link(url: &str) -> Option<String> {
         return None;
     }
     url.set_host(Some("app.slack.com")).ok()?;
+    let segment = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let message_path = match url.path_segments()?.collect::<Vec<_>>()[..] {
+        ["archives", channel, message] if segment(channel) && segment(message) => {
+            Some(format!("/messages/{channel}/{message}"))
+        }
+        _ => None,
+    };
+    if let Some(path) = message_path {
+        url.set_path(&path);
+    }
     Some(url.into())
 }
 
@@ -263,7 +275,20 @@ mod tests {
         assert_eq!(
             app_link("https://mozilla.enterprise.slack.com/archives/C1/p1?thread_ts=1.2")
                 .as_deref(),
-            Some("https://app.slack.com/archives/C1/p1?thread_ts=1.2")
+            Some("https://app.slack.com/messages/C1/p1?thread_ts=1.2")
+        );
+        // Only message paths change.
+        assert_eq!(
+            app_link("https://example.slack.com/archives/C1").as_deref(),
+            Some("https://app.slack.com/archives/C1")
+        );
+        assert_eq!(
+            app_link("https://example.slack.com/archives/C1/p1/more").as_deref(),
+            Some("https://app.slack.com/archives/C1/p1/more")
+        );
+        assert_eq!(
+            app_link("https://example.slack.com/files/U1/F1").as_deref(),
+            Some("https://app.slack.com/files/U1/F1")
         );
         assert_eq!(app_link("https://app.slack.com/archives/C1/p1"), None);
         assert_eq!(app_link("https://slack.com/archives/C1/p1"), None);
@@ -289,7 +314,7 @@ mod tests {
         assert_eq!(item.url, message.permalink);
         assert_eq!(
             item.link.as_deref(),
-            Some("https://app.slack.com/archives/C1/p1795694773642799")
+            Some("https://app.slack.com/messages/C1/p1795694773642799")
         );
         assert_eq!(item.created, Some(message.time));
         assert_eq!(item.references, [references::bugzilla(123)]);
