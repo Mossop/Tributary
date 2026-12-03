@@ -163,8 +163,9 @@ account can be shared by many sources. To allow connecting accounts:
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
    API and the Gmail API).
-2. Configure the OAuth consent screen, adding yourself as a test user while
-   the app is in testing.
+2. Configure the OAuth consent screen. Choose the user type with the
+   7-day limit below in mind; while an External app is in testing, add
+   yourself as a test user.
 3. Create an OAuth client ID of type "Web application" with the authorised
    redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
@@ -183,6 +184,26 @@ Then use "Connect Google account" in the Accounts section of settings. If
 an account's access is revoked or expires, or a source type needing more
 access is added later, the account is marked as needing reconnecting and a
 dot appears on the settings button.
+
+#### Staying connected past 7 days
+
+Google expires the access it grants an External app in testing after 7
+days, so its accounts need reconnecting every week. To avoid that, either:
+
+- **Make the app Internal**, if your accounts belong to a Google Workspace
+  organisation and the Cloud project is in it. Internal apps need no
+  verification, don't expire after 7 days and show no warnings, but only
+  accounts in the organisation can connect. Your Workspace admin may need
+  to allow creating the OAuth client or the access it asks for.
+- **Publish the External app** ("Publish app" on the consent screen, moving
+  it to production). The Gmail scope is restricted and the Tasks scope
+  sensitive, so Google wants the app verified, but for personal use you can
+  skip that: connecting shows "Google hasn't verified this app", which you
+  get past with Advanced, then "Go to … (unsafe)". Unverified apps are
+  limited to 100 users.
+
+Either way, connect each account again afterwards: access granted while the
+app was in testing still expires after 7 days.
 
 ### Source settings
 
