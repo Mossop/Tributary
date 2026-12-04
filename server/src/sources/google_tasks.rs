@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,6 +14,7 @@ use super::{
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
+use crate::mcp::Mcp;
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/tasks_48dp.png";
 /// Read and write access; writing is needed to complete tasks.
@@ -111,13 +112,27 @@ struct Task {
     notes: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    /// Tasks' `due` is only the day they're scheduled for, so it's ignored.
+    /// The deadline isn't in Google's published schema.
     #[serde(default)]
-    due: Option<DateTime<Utc>>,
+    deadline: Option<Deadline>,
     updated: DateTime<Utc>,
     #[serde(rename = "webViewLink", default)]
     web_view_link: Option<String>,
     #[serde(default)]
     deleted: bool,
+}
+
+#[derive(Deserialize)]
+struct Deadline {
+    date: DeadlineDate,
+}
+
+#[derive(Deserialize)]
+struct DeadlineDate {
+    year: i32,
+    month: u32,
+    day: u32,
 }
 
 impl Task {
@@ -157,13 +172,15 @@ impl Task {
             // The Tasks API doesn't say when tasks were created.
             created: None,
             description,
-            // Google only keeps the date of a due time. Midday UTC is that
-            // date in practically every time zone.
-            due: self.due.map(|due| {
-                due.date_naive()
-                    .and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
-                    .and_utc()
-            }),
+            // Deadlines are dates. Midday UTC is that date in practically
+            // every time zone.
+            due: self
+                .deadline
+                .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day))
+                .map(|date| {
+                    date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+                        .and_utc()
+                }),
             actions: vec![QuickAction {
                 id: COMPLETE.to_string(),
                 label: "Mark complete".to_string(),
@@ -182,6 +199,7 @@ struct TasksClient {
     account: String,
     http: reqwest::Client,
     api_url: String,
+    mcp_url: String,
 }
 
 impl TasksClient {
@@ -199,6 +217,7 @@ impl TasksClient {
                 .tasks_api_url
                 .trim_end_matches('/')
                 .to_string(),
+            mcp_url: google.config.tasks_mcp_url.clone(),
         })
     }
 
@@ -267,6 +286,31 @@ impl TasksClient {
         Ok(())
     }
 
+    /// Sets or, with `None`, removes a task's deadline. The REST API ignores
+    /// changes to deadlines, but the MCP server's `update_task` makes them.
+    async fn set_deadline(
+        &self,
+        token: &str,
+        task: &str,
+        deadline: Option<NaiveDate>,
+    ) -> anyhow::Result<()> {
+        let task = web_id(task)?;
+        let mcp = Mcp::connect(self.http.clone(), &self.mcp_url, token)
+            .await
+            .context("couldn't connect to the Google Tasks MCP server")?;
+        mcp.call_tool(
+            "update_task",
+            serde_json::json!({
+                "taskId": task,
+                "deadlineDate": deadline.map(|d| d.to_string()).unwrap_or_default(),
+                "timeZone": "UTC",
+            }),
+        )
+        .await
+        .context("couldn't change the task's deadline")?;
+        Ok(())
+    }
+
     async fn tasks(&self, token: &str, list: &str) -> anyhow::Result<Vec<Task>> {
         let path = format!("/lists/{}/tasks", urlencode(list));
         let tasks: Vec<Task> = self
@@ -281,6 +325,16 @@ impl TasksClient {
             .filter(|t| !t.deleted && t.status.as_deref() != Some("completed"))
             .collect())
     }
+}
+
+/// The id the MCP server and web links use for the REST API's task `id`,
+/// which is it base64 encoded.
+fn web_id(id: &str) -> anyhow::Result<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(id.trim_end_matches('='))
+        .with_context(|| format!("unexpected task id `{id}`"))?;
+    String::from_utf8(bytes).with_context(|| format!("unexpected task id `{id}`"))
 }
 
 fn urlencode(segment: &str) -> String {
@@ -338,6 +392,16 @@ impl GoogleTasksSource {
         client.patch(&token, list, task, patch).await
     }
 
+    /// Sets or, with `None`, removes the deadline of the task `item_id`.
+    async fn set_deadline(&self, item_id: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
+        let (_, task) = item_id
+            .split_once('/')
+            .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
+        let client = &self.client;
+        let token = client.accounts.access_token(&client.account).await?;
+        client.set_deadline(&token, task, deadline).await
+    }
+
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
         if action != COMPLETE {
             return Err(anyhow!("unknown action `{action}`"));
@@ -345,12 +409,6 @@ impl GoogleTasksSource {
         self.patch(item_id, serde_json::json!({ "status": "completed" }))
             .await
     }
-}
-
-/// A task's `due` for a due date. Google keeps only the date, at midnight
-/// UTC.
-fn task_due(due: DateTime<Utc>) -> String {
-    format!("{}T00:00:00.000Z", due.date_naive())
 }
 
 #[async_trait]
@@ -372,8 +430,7 @@ impl Source for GoogleTasksSource {
     }
 
     async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
-        // A null due removes it.
-        self.patch(item_id, serde_json::json!({ "due": due.map(task_due) }))
+        self.set_deadline(item_id, due.map(|due| due.date_naive()))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -403,7 +460,9 @@ mod tests {
             "title": "Buy milk",
             "notes": "Semi-skimmed",
             "status": "needsAction",
-            "due": "2026-12-01T00:00:00.000Z",
+            // Only the deadline is used.
+            "due": "2026-11-25T00:00:00.000Z",
+            "deadline": { "date": { "year": 2026, "month": 12, "day": 1 } },
             "updated": "2026-11-20T10:00:00.000Z",
             "webViewLink": "https://tasks.google.com/task/t1",
         }))
@@ -432,6 +491,7 @@ mod tests {
         let json = serde_json::json!({
             "id": "t1",
             "title": "",
+            "due": "2026-11-25T00:00:00.000Z",
             "updated": "2026-11-20T10:00:00Z",
         });
         let item = task(json.clone()).into_item("me@example.com", "shop", Some("Groceries"));
@@ -462,9 +522,17 @@ mod tests {
     }
 
     #[test]
-    fn due_dates_are_midnight_utc() {
-        let due = "2026-12-05T17:30:00Z".parse().unwrap();
-        assert_eq!(task_due(due), "2026-12-05T00:00:00.000Z");
+    fn decodes_web_ids() {
+        // The task's webViewLink is https://tasks.google.com/task/U5wj3rlCIB3sRxxS.
+        assert_eq!(
+            web_id("VTV3ajNybENJQjNzUnh4Uw").unwrap(),
+            "U5wj3rlCIB3sRxxS"
+        );
+        assert_eq!(
+            web_id("WmQ5UjRFU3QzN1NJRi02cA").unwrap(),
+            "Zd9R4ESt37SIF-6p"
+        );
+        assert!(web_id("not base64!").is_err());
     }
 
     #[test]

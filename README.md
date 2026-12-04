@@ -165,7 +165,8 @@ account can be shared by many sources. To allow connecting accounts:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
-   API and the Gmail API).
+   API and the Google Tasks MCP API, which changes tasks' deadlines, and the
+   Gmail API). Changes to the project can take a while to apply.
 2. Configure the OAuth consent screen. Choose the user type with the
    7-day limit below in mind; while an External app is in testing, add
    yourself as a test user.
@@ -173,7 +174,9 @@ account can be shared by many sources. To allow connecting accounts:
    redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
    plain `http` for `localhost`; anywhere else needs `https`. Register
-   each address you reach the dashboard at.
+   each address you reach the dashboard at. For Google Tasks, tick "Use
+   this client for an AI-powered agent", as Google's Tasks MCP server
+   setup asks.
 4. Put the client ID and secret in `[google]`.
 
 The redirect goes back to the address the browser was on when it started
@@ -219,8 +222,9 @@ first.
 
 **Google Tasks**: a Google account and a task list, or all lists. Shows
 incomplete tasks; with all lists, each task's description starts with its
-list's name. Google only stores the date of a due time, so tasks are due at
-midday UTC on that date. Tasks have a "Mark complete" quick action, which
+list's name. Tasks are due on their deadline, at midday UTC on that date;
+the date a task is scheduled for is ignored. Setting or clearing a task's
+due date changes its deadline. Tasks have a "Mark complete" quick action, which
 needs read and write access to Google Tasks; accounts connected before it was
 added show "Needs reconnecting" until reconnected.
 

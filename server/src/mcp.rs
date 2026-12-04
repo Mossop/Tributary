@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use serde_json::{Value, json};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -12,9 +12,10 @@ const SESSION_HEADER: &str = "mcp-session-id";
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
-    /// The token is invalid or revoked.
-    #[error("the MCP server didn't accept the token")]
-    Rejected,
+    /// The token is invalid or revoked, or lacks a permission. Holds what the
+    /// server said about why.
+    #[error("the MCP server didn't accept the token ({0})")]
+    Rejected(String),
     #[error("{0}")]
     Api(String),
     #[error("unexpected response from the MCP server: {0}")]
@@ -78,7 +79,7 @@ impl Mcp {
         let response = self.post(&body).send().await?;
         let status = response.status();
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Err(McpError::Rejected);
+            return Err(rejected(response).await);
         }
         let session = response
             .headers()
@@ -113,7 +114,7 @@ impl Mcp {
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
-            return Err(McpError::Rejected);
+            return Err(rejected(response).await);
         }
         Ok(())
     }
@@ -150,6 +151,26 @@ impl Mcp {
         }
         Ok(text)
     }
+}
+
+/// The error for a response refusing the token, with the status and whatever
+/// the server gave as the reason: a `WWW-Authenticate` header (e.g.
+/// `error="insufficient_scope"`) or a body.
+async fn rejected(response: reqwest::Response) -> McpError {
+    let mut reason = response.status().to_string();
+    if let Some(challenge) = response
+        .headers()
+        .get(WWW_AUTHENTICATE)
+        .and_then(|v| v.to_str().ok())
+    {
+        reason = format!("{reason}: {challenge}");
+    }
+    let body = response.text().await.unwrap_or_default();
+    let body = body.trim();
+    if !body.is_empty() {
+        reason = format!("{reason}: {body}");
+    }
+    McpError::Rejected(reason)
 }
 
 /// The tool named `base`, which gateways may give a suffix (e.g.

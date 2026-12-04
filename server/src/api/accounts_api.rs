@@ -340,7 +340,7 @@ pub async fn add_slack(
     let user = slack::current_user(url, token)
         .await
         .map_err(|error| match error {
-            McpError::Rejected => {
+            McpError::Rejected(_) => {
                 ApiError::BadRequest("The MCP server didn't accept the token".to_string())
             }
             error => ApiError::Upstream(format!("Couldn't check the token: {error}")),

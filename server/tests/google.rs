@@ -7,7 +7,9 @@ use axum::http::{Method, Request, StatusCode};
 use reqwest::Url;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
+use wiremock::matchers::{
+    body_json, body_partial_json, body_string_contains, header, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start, start_with};
@@ -42,6 +44,7 @@ async fn google_app_at(google: &MockServer, public_url: Option<&str>) -> TestApp
             token_url = "{uri}/token"
             userinfo_url = "{uri}/userinfo"
             tasks_api_url = "{uri}/tasks/v1"
+            tasks_mcp_url = "{uri}/tasksmcp"
             gmail_api_url = "{uri}/gmail/v1"
             "#
         ),
@@ -178,11 +181,11 @@ async fn mock_tasks(google: &MockServer) {
         .and(header("authorization", "Bearer access-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [{
-                "id": "t1",
+                "id": "dDE",
                 "title": "First",
                 "notes": "Some notes",
                 "status": "needsAction",
-                "due": "2026-02-01T00:00:00.000Z",
+                "deadline": { "date": { "year": 2026, "month": 2, "day": 1 } },
                 "updated": "2026-01-01T00:00:00Z",
             }],
             "nextPageToken": "page-2",
@@ -461,12 +464,12 @@ async fn fetches_tasks_from_one_list() {
 
     let items = app.get("/api/contexts/default/items").await;
     assert_eq!(items[0]["title"], "First");
-    assert_eq!(items[0]["id"], "inbox/t1");
+    assert_eq!(items[0]["id"], "inbox/dDE");
     assert_eq!(items[0]["actions"][0]["id"], "complete");
     assert_eq!(items[0]["description"], "Some notes");
     assert_eq!(items[0]["due"], "2026-02-01T12:00:00Z");
     // Without a link, the item links to Google Tasks itself.
-    assert_eq!(items[0]["url"], "https://tasks.google.com/#t1");
+    assert_eq!(items[0]["url"], "https://tasks.google.com/#dDE");
     assert_eq!(items[1]["title"], "Second");
     assert_eq!(items[1]["url"], "https://tasks.google.com/task/t2");
     assert_eq!(items.as_array().unwrap().len(), 2);
@@ -641,7 +644,7 @@ async fn ids_include_the_list() {
 
     add_tasks_source(&app, &id, "*").await;
     app.refresh("default").await;
-    assert_eq!(item_ids(&app).await, ["inbox/t1", "shop/t3", "inbox/t2"]);
+    assert_eq!(item_ids(&app).await, ["inbox/dDE", "shop/t3", "inbox/t2"]);
 }
 
 #[tokio::test]
@@ -652,7 +655,7 @@ async fn completes_tasks() {
     mock_refresh(&google).await;
     mock_tasks(&google).await;
     Mock::given(method("PATCH"))
-        .and(path("/tasks/v1/lists/inbox/tasks/t1"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(header("authorization", "Bearer access-token"))
         .and(body_json(json!({ "status": "completed" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
@@ -668,7 +671,7 @@ async fn completes_tasks() {
     let (status, body) = app
         .request(
             Method::POST,
-            &format!("/api/items/{source}/inbox%2Ft1/actions/complete"),
+            &format!("/api/items/{source}/inbox%2FdDE/actions/complete"),
             None,
         )
         .await;
@@ -697,7 +700,7 @@ async fn reports_failures_to_complete_tasks() {
     let (status, body) = app
         .request(
             Method::POST,
-            &format!("/api/items/{source}/inbox%2Ft1/actions/complete"),
+            &format!("/api/items/{source}/inbox%2FdDE/actions/complete"),
             None,
         )
         .await;
@@ -715,14 +718,12 @@ async fn sets_due_dates_on_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    Mock::given(method("PATCH"))
-        .and(path("/tasks/v1/lists/inbox/tasks/t1"))
-        .and(header("authorization", "Bearer access-token"))
-        .and(body_json(json!({ "due": "2026-03-04T00:00:00.000Z" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
-        .expect(1)
-        .mount(&google)
-        .await;
+    // The MCP server takes the decoded id.
+    mock_update_task(
+        &google,
+        json!({ "taskId": "t1", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+    )
+    .await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
@@ -742,7 +743,7 @@ async fn sets_due_dates_on_tasks() {
     let (status, body) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{source}/inbox%2Ft1/due"),
+            &format!("/api/items/{source}/inbox%2FdDE/due"),
             Some(json!({ "due": "2026-03-04T09:00:00Z" })),
         )
         .await;
@@ -754,7 +755,7 @@ async fn sets_due_dates_on_tasks() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["id"] == "inbox/t1")
+        .find(|i| i["id"] == "inbox/dDE")
         .unwrap();
     assert_eq!(task["due_override"], Value::Null);
 }
@@ -766,13 +767,11 @@ async fn removes_due_dates_from_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    Mock::given(method("PATCH"))
-        .and(path("/tasks/v1/lists/inbox/tasks/t1"))
-        .and(body_json(json!({ "due": null })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
-        .expect(1)
-        .mount(&google)
-        .await;
+    mock_update_task(
+        &google,
+        json!({ "taskId": "t1", "deadlineDate": "", "timeZone": "UTC" }),
+    )
+    .await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     assert_eq!(source["capabilities"], json!(["edit_due"]));
@@ -781,11 +780,50 @@ async fn removes_due_dates_from_tasks() {
     let (status, body) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{source}/inbox%2Ft1/due"),
+            &format!("/api/items/{source}/inbox%2FdDE/due"),
             Some(json!({ "due": null })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Mocks the Tasks MCP server, expecting one `update_task` call with
+/// `arguments`.
+async fn mock_update_task(google: &MockServer, arguments: Value) {
+    Mock::given(method("POST"))
+        .and(path("/tasksmcp"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_partial_json(json!({ "method": "initialize" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "protocolVersion": "2025-06-18", "capabilities": {} },
+        })))
+        .mount(google)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tasksmcp"))
+        .and(body_partial_json(
+            json!({ "method": "notifications/initialized" }),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(google)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/tasksmcp"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_partial_json(json!({
+            "method": "tools/call",
+            "params": { "name": "update_task", "arguments": arguments },
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": { "content": [{ "type": "text", "text": "{}" }] },
+        })))
+        .expect(1)
+        .mount(google)
+        .await;
 }
 
 /// How many times the inbox list's tasks were fetched.

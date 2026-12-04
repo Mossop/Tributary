@@ -169,7 +169,7 @@ impl SlackSource {
         };
         match self.messages(url, &token).await {
             Ok(messages) => Ok(messages.iter().map(item).collect()),
-            Err(McpError::Rejected) => {
+            Err(McpError::Rejected(_)) => {
                 self.accounts.mark_revoked(&self.account);
                 bail!(
                     "Slack account {} needs reconnecting in settings",

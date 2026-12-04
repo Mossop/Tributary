@@ -67,6 +67,15 @@ frontend in `frontend/`. See README.md for features and configuration.
   - OAuth scopes are per provider for the whole registry. Adding a source type
     with a new Google scope makes every existing Google account show "Needs
     reconnecting" until it's connected again.
+  - Google Tasks: items are due on the task's `deadline` (`{date: {year,
+    month, day}}`, returned by the REST API but missing from its published
+    schema); `due` is only the scheduled date and is ignored. The REST API
+    silently ignores writes to `deadline`, so `set_due` calls the Tasks MCP
+    server's `update_task` (`[google] tasks_mcp_url`) with the same access
+    token. It takes the web id, and REST ids are those base64 encoded
+    (`web_id`). The OAuth client needs "Use this client for an AI-powered
+    agent" and the Tasks MCP API enabled, and those took a while to apply;
+    until then calls failed with `invalid_token`.
   - Gmail lists conversations (`threads`), not messages. Item ids are thread
     ids, and the quick actions modify the whole thread.
   - Slack: the account's API URL must be the gateway's Slack MCP server.
