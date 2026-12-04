@@ -155,6 +155,57 @@ pub trait Source: Send + Sync {
             "this source has no quick actions".to_string(),
         ))
     }
+
+    /// Changes (or with `None` removes) an item's due date in the source
+    /// itself. Only called for types with [`Capabilities::EDIT_DUE`]; others
+    /// get the dashboard's override instead. The source is refreshed
+    /// afterwards.
+    async fn set_due(
+        &self,
+        _item_id: &str,
+        _due: Option<DateTime<Utc>>,
+    ) -> Result<(), SourceError> {
+        Err(SourceError::Message(
+            "this source can't change due dates".to_string(),
+        ))
+    }
+}
+
+/// Optional things a source type's sources can do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities(u32);
+
+impl Capabilities {
+    /// Items' due dates can be changed and removed in the source
+    /// ([`Source::set_due`]).
+    pub const EDIT_DUE: Self = Self(1);
+
+    /// Each capability with the name the API gives it.
+    const NAMES: &[(Self, &str)] = &[(Self::EDIT_DUE, "edit_due")];
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Capabilities {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Serialized as the names of the capabilities, e.g. `["edit_due"]`.
+impl Serialize for Capabilities {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            Self::NAMES
+                .iter()
+                .filter(|(capability, _)| self.contains(*capability))
+                .map(|(_, name)| name),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -226,6 +277,7 @@ pub struct SourceType {
     pub requested: Option<&'static str>,
     /// Whether items have a `created` time.
     pub has_created: bool,
+    pub capabilities: Capabilities,
     build: Arc<BuildFn>,
     options: Option<Arc<OptionsFn>>,
 }
@@ -249,6 +301,7 @@ impl SourceType {
             scopes: Vec::new(),
             requested: None,
             has_created: true,
+            capabilities: Capabilities::default(),
             build: Arc::new(build),
             options: None,
         }
@@ -273,6 +326,12 @@ impl SourceType {
     /// Items don't have a `created` time.
     pub fn without_created(mut self) -> Self {
         self.has_created = false;
+        self
+    }
+
+    /// Sources can also do `capabilities`.
+    pub fn with_capabilities(mut self, capabilities: Capabilities) -> Self {
+        self.capabilities = self.capabilities | capabilities;
         self
     }
 
@@ -551,6 +610,14 @@ mod tests {
                 .unlisted(),
         );
         assert_eq!(registry.scopes_for("google"), ["a", "b"]);
+    }
+
+    #[test]
+    fn capabilities_serialize_as_names() {
+        assert_eq!(json!(Capabilities::default()), json!([]));
+        assert_eq!(json!(Capabilities::EDIT_DUE), json!(["edit_due"]));
+        let t = test_type().with_capabilities(Capabilities::EDIT_DUE);
+        assert!(t.capabilities.contains(Capabilities::EDIT_DUE));
     }
 
     #[test]

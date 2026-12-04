@@ -25,6 +25,7 @@ function item(fields: Partial<Item> = {}): Item {
     description: null,
     modified: "2026-01-01T00:00:00Z",
     due: null,
+    due_is_default: false,
     due_override: null,
     queued_for: null,
     snoozed_until: null,

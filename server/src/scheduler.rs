@@ -7,6 +7,7 @@
 //! the last one is stale: older than half of `interval`. Dropping every
 //! handle stops the task.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,15 +106,16 @@ pub fn spawn(
             }
 
             let mut result = fetch(id, source.as_ref()).await;
+            let mut defaulted = HashSet::new();
             if let (Ok(items), Some(default_due)) = (&mut result, schedule.default_due) {
-                apply_default_due(items, default_due);
+                defaulted = apply_default_due(items, default_due);
             }
             // The source was removed or replaced while fetching; don't store
             // stale results.
             if rx.is_closed() {
                 break;
             }
-            store(id, result, &pool, &events).await;
+            store(id, result, &defaulted, &pool, &events).await;
             for waiter in waiters.drain(..) {
                 let _ = waiter.send(());
             }
@@ -154,13 +156,21 @@ pub fn spawn(
 }
 
 /// Gives items without a due date one counted from the time `default_due`
-/// says.
-fn apply_default_due(items: &mut [crate::sources::SourceItem], default_due: DefaultDue) {
+/// says, returning the ids of those items.
+fn apply_default_due(
+    items: &mut [crate::sources::SourceItem],
+    default_due: DefaultDue,
+) -> HashSet<String> {
+    let mut defaulted = HashSet::new();
     for item in items {
         if item.due.is_none() {
             item.due = default_due.due(item);
+            if item.due.is_some() {
+                defaulted.insert(item.id.clone());
+            }
         }
     }
+    defaulted
 }
 
 async fn fetch(id: &str, source: &dyn Source) -> Result<Vec<crate::sources::SourceItem>, String> {
@@ -174,13 +184,14 @@ async fn fetch(id: &str, source: &dyn Source) -> Result<Vec<crate::sources::Sour
 async fn store(
     id: &str,
     result: Result<Vec<crate::sources::SourceItem>, String>,
+    defaulted: &HashSet<String>,
     pool: &SqlitePool,
     events: &Events,
 ) {
     let stored = match result {
         Ok(items) => {
             debug!(source = id, count = items.len(), "fetched");
-            db::replace_items(pool, id, &items, Utc::now()).await
+            db::replace_items(pool, id, &items, defaulted, Utc::now()).await
         }
         Err(error) => db::record_failure(pool, id, &error, Utc::now()).await,
     };

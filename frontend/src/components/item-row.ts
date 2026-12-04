@@ -25,7 +25,8 @@ export type ItemAction =
   | { action: "snooze"; item: Item; until: Date | null }
   | { action: "snooze-custom"; item: Item }
   | { action: "unsnooze"; item: Item }
-  | { action: "due"; item: Item; due: Date }
+  /** A null `due` removes the item's own due date. */
+  | { action: "due"; item: Item; due: Date | null }
   | { action: "due-custom"; item: Item }
   | { action: "clear-due"; item: Item }
   /** Queue for the day starting at `day`, or with null take out of the
@@ -256,6 +257,8 @@ export class ItemRow extends LitElement {
       let value = event.detail.item.value;
       if (value == "clear") {
         this.fire({ action: "clear-due", item: this.item });
+      } else if (value == "remove") {
+        this.fire({ action: "due", item: this.item, due: null });
       } else if (value == "custom") {
         this.fire({ action: "due-custom", item: this.item });
       } else {
@@ -276,15 +279,29 @@ export class ItemRow extends LitElement {
           </wa-dropdown-item>`,
       )}
       <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
-      ${
-        this.item.due_override
-          ? html`<wa-divider></wa-divider>
-              <wa-dropdown-item value="clear"
-                >Clear due date override</wa-dropdown-item
-              >`
-          : nothing
-      }
+      ${this.renderClearDue()}
     </wa-dropdown>`;
+  }
+
+  /** Clears the override if there is one, otherwise removes the item's own
+   * due date from sources that can edit due dates. */
+  private renderClearDue() {
+    let { item, source } = this;
+    if (item.due_override) {
+      return html`<wa-divider></wa-divider>
+        <wa-dropdown-item value="clear"
+          >Clear due date override</wa-dropdown-item
+        >`;
+    }
+    if (
+      item.due &&
+      !item.due_is_default &&
+      source?.capabilities.includes("edit_due")
+    ) {
+      return html`<wa-divider></wa-divider>
+        <wa-dropdown-item value="remove">Clear due date</wa-dropdown-item>`;
+    }
+    return nothing;
   }
 
   private renderSnoozedUntil() {

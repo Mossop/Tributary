@@ -708,6 +708,86 @@ async fn reports_failures_to_complete_tasks() {
     );
 }
 
+#[tokio::test]
+async fn sets_due_dates_on_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/t1"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(json!({ "due": "2026-03-04T00:00:00.000Z" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let items = app.get("/api/contexts/default/items").await;
+    let url = items[0]["url"].as_str().unwrap();
+    // An override from before tasks' own due dates were changed.
+    db::set_due_override(
+        &app.pool,
+        url,
+        Some("2026-05-01T00:00:00Z".parse().unwrap()),
+    )
+    .await
+    .unwrap();
+    let fetches_before = task_fetches(&google).await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/items/{source}/inbox%2Ft1/due"),
+            Some(json!({ "due": "2026-03-04T09:00:00Z" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The source was refreshed after changing the task.
+    assert!(task_fetches(&google).await > fetches_before);
+    let items = app.get("/api/contexts/default/items").await;
+    let task = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "inbox/t1")
+        .unwrap();
+    assert_eq!(task["due_override"], Value::Null);
+}
+
+#[tokio::test]
+async fn removes_due_dates_from_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/t1"))
+        .and(body_json(json!({ "due": null })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    assert_eq!(source["capabilities"], json!(["edit_due"]));
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/items/{source}/inbox%2Ft1/due"),
+            Some(json!({ "due": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
 /// How many times the inbox list's tasks were fetched.
 async fn task_fetches(google: &MockServer) -> usize {
     google

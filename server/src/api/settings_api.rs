@@ -13,7 +13,7 @@ use crate::db::{self, SourceStatus};
 use crate::due::{self, DefaultDue};
 use crate::events::Event;
 use crate::settings::{self, Context, Section, SourceRecord};
-use crate::sources::{Field, FieldKind, FieldOption, ItemKind, SourceType};
+use crate::sources::{Capabilities, Field, FieldKind, FieldOption, ItemKind, SourceType};
 
 fn settings_changed(ws: &Workspace) {
     let _ = ws.events.send(Event::SettingsChanged);
@@ -218,14 +218,18 @@ pub struct SourceInfo {
     secrets_set: Vec<String>,
     default_due: Option<DefaultDue>,
     status: SourceStatus,
+    /// What the source's type can do, e.g. `edit_due`.
+    capabilities: Capabilities,
 }
 
 fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> SourceInfo {
-    let (config, secrets_set) = match ws.registry.get(&record.kind) {
+    let source_type = ws.registry.get(&record.kind);
+    let (config, secrets_set) = match source_type {
         Some(source_type) => source_type.public_config(&record.config),
         None => (Map::new(), Vec::new()),
     };
     SourceInfo {
+        capabilities: source_type.map(|t| t.capabilities).unwrap_or_default(),
         icon: ws.running(&record.id).map(|r| r.icon).unwrap_or_default(),
         id: record.id,
         kind: record.kind,

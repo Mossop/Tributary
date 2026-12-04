@@ -683,6 +683,29 @@ async fn validates_default_due_dates() {
 }
 
 #[tokio::test]
+async fn default_due_dates_are_marked() {
+    let app = start().await;
+    let (status, body) = add_due_source(
+        &app,
+        "d",
+        json!({ "days": 2, "business_days": false, "from": "modified" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    app.source("d")
+        .set_items(vec![item("own", 1, Some(2)), item("default", 1, None)]);
+    app.refresh("default").await;
+    let items = app.get("/api/contexts/default/items").await;
+    let marked: Vec<(&str, &Value)> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_str().unwrap(), &i["due_is_default"]))
+        .collect();
+    assert_eq!(marked, [("own", &json!(false)), ("default", &json!(true))]);
+}
+
+#[tokio::test]
 async fn default_due_dates_count_from_the_chosen_time() {
     let app = start().await;
     let (status, body) = add_due_source(

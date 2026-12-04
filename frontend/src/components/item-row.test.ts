@@ -433,6 +433,33 @@ describe("item-row", () => {
     expect(actions).toEqual([{ action: "clear-due", item }]);
   });
 
+  it("offers removing due dates from sources that can edit them", async () => {
+    let item = makeItem({ due: "2026-01-20T12:00:00Z" });
+    let editable = makeSource({ capabilities: ["edit_due"] });
+    let remove = (row: ItemRow) =>
+      dueMenu(row).querySelector("wa-dropdown-item[value='remove']");
+
+    let row = await render({ item, source: editable });
+    let actions: ItemAction[] = [];
+    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    expect(remove(row)).not.toBeNull();
+    dueMenu(row).dispatchEvent(
+      new CustomEvent("wa-select", { detail: { item: { value: "remove" } } }),
+    );
+    expect(actions).toEqual([{ action: "due", item, due: null }]);
+
+    // Not for other sources, default due dates or overrides.
+    expect(remove(await render({ item }))).toBeNull();
+    let defaulted = makeItem({ due: item.due, due_is_default: true });
+    expect(
+      remove(await render({ item: defaulted, source: editable })),
+    ).toBeNull();
+    let overridden = makeItem({ due: item.due, due_override: item.due });
+    expect(
+      remove(await render({ item: overridden, source: editable })),
+    ).toBeNull();
+  });
+
   it("fires quick actions", async () => {
     let item = makeItem({
       actions: [

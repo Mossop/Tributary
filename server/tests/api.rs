@@ -77,6 +77,7 @@ async fn items_are_filtered_by_context_and_sorted() {
             "description": null,
             "modified": "2026-01-01T00:00:00Z",
             "due": "2026-01-10T00:00:00Z",
+            "due_is_default": false,
             "due_override": null,
             "queued_for": null,
             "snoozed_until": null,
@@ -237,6 +238,13 @@ async fn due_override() {
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+
+    // Without an override there's no due date to remove.
+    let (status, body) = app
+        .request(Method::PUT, &path, Some(json!({ "due": null })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "this source can't remove due dates");
 }
 
 #[tokio::test]

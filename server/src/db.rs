@@ -1,6 +1,6 @@
 //! SQLite storage for fetched items, per-item user state and source status.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -59,6 +59,8 @@ pub struct Item {
     pub modified: DateTime<Utc>,
     /// The due date reported by the source.
     pub due: Option<DateTime<Utc>>,
+    /// Whether `due` is the source's default rather than the item's own.
+    pub due_is_default: bool,
     /// The user's override of the due date.
     pub due_override: Option<DateTime<Utc>>,
     /// The start of the day the item is queued for. From then on it's one of
@@ -82,6 +84,7 @@ struct ItemRow {
     description: Option<String>,
     modified: i64,
     due: Option<i64>,
+    due_is_default: bool,
     due_override: Option<i64>,
     queued_for: Option<i64>,
     snoozed_until: Option<i64>,
@@ -103,6 +106,7 @@ impl From<ItemRow> for Item {
             description: row.description,
             modified: from_ms(row.modified),
             due: row.due.map(from_ms),
+            due_is_default: row.due_is_default,
             due_override: row.due_override.map(from_ms),
             queued_for: row.queued_for.map(from_ms),
             snoozed_until: row.snoozed_until.map(from_ms),
@@ -151,7 +155,7 @@ pub async fn list_items(
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
-               i.modified, i.due, s.due_override, s.queued_for, s.snoozed_until,
+               i.modified, i.due, i.due_is_default, s.due_override, s.queued_for, s.snoozed_until,
                COALESCE(s.snoozed_forever, 0) AS snoozed_forever, i.actions, i.refs
         FROM (
             SELECT *, ROW_NUMBER() OVER (
@@ -209,10 +213,12 @@ pub async fn item_actions(
 }
 
 /// Replaces all stored items for a source and records a successful fetch.
+/// `defaulted` holds the ids of items whose due date is the source's default.
 pub async fn replace_items(
     pool: &SqlitePool,
     source_id: &str,
     items: &[SourceItem],
+    defaulted: &HashSet<String>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
@@ -225,8 +231,8 @@ pub async fn replace_items(
             r#"
             INSERT OR REPLACE INTO items
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
-                 actions, refs)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 actions, refs, due_is_default)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             "#,
         )
         .bind(source_id)
@@ -241,6 +247,7 @@ pub async fn replace_items(
         .bind(item.due.map(to_ms))
         .bind(serde_json::to_string(&item.actions).expect("actions serialize"))
         .bind(serde_json::to_string(&item.references).expect("references serialize"))
+        .bind(defaulted.contains(&item.id))
         .execute(&mut *tx)
         .await?;
     }
@@ -455,9 +462,15 @@ mod tests {
             actions: vec![action.clone()],
             ..item("1", 2, None)
         };
-        replace_items(&pool, "a", &[with_action, item("2", 1, None)], time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[with_action, item("2", 1, None)],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
 
         let items = list_items(&pool, &["a"], Filter::Active, time(1))
             .await
@@ -484,6 +497,7 @@ mod tests {
                 item("due-late", 25, Some(28)),
                 item("overdue", 3, Some(12)),
             ],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -495,6 +509,7 @@ mod tests {
                 item("due-soon", 1, Some(18)),
                 item("long-overdue", 9, Some(5)),
             ],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -518,10 +533,10 @@ mod tests {
     #[tokio::test]
     async fn filters_by_source() {
         let pool = connect_in_memory().await.unwrap();
-        replace_items(&pool, "a", &[item("1", 1, None)], time(1))
+        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
-        replace_items(&pool, "b", &[item("2", 1, None)], time(1))
+        replace_items(&pool, "b", &[item("2", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         assert_eq!(ids(&pool, &["b"], Filter::Active, 1).await, ["b/2"]);
@@ -535,13 +550,20 @@ mod tests {
             description: Some(description.to_string()),
             ..item("bug", 1, due)
         };
-        replace_items(&pool, "a", &[described("Assigned", None)], time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[described("Assigned", None)],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
         replace_items(
             &pool,
             "b",
             &[described("Needinfo", Some(10)), item("other", 1, None)],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -574,6 +596,7 @@ mod tests {
             &pool,
             "a",
             &[item("1", 1, Some(10)), item("2", 1, None)],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -596,7 +619,7 @@ mod tests {
     #[tokio::test]
     async fn queues_items() {
         let pool = connect_in_memory().await.unwrap();
-        replace_items(&pool, "a", &[item("1", 1, None)], time(1))
+        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         let queued_for = async || {
@@ -624,7 +647,7 @@ mod tests {
     #[tokio::test]
     async fn snoozing_clears_the_queue() {
         let pool = connect_in_memory().await.unwrap();
-        replace_items(&pool, "a", &[item("1", 1, None)], time(1))
+        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         for until in [Some(time(5)), None] {
@@ -652,6 +675,7 @@ mod tests {
             &pool,
             "a",
             &[item("1", 1, None), item("2", 1, None)],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -692,7 +716,7 @@ mod tests {
     #[tokio::test]
     async fn snooze_forever_and_unsnooze() {
         let pool = connect_in_memory().await.unwrap();
-        replace_items(&pool, "a", &[item("1", 1, None)], time(1))
+        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         set_snooze(&pool, &url("1"), None).await.unwrap();
@@ -714,6 +738,7 @@ mod tests {
             &pool,
             "a",
             &[item("1", 1, None), item("2", 1, None)],
+            &HashSet::new(),
             time(1),
         )
         .await
@@ -729,6 +754,7 @@ mod tests {
             &pool,
             "a",
             &[item("1", 2, None), updated, item("3", 1, None)],
+            &HashSet::new(),
             time(2),
         )
         .await
@@ -743,7 +769,9 @@ mod tests {
         assert_eq!(active[0].due_override, Some(time(9)));
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 2).await, ["a/1"]);
 
-        replace_items(&pool, "a", &[], time(3)).await.unwrap();
+        replace_items(&pool, "a", &[], &HashSet::new(), time(3))
+            .await
+            .unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 3).await.is_empty());
         assert_eq!(item_url(&pool, "a", "2").await.unwrap(), None);
     }
@@ -757,7 +785,9 @@ mod tests {
         assert_eq!(status.last_success, None);
         assert_eq!(status.last_error.as_deref(), Some("boom"));
 
-        replace_items(&pool, "a", &[], time(2)).await.unwrap();
+        replace_items(&pool, "a", &[], &HashSet::new(), time(2))
+            .await
+            .unwrap();
         let status = &source_statuses(&pool).await.unwrap()["a"];
         assert_eq!(status.last_success, Some(time(2)));
         assert_eq!(status.last_error, None);

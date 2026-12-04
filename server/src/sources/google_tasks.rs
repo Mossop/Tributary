@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceContext, SourceError,
-    SourceItem, SourceType, references,
+    Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceContext,
+    SourceError, SourceItem, SourceType, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -61,6 +61,7 @@ pub fn source_type() -> SourceType {
     .with_icon(ICON)
     .with_scope(GOOGLE, SCOPE)
     .without_created()
+    .with_capabilities(Capabilities::EDIT_DUE)
     .with_options(|_, config, context| {
         Box::pin(async move {
             let Some(account) = config.get("account").and_then(Value::as_str) else {
@@ -243,7 +244,8 @@ impl TasksClient {
         self.get_all(token, "/users/@me/lists", &[]).await
     }
 
-    async fn complete(&self, token: &str, list: &str, task: &str) -> anyhow::Result<()> {
+    /// Changes the fields of a task given in `patch`.
+    async fn patch(&self, token: &str, list: &str, task: &str, patch: Value) -> anyhow::Result<()> {
         let response = self
             .http
             .patch(format!(
@@ -253,7 +255,7 @@ impl TasksClient {
                 urlencode(task)
             ))
             .bearer_auth(token)
-            .json(&serde_json::json!({ "status": "completed" }))
+            .json(&patch)
             .send()
             .await?;
         let status = response.status();
@@ -326,17 +328,29 @@ impl GoogleTasksSource {
         Ok(items)
     }
 
-    async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
-        if action != COMPLETE {
-            return Err(anyhow!("unknown action `{action}`"));
-        }
+    /// Changes the fields of the task `item_id` given in `patch`.
+    async fn patch(&self, item_id: &str, patch: Value) -> anyhow::Result<()> {
         let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
         let token = client.accounts.access_token(&client.account).await?;
-        client.complete(&token, list, task).await
+        client.patch(&token, list, task, patch).await
     }
+
+    async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
+        if action != COMPLETE {
+            return Err(anyhow!("unknown action `{action}`"));
+        }
+        self.patch(item_id, serde_json::json!({ "status": "completed" }))
+            .await
+    }
+}
+
+/// A task's `due` for a due date. Google keeps only the date, at midnight
+/// UTC.
+fn task_due(due: DateTime<Utc>) -> String {
+    format!("{}T00:00:00.000Z", due.date_naive())
 }
 
 #[async_trait]
@@ -353,6 +367,13 @@ impl Source for GoogleTasksSource {
 
     async fn perform(&self, item_id: &str, action: &str) -> Result<(), SourceError> {
         self.run_action(item_id, action)
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+        // A null due removes it.
+        self.patch(item_id, serde_json::json!({ "due": due.map(task_due) }))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -438,6 +459,12 @@ mod tests {
             item.references,
             [references::phab(9), references::bugzilla(42)]
         );
+    }
+
+    #[test]
+    fn due_dates_are_midnight_utc() {
+        let due = "2026-12-05T17:30:00Z".parse().unwrap();
+        assert_eq!(task_due(due), "2026-12-05T00:00:00.000Z");
     }
 
     #[test]

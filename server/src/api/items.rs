@@ -16,6 +16,7 @@ use crate::Workspace;
 use crate::db::{self, Filter, Item};
 use crate::events::Event;
 use crate::settings;
+use crate::sources::Capabilities;
 
 /// The URL of an item, which its state is kept by.
 async fn find_item(ws: &Workspace, source_id: &str, item_id: &str) -> ApiResult<String> {
@@ -125,19 +126,45 @@ pub async fn unsnooze_item(
 
 #[derive(Deserialize)]
 pub struct DueBody {
-    due: DateTime<Utc>,
+    /// Null removes the item's due date, for sources that can.
+    due: Option<DateTime<Utc>>,
 }
 
+/// Sets an item's due date. Sources that can edit due dates change the item
+/// itself; others get an override.
 pub async fn set_due(
     State(ws): State<AppState>,
     Path((source, item)): Path<(String, String)>,
     Json(body): Json<DueBody>,
 ) -> ApiResult<StatusCode> {
     let url = find_item(&ws, &source, &item).await?;
-    db::set_due_override(&ws.pool, &url, Some(body.due)).await?;
+    let record = find_source(&ws, &source).await?;
+    let edits_due = ws
+        .registry
+        .get(&record.kind)
+        .is_some_and(|t| t.capabilities.contains(Capabilities::EDIT_DUE));
+    if !edits_due {
+        let due = body.due.ok_or_else(|| {
+            ApiError::BadRequest("this source can't remove due dates".to_string())
+        })?;
+        db::set_due_override(&ws.pool, &url, Some(due)).await?;
+        return Ok(state_changed(&ws, source, item));
+    }
+    let running = ws
+        .running(&source)
+        .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+    running
+        .source
+        .set_due(&item, body.due)
+        .await
+        .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    // An override would hide the change.
+    db::set_due_override(&ws.pool, &url, None).await?;
+    running.handle.refresh().await;
     Ok(state_changed(&ws, source, item))
 }
 
+/// Clears the user's override of an item's due date.
 pub async fn clear_due(
     State(ws): State<AppState>,
     Path((source, item)): Path<(String, String)>,

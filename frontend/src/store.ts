@@ -337,7 +337,7 @@ export class Store extends EventTarget {
     return this.mutate(api.unsnooze(item));
   }
 
-  setDue(item: Item, due: Date) {
+  setDue(item: Item, due: Date | null) {
     return this.mutate(api.setDue(item, due));
   }
 

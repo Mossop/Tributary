@@ -14,6 +14,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     description: "owner/repo #1 · PR by alice",
     modified: "2026-01-01T00:00:00Z",
     due: null,
+    due_is_default: false,
     due_override: null,
     queued_for: null,
     snoozed_until: null,
@@ -35,6 +36,7 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     secrets_set: [],
     default_due: null,
     status: { last_attempt: null, last_success: null, last_error: null },
+    capabilities: [],
     ...fields,
   };
 }

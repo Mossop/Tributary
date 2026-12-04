@@ -487,7 +487,7 @@ mod tests {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("a")).await.unwrap();
         save_source(&pool, &source("s", &["a"])).await.unwrap();
-        crate::db::replace_items(&pool, "s", &[], chrono::Utc::now())
+        crate::db::replace_items(&pool, "s", &[], &Default::default(), chrono::Utc::now())
             .await
             .unwrap();
 

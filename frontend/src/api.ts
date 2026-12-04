@@ -41,6 +41,9 @@ export interface Source {
   secrets_set: string[];
   default_due: DefaultDue | null;
   status: SourceStatus;
+  /** What the source's type can do: `edit_due` if items' due dates are
+   * changed and removed in the source rather than overridden. */
+  capabilities: string[];
 }
 
 export interface Field {
@@ -144,6 +147,8 @@ export interface Item {
   description: string | null;
   modified: string;
   due: string | null;
+  /** Whether `due` is the source's default rather than the item's own. */
+  due_is_default: boolean;
   due_override: string | null;
   /** The start of the day the item is queued for. From then on it's one of
    * today's items until the queue is cleared. */
@@ -251,12 +256,15 @@ export function unsnooze(item: Item) {
   return request<void>("DELETE", `${itemPath(item)}/snooze`);
 }
 
-export function setDue(item: Item, due: Date) {
+/** Sets an item's due date, or with null removes it (only for sources that
+ * can edit due dates). */
+export function setDue(item: Item, due: Date | null) {
   return request<void>("PUT", `${itemPath(item)}/due`, {
-    due: due.toISOString(),
+    due: due?.toISOString() ?? null,
   });
 }
 
+/** Clears the user's override of an item's due date. */
 export function clearDue(item: Item) {
   return request<void>("DELETE", `${itemPath(item)}/due`);
 }
