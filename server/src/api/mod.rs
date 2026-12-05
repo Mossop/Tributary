@@ -68,6 +68,7 @@ pub fn router(workspace: AppState) -> Router {
             put(settings_api::update_source).delete(settings_api::delete_source),
         )
         .route("/sources/{source}/refresh", post(items::refresh_source))
+        .route("/sources/{source}/items", post(items::create_item))
         .route(
             "/items/{source}/{item}/snooze",
             put(items::snooze_item).delete(items::unsnooze_item),

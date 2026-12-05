@@ -451,6 +451,28 @@ async fn reports_failed_quick_actions() {
 }
 
 #[tokio::test]
+async fn only_sources_that_can_create_items_do() {
+    let app = setup().await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{}/items", app.id("a")),
+            Some(json!({ "title": "New" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "this source can't create items");
+    let (status, _) = app
+        .request(
+            Method::POST,
+            "/api/sources/nope/items",
+            Some(json!({ "title": "New" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn link_actions_are_not_performed() {
     let app = setup().await;
     let mut linked = item_with_action("1", 1);

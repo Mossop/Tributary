@@ -9,12 +9,15 @@ import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
-import type { Item, Section } from "../api.ts";
+import type { Item, Section, Source } from "../api.ts";
 import { type Route, hidesSwitcher, parseRoute, routeUrl } from "../route.ts";
 import { groupItems } from "../groups.ts";
 import { splitToday } from "../queue.ts";
+import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleItems } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
+import type { CreateItemDialog } from "./create-item-dialog.ts";
+import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
 import type { ItemActionEvent } from "./item-row.ts";
@@ -26,6 +29,7 @@ export class AppShell extends LitElement {
   store = new Store();
   @state() private state: State = this.store.state;
   @query("date-dialog") private dateDialog!: DateDialog;
+  @query("create-item-dialog") private createDialog!: CreateItemDialog;
 
   static styles = css`
     :host {
@@ -215,6 +219,12 @@ export class AppShell extends LitElement {
       display: flex;
       gap: var(--wa-space-2xs);
       padding: var(--wa-space-2xs) var(--wa-space-s);
+    }
+
+    /* A source's icon in the new item menu. */
+    .source-icon {
+      width: 1em;
+      height: 1em;
     }
 
     /* A hidden kind's button is dimmed. */
@@ -511,7 +521,67 @@ export class AppShell extends LitElement {
           <wa-icon name=${icon} label=${title}></wa-icon>
         </wa-button>`;
       })}
+      <span class="spacer"></span>
+      ${this.renderCreate()}
     </div>`;
+  }
+
+  /** Creates an item in one of the context's sources that can, choosing
+   * which from a menu when there are several. */
+  private renderCreate() {
+    let sources = this.store.creatableSources();
+    if (this.state.route.view != "items" || sources.length == 0) {
+      return nothing;
+    }
+    let create = (source: Source) =>
+      this.createDialog.show(source, (title, due) =>
+        this.store.createItem(source, title, due),
+      );
+    if (sources.length == 1) {
+      return html`<wa-button
+        class="create"
+        appearance="plain"
+        size="small"
+        title="New item"
+        @click=${() => create(sources[0])}
+      >
+        <wa-icon name="add" label="New item"></wa-icon>
+      </wa-button>`;
+    }
+    let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
+      let source = sources.find((s) => s.id == event.detail.item.value);
+      if (source) {
+        create(source);
+      }
+    };
+    return html`<wa-dropdown class="create" @wa-select=${onSelect}>
+      <wa-button
+        slot="trigger"
+        appearance="plain"
+        size="small"
+        title="New item"
+      >
+        <wa-icon name="add" label="New item"></wa-icon>
+      </wa-button>
+      ${sources.map((source) => {
+        let icon = source.icon ? parseIcon(source.icon) : null;
+        return html`<wa-dropdown-item value=${source.id}>
+          ${
+            icon == null
+              ? nothing
+              : "symbol" in icon
+                ? html`<wa-icon slot="icon" name=${icon.symbol}></wa-icon>`
+                : html`<img
+                    slot="icon"
+                    class="source-icon"
+                    src=${icon.url}
+                    alt=""
+                  />`
+          }
+          ${source.name}
+        </wa-dropdown-item>`;
+      })}
+    </wa-dropdown>`;
   }
 
   private renderItems() {
@@ -656,6 +726,7 @@ export class AppShell extends LitElement {
       </div>
       ${this.renderErrors()} ${this.renderBody()}
       <date-dialog></date-dialog>
+      <create-item-dialog></create-item-dialog>
     `;
   }
 }

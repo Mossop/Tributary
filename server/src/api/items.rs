@@ -199,6 +199,45 @@ pub async fn unqueue_item(
     Ok(state_changed(&ws, source, item))
 }
 
+#[derive(Deserialize)]
+pub struct CreateBody {
+    title: String,
+    due: Option<DateTime<Utc>>,
+}
+
+/// Creates an item in a source that can, then refreshes the source so it
+/// shows straight away.
+pub async fn create_item(
+    State(ws): State<AppState>,
+    Path(source): Path<String>,
+    Json(body): Json<CreateBody>,
+) -> ApiResult<StatusCode> {
+    let record = find_source(&ws, &source).await?;
+    let creates = ws
+        .registry
+        .get(&record.kind)
+        .is_some_and(|t| t.capabilities.contains(Capabilities::CREATE));
+    if !creates {
+        return Err(ApiError::BadRequest(
+            "this source can't create items".to_string(),
+        ));
+    }
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(ApiError::BadRequest("a title is required".to_string()));
+    }
+    let running = ws
+        .running(&source)
+        .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+    running
+        .source
+        .create(title, body.due)
+        .await
+        .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    running.handle.refresh().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Performs one of an item's quick actions, then refreshes its source so the
 /// result shows straight away.
 pub async fn perform_action(

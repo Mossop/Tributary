@@ -266,6 +266,19 @@ export class Store extends EventTarget {
     );
   }
 
+  /** The sources in the current context that items can be created in. */
+  creatableSources(): Source[] {
+    return this.contextSources().filter((s) =>
+      s.capabilities.includes("create"),
+    );
+  }
+
+  /** Creates an item, throwing if that fails. */
+  async createItem(source: Source, title: string, due: Date | null) {
+    await api.createItem(source.id, title, due);
+    await this.loadItems();
+  }
+
   async navigate(route: Route) {
     if (route.context != null) {
       this.lastContext = route.context;

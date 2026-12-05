@@ -150,6 +150,18 @@ export function fromLocalInput(value: string): Date | null {
   return isNaN(date.getTime()) ? null : date;
 }
 
+/** Parses a `date` input value as midday UTC on that date, which is the
+ * same date in practically every time zone. Null if empty or invalid. */
+export function fromDateInput(value: string): Date | null {
+  let match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return null;
+  }
+  let [, year, month, day] = match.map(Number);
+  let date = new Date(Date.UTC(year, month - 1, day, 12));
+  return date.getUTCDate() == day ? date : null;
+}
+
 export type TextPart = { text: string } | { url: string };
 
 /** Matches http(s) URLs up to whitespace. */

@@ -774,7 +774,7 @@ async fn removes_due_dates_from_tasks() {
     .await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
-    assert_eq!(source["capabilities"], json!(["edit_due"]));
+    assert_eq!(source["capabilities"], json!(["edit_due", "create"]));
     app.refresh("default").await;
     let source = source["id"].as_str().unwrap();
     let (status, body) = app
@@ -785,6 +785,92 @@ async fn removes_due_dates_from_tasks() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Mocks creating a task titled "New task" in `list`, which gets the id
+/// `dDQ` (`t4` base64 encoded).
+async fn mock_insert_task(google: &MockServer, list: &str) {
+    Mock::given(method("POST"))
+        .and(path(format!("/tasks/v1/lists/{list}/tasks")))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(json!({ "title": "New task" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "dDQ" })))
+        .expect(1)
+        .mount(google)
+        .await;
+}
+
+#[tokio::test]
+async fn creates_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    mock_insert_task(&google, "inbox").await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let fetches_before = task_fetches(&google).await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{source}/items"),
+            Some(json!({ "title": " New task ", "due": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The source was refreshed after creating the task.
+    assert!(task_fetches(&google).await > fetches_before);
+}
+
+#[tokio::test]
+async fn creates_tasks_with_deadlines_in_the_default_list() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_lists(&google).await;
+    mock_tasks(&google).await;
+    mock_insert_task(&google, "@default").await;
+    mock_update_task(
+        &google,
+        json!({ "taskId": "t4", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+    )
+    .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "*").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{source}/items"),
+            Some(json!({ "title": "New task", "due": "2026-03-04T12:00:00Z" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn creating_tasks_needs_a_title() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{source}/items"),
+            Some(json!({ "title": "  " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "a title is required");
 }
 
 /// Mocks the Tasks MCP server, expecting one `update_task` call with

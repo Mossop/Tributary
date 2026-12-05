@@ -186,7 +186,15 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 ## Scope notes
 
-- Creating items is deliberately not implemented yet. Quick actions exist
+- Creating items: source types with `Capabilities::CREATE` implement
+  `Source::create` (title, optional due date), called by `POST
+  /api/sources/{source}/items`, which refreshes the source before
+  responding. Only Google Tasks can (into its list, or `@default` when it
+  shows every list; the deadline is set through MCP afterwards, as REST
+  ignores it). The `+` button at the right of the filter bar opens
+  `create-item-dialog`, through a menu of sources when the context has
+  several that can create.
+- Quick actions exist
   (`SourceItem.actions`, `Source::perform`, `POST
   /api/items/{source}/{item}/actions/{action}`, which refreshes the source
   before responding): Google Tasks "complete", Gmail "mark-read" and

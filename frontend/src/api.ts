@@ -42,7 +42,8 @@ export interface Source {
   default_due: DefaultDue | null;
   status: SourceStatus;
   /** What the source's type can do: `edit_due` if items' due dates are
-   * changed and removed in the source rather than overridden. */
+   * changed and removed in the source rather than overridden, `create` if
+   * items can be created with `createItem`. */
   capabilities: string[];
 }
 
@@ -385,4 +386,13 @@ export function updateSource(id: string, settings: SourceSettings) {
 
 export function deleteSource(id: string) {
   return request<void>("DELETE", sourcePath(id));
+}
+
+/** Creates an item in a source with the `create` capability, resolving once
+ * the source has been refreshed. */
+export function createItem(source: string, title: string, due: Date | null) {
+  return request<void>("POST", `${sourcePath(source)}/items`, {
+    title,
+    due: due?.toISOString() ?? null,
+  });
 }

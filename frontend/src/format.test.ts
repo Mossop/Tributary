@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Item } from "./api.ts";
 import {
   effectiveDue,
+  fromDateInput,
   fromLocalInput,
   isOverdue,
   linkify,
@@ -216,6 +217,20 @@ describe("local input conversion", () => {
   it("rejects invalid input", () => {
     expect(fromLocalInput("")).toBeNull();
     expect(fromLocalInput("nonsense")).toBeNull();
+  });
+});
+
+describe("fromDateInput", () => {
+  it("parses dates as midday UTC", () => {
+    expect(fromDateInput("2026-03-04")?.toISOString()).toBe(
+      "2026-03-04T12:00:00.000Z",
+    );
+  });
+
+  it("rejects empty and invalid input", () => {
+    expect(fromDateInput("")).toBeNull();
+    expect(fromDateInput("nonsense")).toBeNull();
+    expect(fromDateInput("2026-02-30")).toBeNull();
   });
 });
 

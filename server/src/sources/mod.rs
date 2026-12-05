@@ -169,6 +169,15 @@ pub trait Source: Send + Sync {
             "this source can't change due dates".to_string(),
         ))
     }
+
+    /// Creates an item titled `title`, due on `due` if given. Only called for
+    /// types with [`Capabilities::CREATE`]. The source is refreshed
+    /// afterwards.
+    async fn create(&self, _title: &str, _due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+        Err(SourceError::Message(
+            "this source can't create items".to_string(),
+        ))
+    }
 }
 
 /// Optional things a source type's sources can do.
@@ -179,9 +188,11 @@ impl Capabilities {
     /// Items' due dates can be changed and removed in the source
     /// ([`Source::set_due`]).
     pub const EDIT_DUE: Self = Self(1);
+    /// Items can be created from the dashboard ([`Source::create`]).
+    pub const CREATE: Self = Self(2);
 
     /// Each capability with the name the API gives it.
-    const NAMES: &[(Self, &str)] = &[(Self::EDIT_DUE, "edit_due")];
+    const NAMES: &[(Self, &str)] = &[(Self::EDIT_DUE, "edit_due"), (Self::CREATE, "create")];
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -616,6 +627,10 @@ mod tests {
     fn capabilities_serialize_as_names() {
         assert_eq!(json!(Capabilities::default()), json!([]));
         assert_eq!(json!(Capabilities::EDIT_DUE), json!(["edit_due"]));
+        assert_eq!(
+            json!(Capabilities::EDIT_DUE | Capabilities::CREATE),
+            json!(["edit_due", "create"])
+        );
         let t = test_type().with_capabilities(Capabilities::EDIT_DUE);
         assert!(t.capabilities.contains(Capabilities::EDIT_DUE));
     }

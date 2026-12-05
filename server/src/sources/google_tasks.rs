@@ -22,6 +22,9 @@ const SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const COMPLETE: &str = "complete";
 /// The `list` value meaning every list.
 pub const ALL_LISTS: &str = "*";
+/// The id the Tasks API accepts for the account's default list, which
+/// sources showing every list create tasks in.
+const DEFAULT_LIST: &str = "@default";
 const TASKS_URL: &str = "https://tasks.google.com/";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,7 +65,7 @@ pub fn source_type() -> SourceType {
     .with_icon(ICON)
     .with_scope(GOOGLE, SCOPE)
     .without_created()
-    .with_capabilities(Capabilities::EDIT_DUE)
+    .with_capabilities(Capabilities::EDIT_DUE | Capabilities::CREATE)
     .with_options(|_, config, context| {
         Box::pin(async move {
             let Some(account) = config.get("account").and_then(Value::as_str) else {
@@ -286,6 +289,27 @@ impl TasksClient {
         Ok(())
     }
 
+    /// Creates a task titled `title` in `list`, returning its id.
+    async fn insert(&self, token: &str, list: &str, title: &str) -> anyhow::Result<String> {
+        let response = self
+            .http
+            .post(format!("{}/lists/{}/tasks", self.api_url, urlencode(list)))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "title": title }))
+            .send()
+            .await?;
+        let status = response.status();
+        let body: Value = response.json().await.unwrap_or_default();
+        if !status.is_success() {
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+        }
+        body["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow!("unexpected response from Google Tasks"))
+    }
+
     /// Sets or, with `None`, removes a task's deadline. The REST API ignores
     /// changes to deadlines, but the MCP server's `update_task` makes them.
     async fn set_deadline(
@@ -402,6 +426,23 @@ impl GoogleTasksSource {
         client.set_deadline(&token, task, deadline).await
     }
 
+    /// Creates a task in the source's list, or the default list when showing
+    /// every list. Deadlines can only be set once the task exists.
+    async fn create_task(&self, title: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
+        let client = &self.client;
+        let token = client.accounts.access_token(&client.account).await?;
+        let list = if self.list == ALL_LISTS {
+            DEFAULT_LIST
+        } else {
+            &self.list
+        };
+        let task = client.insert(&token, list, title).await?;
+        if deadline.is_some() {
+            client.set_deadline(&token, &task, deadline).await?;
+        }
+        Ok(())
+    }
+
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
         if action != COMPLETE {
             return Err(anyhow!("unknown action `{action}`"));
@@ -431,6 +472,12 @@ impl Source for GoogleTasksSource {
 
     async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
         self.set_deadline(item_id, due.map(|due| due.date_naive()))
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    async fn create(&self, title: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+        self.create_task(title, due.map(|due| due.date_naive()))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
