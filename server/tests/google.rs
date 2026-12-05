@@ -721,6 +721,7 @@ async fn sets_due_dates_on_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
+    mock_task(&google, false).await;
     // The MCP server takes the decoded id.
     mock_update_task(
         &google,
@@ -770,6 +771,7 @@ async fn removes_due_dates_from_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
+    mock_task(&google, false).await;
     mock_update_task(
         &google,
         json!({ "taskId": "t1", "deadlineDate": "", "timeZone": "UTC" }),
@@ -788,6 +790,52 @@ async fn removes_due_dates_from_tasks() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Sets the due date of the assigned task `dDE` to `due` and checks the
+/// REST API was asked to change its due date to `expected`.
+async fn set_due_on_assigned_task(due: Value, expected: Value) {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    mock_task(&google, true).await;
+    // Assigned tasks can't have deadlines, so their due date is changed.
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(json!({ "due": expected })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/items/{source}/inbox%2FdDE/due"),
+            Some(json!({ "due": due })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn sets_due_dates_on_assigned_tasks() {
+    set_due_on_assigned_task(
+        json!("2026-03-04T09:00:00Z"),
+        json!("2026-03-04T00:00:00.000Z"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn removes_due_dates_from_assigned_tasks() {
+    set_due_on_assigned_task(Value::Null, Value::Null).await;
 }
 
 /// Mocks creating a task titled "New task" in `list`, which gets the id
@@ -874,6 +922,24 @@ async fn creating_tasks_needs_a_title() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "a title is required");
+}
+
+/// Mocks fetching the task `dDE` in `inbox`, assigned from a Doc if
+/// `assigned`.
+async fn mock_task(google: &MockServer, assigned: bool) {
+    let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
+    if assigned {
+        task["assignmentInfo"] = json!({
+            "linkToTask": "https://docs.google.com/document/d/doc1/edit?disco=c1",
+            "surfaceType": "DOCUMENT",
+        });
+    }
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(task))
+        .mount(google)
+        .await;
 }
 
 /// Mocks the Tasks MCP server, expecting one `update_task` call with

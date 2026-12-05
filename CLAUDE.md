@@ -69,7 +69,10 @@ frontend in `frontend/`. See README.md for features and configuration.
     reconnecting" until it's connected again.
   - Google Tasks: items are due on the task's `deadline` (`{date: {year,
     month, day}}`, returned by the REST API but missing from its published
-    schema); `due` is only the scheduled date and is ignored. The REST API
+    schema); `due` is only the scheduled date and is ignored, except for
+    tasks assigned from a Doc or Chat space (`assignmentInfo`, listed only
+    with `showAssigned=true`), which can't have deadlines: those are due on
+    `due`, and `set_due` changes it through REST. The REST API
     silently ignores writes to `deadline`, so `set_due` calls the Tasks MCP
     server's `update_task` (`[google] tasks_mcp_url`) with the same access
     token. It takes the web id, and REST ids are those base64 encoded

@@ -115,7 +115,10 @@ struct Task {
     notes: Option<String>,
     #[serde(default)]
     status: Option<String>,
-    /// Tasks' `due` is only the day they're scheduled for, so it's ignored.
+    /// Tasks' `due` is only the day they're scheduled for, so it's ignored,
+    /// except for assigned tasks, which can't have deadlines.
+    #[serde(default)]
+    due: Option<DateTime<Utc>>,
     /// The deadline isn't in Google's published schema.
     #[serde(default)]
     deadline: Option<Deadline>,
@@ -173,6 +176,14 @@ impl Task {
         let url = self
             .web_view_link
             .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id));
+        let date = match &self.assignment_info {
+            // Assigned tasks can't have deadlines, so they're due on their
+            // due date.
+            Some(_) => self.due.map(|due| due.date_naive()),
+            None => self
+                .deadline
+                .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day)),
+        };
         // Assigned tasks open where they were assigned.
         let link = self
             .assignment_info
@@ -190,15 +201,12 @@ impl Task {
             // The Tasks API doesn't say when tasks were created.
             created: None,
             description,
-            // Deadlines are dates. Midday UTC is that date in practically
-            // every time zone.
-            due: self
-                .deadline
-                .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day))
-                .map(|date| {
-                    date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
-                        .and_utc()
-                }),
+            // Deadlines and due dates are dates. Midday UTC is that date in
+            // practically every time zone.
+            due: date.map(|date| {
+                date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+                    .and_utc()
+            }),
             actions: vec![QuickAction {
                 id: COMPLETE.to_string(),
                 label: "Mark complete".to_string(),
@@ -279,6 +287,30 @@ impl TasksClient {
 
     async fn lists(&self, token: &str) -> anyhow::Result<Vec<TaskList>> {
         self.get_all(token, "/users/@me/lists", &[]).await
+    }
+
+    async fn task(&self, token: &str, list: &str, task: &str) -> anyhow::Result<Task> {
+        let response = self
+            .http
+            .get(format!(
+                "{}/lists/{}/tasks/{}",
+                self.api_url,
+                urlencode(list),
+                urlencode(task)
+            ))
+            .bearer_auth(token)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+        }
+        response
+            .json()
+            .await
+            .context("unexpected response from Google Tasks")
     }
 
     /// Changes the fields of a task given in `patch`.
@@ -437,14 +469,28 @@ impl GoogleTasksSource {
         client.patch(&token, list, task, patch).await
     }
 
-    /// Sets or, with `None`, removes the deadline of the task `item_id`.
-    async fn set_deadline(&self, item_id: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
-        let (_, task) = item_id
+    /// Sets or, with `None`, removes the deadline of the task `item_id`, or
+    /// its due date if it was assigned from a Doc or a Chat space, as those
+    /// can't have deadlines.
+    async fn set_date(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<()> {
+        let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
         let token = client.accounts.access_token(&client.account).await?;
-        client.set_deadline(&token, task, deadline).await
+        if client
+            .task(&token, list, task)
+            .await?
+            .assignment_info
+            .is_some()
+        {
+            // Unlike deadlines, the REST API changes due dates.
+            let due = date.map(|date| format!("{date}T00:00:00.000Z"));
+            return client
+                .patch(&token, list, task, serde_json::json!({ "due": due }))
+                .await;
+        }
+        client.set_deadline(&token, task, date).await
     }
 
     /// Creates a task in the source's list, or the default list when showing
@@ -492,7 +538,7 @@ impl Source for GoogleTasksSource {
     }
 
     async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
-        self.set_deadline(item_id, due.map(|due| due.date_naive()))
+        self.set_date(item_id, due.map(|due| due.date_naive()))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -555,10 +601,12 @@ mod tests {
     }
 
     #[test]
-    fn assigned_tasks_link_to_where_they_were_assigned() {
+    fn maps_assigned_tasks() {
         let item = task(serde_json::json!({
             "id": "t1",
             "title": "Review this",
+            // Assigned tasks can't have deadlines, so they use their due date.
+            "due": "2026-11-25T00:00:00.000Z",
             "updated": "2026-11-20T10:00:00.000Z",
             "webViewLink": "https://tasks.google.com/task/t1",
             "assignmentInfo": {
@@ -576,6 +624,7 @@ mod tests {
                  &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2Fdoc1%2Fedit%3Fdisco%3Dc1"
             )
         );
+        assert_eq!(item.due.unwrap().to_rfc3339(), "2026-11-25T12:00:00+00:00");
     }
 
     #[test]
