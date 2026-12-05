@@ -92,7 +92,7 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_icon(ICON)
-    .with_requested("Review requested or patch accepted")
+    .with_requested("Counted from review request or acceptance")
     .with_options(|_, _, _| {
         Box::pin(async {
             Ok(List::ALL

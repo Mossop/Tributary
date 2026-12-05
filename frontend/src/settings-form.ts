@@ -16,16 +16,12 @@ export interface SourceFormValues {
   contexts: string[];
   /** Type specific settings by field key, as entered. */
   fields: Record<string, string>;
-  /** Days for the default due date, as entered; blank for none. */
+  /** What the default due date counts from, one of the type's `due_from`
+   * values; blank for no default due date. */
+  dueFrom: string;
+  /** Days for the default due date, as entered. */
   dueDays: string;
   businessDays: boolean;
-  /** What the default due date counts from; blank for the type's default. */
-  dueFrom: string;
-}
-
-/** What the default due date counts from, given the form's values. */
-export function dueFrom(type: SourceType, values: SourceFormValues): string {
-  return values.dueFrom || (type.due_from[0]?.value ?? "");
 }
 
 /** Initial form values for a new source, or for editing an existing one. */
@@ -78,17 +74,17 @@ export function sourceSettings(
     contexts: values.contexts,
     config,
   };
+  // Anything that isn't a whole number (including nothing) is sent as 0 so
+  // the server explains the allowed range.
   let days = values.dueDays.trim();
-  // Anything that isn't a whole number is sent as 0 so the server explains
-  // the allowed range.
-  let parsed = Number(days);
+  let parsed = days == "" ? 0 : Number(days);
   settings.default_due =
-    days == ""
+    values.dueFrom == ""
       ? null
       : {
           days: Number.isInteger(parsed) ? parsed : 0,
           business_days: values.businessDays,
-          from: dueFrom(type, values),
+          from: values.dueFrom,
         };
   if (creating) {
     settings.type = type.id;

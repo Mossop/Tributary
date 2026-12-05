@@ -676,8 +676,8 @@ async fn validates_default_due_dates() {
         test["due_from"],
         json!([
             { "value": "requested", "label": "Tested" },
-            { "value": "created", "label": "Created" },
-            { "value": "modified", "label": "Last modified" },
+            { "value": "created", "label": "Counted from creation" },
+            { "value": "modified", "label": "Counted from last change" },
         ])
     );
 }

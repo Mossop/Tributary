@@ -273,9 +273,9 @@ which Tributary parses; messages it can't parse are skipped and logged.
 number of days (optionally business days, Monday to Friday in UTC) after
 one of the item's times, chosen in the source's settings:
 
-- **Created** or **Last modified**. Google Tasks doesn't say when tasks were
-  created, so it only offers Last modified.
-- **Requested**, for some sources:
+- **Creation** or **last change**. Google Tasks doesn't say when tasks were
+  created, so it only offers last change.
+- **Request**, for some sources:
   - GitHub: when your review of a pull request was last requested (or a
     team's, if not yours).
   - Phabricator: when review was last asked of you or your group (being
@@ -285,7 +285,7 @@ one of the item's times, chosen in the source's settings:
   - Bugzilla: when the request was made, for requests.
 
 Items without the chosen time (e.g. GitHub issues when counting from
-Requested) get no default due date. Working out the requested time costs
+review requests) get no default due date. Working out the requested time costs
 Phabricator a request per item and makes GitHub's search slower, so it's
 only done when counting from it. Your own due date overrides still win.
 

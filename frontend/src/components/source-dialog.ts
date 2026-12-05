@@ -23,7 +23,6 @@ import {
   type SourceFormValues,
   accountsFor,
   defaultAccounts,
-  dueFrom,
   initialValues,
   sourceSettings,
 } from "../settings-form.ts";
@@ -46,6 +45,8 @@ export type AddAccount = (
 
 /** The value of the account select's "Add an account…" option. */
 const ADD_ACCOUNT = "+add";
+/** The value of the automatic due date select's "No" option. */
+const NO_DUE = "+none";
 
 /** Adds or edits a source. The type specific fields come from the source
  * type's field list. */
@@ -289,34 +290,45 @@ export class SourceDialog extends LitElement {
     if (!type) {
       return nothing;
     }
+    let enabled = this.values.dueFrom != "";
+    // The days are only asked for once a time to count them from is chosen.
     return html`<div class="due">
-      <wa-input
-        label="Default due date (days)"
-        hint="Leave empty for none."
-        type="number"
-        min="1"
-        max="365"
-        .value=${this.values.dueDays}
-        @input=${(e: Event) =>
-          this.set({ dueDays: (e.target as HTMLInputElement).value })}
-      ></wa-input>
       <wa-select
-        label="Count from"
-        .value=${dueFrom(type, this.values)}
-        @change=${(e: Event) =>
-          this.set({ dueFrom: (e.target as HTMLInputElement).value })}
+        label="Automatic due date"
+        .value=${enabled ? this.values.dueFrom : NO_DUE}
+        @change=${(e: Event) => {
+          let value = (e.target as HTMLInputElement).value;
+          this.set({ dueFrom: value == NO_DUE ? "" : value });
+        }}
       >
+        <wa-option value=${NO_DUE}>No</wa-option>
         ${type.due_from.map(
           (choice) =>
             html`<wa-option value=${choice.value}>${choice.label}</wa-option>`,
         )}
       </wa-select>
-      <wa-checkbox
-        .checked=${this.values.businessDays}
-        @change=${(e: Event) =>
-          this.set({ businessDays: (e.target as HTMLInputElement).checked })}
-        >Business days</wa-checkbox
-      >
+      ${
+        enabled
+          ? html`<wa-input
+                label="Days"
+                type="number"
+                required
+                min="1"
+                max="365"
+                .value=${this.values.dueDays}
+                @input=${(e: Event) =>
+                  this.set({ dueDays: (e.target as HTMLInputElement).value })}
+              ></wa-input>
+              <wa-checkbox
+                .checked=${this.values.businessDays}
+                @change=${(e: Event) =>
+                  this.set({
+                    businessDays: (e.target as HTMLInputElement).checked,
+                  })}
+                >Business days</wa-checkbox
+              >`
+          : nothing
+      }
     </div>`;
   }
 

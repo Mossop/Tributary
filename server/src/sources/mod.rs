@@ -283,8 +283,9 @@ pub struct SourceType {
     pub icon: Option<&'static str>,
     /// OAuth scopes needed from the accounts of each provider.
     pub scopes: Vec<(&'static str, &'static str)>,
-    /// Describes items' `due_from`, e.g. "Request made", for types that set
-    /// it, offering it as a time default due dates count from.
+    /// Labels counting from items' `due_from`, e.g. "Counted from request",
+    /// for types that set it, offering it as a time default due dates count
+    /// from.
     pub requested: Option<&'static str>,
     /// Whether items have a `created` time.
     pub has_created: bool,
@@ -328,9 +329,10 @@ impl SourceType {
         self
     }
 
-    /// Items set `due_from`, which is `description` (e.g. "Request made").
-    pub fn with_requested(mut self, description: &'static str) -> Self {
-        self.requested = Some(description);
+    /// Items set `due_from`. `label` offers counting from it, e.g. "Counted
+    /// from request".
+    pub fn with_requested(mut self, label: &'static str) -> Self {
+        self.requested = Some(label);
         self
     }
 
@@ -346,17 +348,17 @@ impl SourceType {
         self
     }
 
-    /// The times default due dates can count from, the default first, with
-    /// their labels.
+    /// The times default due dates can count from, with labels offering to
+    /// count from them.
     pub fn due_from_choices(&self) -> Vec<(DueFrom, &'static str)> {
         let mut choices = Vec::new();
         if let Some(requested) = self.requested {
             choices.push((DueFrom::Requested, requested));
         }
         if self.has_created {
-            choices.push((DueFrom::Created, "Created"));
+            choices.push((DueFrom::Created, "Counted from creation"));
         }
-        choices.push((DueFrom::Modified, "Last modified"));
+        choices.push((DueFrom::Modified, "Counted from last change"));
         choices
     }
 

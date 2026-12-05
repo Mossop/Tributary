@@ -170,8 +170,8 @@ describe("source-dialog", () => {
       {
         ...tasks,
         due_from: [
-          { value: "requested", label: "Request made" },
-          { value: "modified", label: "Last modified" },
+          { value: "requested", label: "Counted from request" },
+          { value: "modified", label: "Counted from last change" },
         ],
       },
       null,
@@ -182,15 +182,30 @@ describe("source-dialog", () => {
     );
     await dialog.updateComplete;
     let root = dialog.shadowRoot!;
-    let input = root.querySelector("wa-input[type='number']")!;
-    expect(input.getAttribute("hint")).toBe("Leave empty for none.");
     let select = root.querySelector<HTMLSelectElement>(
-      "wa-select[label='Count from']",
+      "wa-select[label='Automatic due date']",
     )!;
-    // The first time is the default.
-    expect(select.value).toBe("requested");
+    // None by default, and the days aren't asked for.
+    expect(select.value).toBe("+none");
     expect(
       [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
-    ).toEqual(["Request made", "Last modified"]);
+    ).toEqual(["No", "Counted from request", "Counted from last change"]);
+    expect(root.querySelector("wa-input[type='number']")).toBeNull();
+    expect(root.querySelector("wa-checkbox")).toBeNull();
+
+    // Choosing a time asks for the days.
+    select.value = "modified";
+    select.dispatchEvent(new Event("change"));
+    await dialog.updateComplete;
+    expect(root.querySelector("wa-input[type='number']")).not.toBeNull();
+    expect(root.querySelector("wa-checkbox")?.textContent).toBe(
+      "Business days",
+    );
+
+    // And choosing No again hides them.
+    select.value = "+none";
+    select.dispatchEvent(new Event("change"));
+    await dialog.updateComplete;
+    expect(root.querySelector("wa-input[type='number']")).toBeNull();
   });
 });

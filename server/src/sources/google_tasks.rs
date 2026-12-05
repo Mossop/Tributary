@@ -496,7 +496,7 @@ mod tests {
         // Google doesn't say when tasks were created.
         assert_eq!(
             source_type().due_from_choices(),
-            [(crate::due::DueFrom::Modified, "Last modified")]
+            [(crate::due::DueFrom::Modified, "Counted from last change")]
         );
     }
 

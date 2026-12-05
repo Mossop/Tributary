@@ -87,7 +87,7 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_icon(ICON)
-    .with_requested("Request made (requests)")
+    .with_requested("Counted from request (requests)")
     .with_options(|_, config, context| {
         Box::pin(async move {
             let mut flags = vec![NEEDINFO.to_string()];

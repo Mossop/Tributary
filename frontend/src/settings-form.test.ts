@@ -5,7 +5,6 @@ import {
   accountsFor,
   connectError,
   defaultAccounts,
-  dueFrom,
   initialValues,
   missingAccount,
   slugify,
@@ -268,15 +267,10 @@ describe("default due dates", () => {
     });
   });
 
-  it("counts from the type's first time unless one is chosen", () => {
-    let values = initialValues(null, null);
-    expect(dueFrom(due, values)).toBe("requested");
-    expect(dueFrom(due, { ...values, dueFrom: "modified" })).toBe("modified");
-  });
-
   it("sends it", () => {
     let values = {
       ...initialValues(null, null),
+      dueFrom: "requested",
       dueDays: " 5 ",
       businessDays: true,
     };
@@ -288,13 +282,15 @@ describe("default due dates", () => {
     expect(
       sourceSettings(due, { ...values, dueFrom: "created" }, true).default_due,
     ).toEqual({ days: 5, business_days: true, from: "created" });
-    // Blank means none.
+    // No time to count from means none, whatever the days.
     expect(
-      sourceSettings(due, { ...values, dueDays: "" }, true).default_due,
+      sourceSettings(due, { ...values, dueFrom: "" }, true).default_due,
     ).toBeNull();
-    // Not a whole number: sent as 0 for the server to explain.
-    expect(
-      sourceSettings(due, { ...values, dueDays: "2.5" }, true).default_due,
-    ).toEqual({ days: 0, business_days: true, from: "requested" });
+    // Missing or not a whole number: sent as 0 for the server to explain.
+    for (let dueDays of ["", "2.5"]) {
+      expect(
+        sourceSettings(due, { ...values, dueDays }, true).default_due,
+      ).toEqual({ days: 0, business_days: true, from: "requested" });
+    }
   });
 });

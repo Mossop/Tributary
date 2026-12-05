@@ -121,7 +121,7 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_icon(ICON)
-    .with_requested("Review requested (pull requests)")
+    .with_requested("Counted from review request (pull requests)")
 }
 
 /// The API URL to use, given an optional configured one.
