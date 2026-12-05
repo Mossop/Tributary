@@ -189,6 +189,30 @@ describe("item-row", () => {
     ).toEqual(["Bug 2"]);
   });
 
+  it("shows the references it's given instead of the item's", async () => {
+    let bug = (id: string) => ({
+      source: "bugzilla",
+      id,
+      name: `Bug ${id}`,
+      url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
+      icon: null,
+    });
+    let item = makeItem({ references: [bug("1")] });
+    let tags = (row: ItemRow) =>
+      [...row.shadowRoot!.querySelectorAll(".references wa-tag")].map((c) =>
+        c.textContent!.trim(),
+      );
+    // A group's lead, with the group's references.
+    expect(
+      tags(await render({ item, references: [bug("1"), bug("2")] })),
+    ).toEqual(["Bug 1", "Bug 2"]);
+    document.body.replaceChildren();
+    // The others in the group, with none.
+    let row = await render({ item, references: [] });
+    expect(tags(row)).toEqual([]);
+    expect(row.shadowRoot!.querySelector(".bottom")).toBeNull();
+  });
+
   it("links URLs in the description", async () => {
     let row = await render({
       item: makeItem({ description: "Notes: https://example.com/doc." }),

@@ -151,7 +151,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`?switcher=hide` hides the context switcher; `app-shell` reads it on
   load and keeps it in the URLs it writes);
   `format.ts` — date helpers; `groups.ts` — groups items sharing
-  references; `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
+  references (a group's lead shows all their references, once each, and
+  the rest none); `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
   start of the local day chosen; items whose day has started are today's
   until cleared); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the

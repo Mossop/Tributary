@@ -11,7 +11,7 @@ import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
 import type { Item, Section, Source } from "../api.ts";
 import { type Route, hidesSwitcher, parseRoute, routeUrl } from "../route.ts";
-import { groupItems } from "../groups.ts";
+import { groupItems, groupReferences } from "../groups.ts";
 import { splitToday } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleItems } from "../kinds.ts";
@@ -616,12 +616,14 @@ export class AppShell extends LitElement {
     }
     let now = new Date();
     let sourcesById = new Map(sources.map((s) => [s.id, s]));
+    // The lead shows the whole group's references, once each.
     let row = (item: Item, nested: boolean, group: Item[]) =>
       html`<item-row
         .item=${item}
         .source=${sourcesById.get(item.source_id)}
         .now=${now}
         .groupUrls=${group.filter((other) => other != item).map((other) => other.url)}
+        .references=${nested ? [] : groupReferences(group)}
         ?snoozed=${snoozed}
         ?nested=${nested}
         ?busy=${this.state.busy.includes(itemKey(item))}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Item, ItemKind } from "./api.ts";
-import { groupItems } from "./groups.ts";
+import { groupItems, groupReferences } from "./groups.ts";
 import { makeItem } from "./test-helpers.ts";
 
 /** `references` are written `source:id`. */
@@ -79,5 +79,21 @@ describe("groupItems", () => {
 
   it("handles no items", () => {
     expect(groupItems([])).toEqual([]);
+  });
+});
+
+describe("groupReferences", () => {
+  it("lists every member's references once, in group order", () => {
+    let group = [
+      item("bug", "issue", ["bugzilla:1", "google_drive:doc"]),
+      item("patch", "patch", ["phab:D2", "bugzilla:1"]),
+      item("task", "task", ["google_drive:doc", "github_pr:o/r#3"]),
+    ];
+    expect(groupReferences(group).map((r) => `${r.source}:${r.id}`)).toEqual([
+      "bugzilla:1",
+      "google_drive:doc",
+      "phab:D2",
+      "github_pr:o/r#3",
+    ]);
   });
 });

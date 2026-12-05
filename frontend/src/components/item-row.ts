@@ -8,7 +8,7 @@ import "@awesome.me/webawesome/dist/components/divider/divider.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
-import type { Item, QuickAction, Source } from "../api.ts";
+import type { Item, QuickAction, Reference, Source } from "../api.ts";
 import {
   absoluteTime,
   effectiveDue,
@@ -54,6 +54,9 @@ export class ItemRow extends LitElement {
   /** The URLs of the other items in its group, which its references to
    * aren't shown. */
   @property({ attribute: false }) groupUrls: string[] = [];
+  /** The references to show instead of the item's own: a group's lead
+   * shows the whole group's, and the others in it none. */
+  @property({ attribute: false }) references?: Reference[];
   @property({ attribute: false }) now = new Date();
 
   static styles = css`
@@ -429,11 +432,12 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** Badges for the references with a name, with their service's icon,
-   * linked when they have a URL. References to the item itself, the one
-   * with its own URL, and to the other items in its group aren't shown. */
+  /** Badges for the references with a name (see `references`), with their
+   * service's icon, linked when they have a URL. References to the item
+   * itself, the one with its own URL, and to the other items in its group
+   * aren't shown. */
   private renderReferences() {
-    return this.item.references
+    return (this.references ?? this.item.references)
       .filter(
         (reference) =>
           reference.name &&

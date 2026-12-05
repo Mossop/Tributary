@@ -1,4 +1,4 @@
-import type { Item, ItemKind } from "./api.ts";
+import type { Item, ItemKind, Reference } from "./api.ts";
 
 /** Which kind of item leads a group: issues, then tasks, then patches. */
 const LEAD_ORDER: ItemKind[] = ["issue", "task", "patch"];
@@ -58,4 +58,19 @@ export function groupItems(items: Item[]): Item[][] {
     );
     return [lead, ...group.filter((item) => item != lead)];
   });
+}
+
+/** Every reference of a group's items, in the group's order, each once. */
+export function groupReferences(group: Item[]): Reference[] {
+  let seen = new Set<string>();
+  return group
+    .flatMap((item) => item.references)
+    .filter((reference) => {
+      let key = `${reference.source}:${reference.id}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
 }
