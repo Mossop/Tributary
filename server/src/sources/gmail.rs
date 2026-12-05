@@ -99,10 +99,44 @@ struct Message {
     payload: Payload,
 }
 
+/// A message, or a part of a multipart one.
 #[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Payload {
     #[serde(default)]
     headers: Vec<Header>,
+    #[serde(default)]
+    mime_type: String,
+    #[serde(default)]
+    body: Body,
+    #[serde(default)]
+    parts: Vec<Payload>,
+}
+
+#[derive(Default, Deserialize)]
+struct Body {
+    /// Base64url encoded. Attachments have an id to fetch them by instead.
+    data: Option<String>,
+}
+
+impl Payload {
+    /// Appends the text of its plain text and HTML parts to `text`.
+    fn add_text(&self, text: &mut String) {
+        if matches!(self.mime_type.as_str(), "text/plain" | "text/html")
+            && let Some(data) = &self.body.data
+        {
+            use base64::Engine as _;
+            if let Ok(bytes) =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(data.trim_end_matches('='))
+            {
+                text.push('\n');
+                text.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        for part in &self.parts {
+            part.add_text(text);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -169,7 +203,13 @@ impl Thread {
                 url: None,
             });
         }
-        let refs = references::in_text(&format!("{subject}\n{snippet}"));
+        // Links in any message count, e.g. to a Doc shared in the
+        // conversation.
+        let mut text = format!("{subject}\n{snippet}");
+        for message in &self.messages {
+            message.payload.add_text(&mut text);
+        }
+        let refs = references::in_text(&text);
         let created = first.time();
         let modified = last.time();
         let url = format!(
@@ -295,11 +335,8 @@ impl GmailSource {
                 self.get(
                     token,
                     &format!("/threads/{}", thread.id),
-                    &[
-                        ("format", "metadata"),
-                        ("metadataHeaders", "Subject"),
-                        ("metadataHeaders", "From"),
-                    ],
+                    // With the messages' bodies, for links in them.
+                    &[("format", "full")],
                 )
                 .await
             })
@@ -349,6 +386,10 @@ async fn check(response: reqwest::Response) -> anyhow::Result<reqwest::Response>
 impl Source for GmailSource {
     fn icon(&self) -> String {
         ICON.to_string()
+    }
+
+    fn google_account(&self) -> Option<&str> {
+        Some(&self.account)
     }
 
     async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
@@ -437,6 +478,41 @@ mod tests {
         // Labels on any message count.
         let actions: Vec<_> = item.actions.into_iter().map(|a| a.id).collect();
         assert_eq!(actions, ["mark-read", "archive"]);
+    }
+
+    #[test]
+    fn finds_references_in_every_message() {
+        use base64::Engine as _;
+        let encode = |text: &str| base64::engine::general_purpose::URL_SAFE.encode(text);
+        let doc = "1DocIdAbCdEfGhIjKlMnOpQr";
+        let mut first = message(&[], "1795694773000", "Plans", "Alice <a@example.com>", "");
+        first["payload"]["mimeType"] = json!("multipart/alternative");
+        first["payload"]["parts"] = json!([
+            {
+                "mimeType": "text/plain",
+                "body": { "data": encode(&format!("See https://docs.google.com/document/d/{doc}/edit")) },
+            },
+            {
+                "mimeType": "text/html",
+                "body": { "data": encode(&format!(
+                    "<a href=\"https://docs.google.com/document/d/{doc}/edit\">Plans</a>"
+                )) },
+            },
+            // Attachments' data isn't included.
+            { "mimeType": "application/pdf", "filename": "a.pdf", "body": { "attachmentId": "x" } },
+        ]);
+        let mut second = message(&[], "1795698373000", "Re: Plans", "Bob <b@example.com>", "");
+        second["payload"]["mimeType"] = json!("text/plain");
+        second["payload"]["body"] = json!({
+            "data": encode("And https://bugzilla.mozilla.org/show_bug.cgi?id=42"),
+        });
+        let item = thread(vec![first, second])
+            .into_item("me@example.com")
+            .unwrap();
+        assert_eq!(
+            item.references,
+            [references::google_drive(doc), references::bugzilla(42)]
+        );
     }
 
     #[test]

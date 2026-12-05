@@ -93,8 +93,11 @@ struct ItemRow {
     refs: String,
 }
 
-impl From<ItemRow> for Item {
-    fn from(row: ItemRow) -> Self {
+impl ItemRow {
+    /// The item, describing references to Drive files with what's known
+    /// about them in `files`.
+    fn into_item(self, files: &HashMap<String, DriveFile>) -> Item {
+        let row = self;
         Item {
             source_id: row.source_id,
             id: row.item_id,
@@ -114,13 +117,90 @@ impl From<ItemRow> for Item {
             actions: parse_actions(&row.actions),
             // Rows from before references were structured don't parse; the
             // next poll rewrites them.
-            references: serde_json::from_str::<Vec<Reference>>(&row.refs)
-                .unwrap_or_default()
+            references: parse_references(&row.refs)
                 .into_iter()
-                .map(Reference::describe)
+                .map(|reference| {
+                    let file = reference.drive_file().and_then(|id| files.get(id));
+                    let mut described = reference.describe();
+                    if let Some(file) = file {
+                        described.name = Some(file.name.clone());
+                        described.url = file.url.clone().or(described.url);
+                        described.icon = file.icon.clone().or(described.icon);
+                    }
+                    described
+                })
                 .collect(),
         }
     }
+}
+
+fn parse_references(json: &str) -> Vec<Reference> {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+/// What's known about a Google Drive file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DriveFile {
+    pub name: String,
+    pub url: Option<String>,
+    pub icon: Option<String>,
+}
+
+/// Which of the Drive files `ids` were looked up after `since`, whether or
+/// not they were found.
+pub async fn drive_files_checked_since(
+    pool: &SqlitePool,
+    ids: &[&str],
+    since: DateTime<Utc>,
+) -> sqlx::Result<HashSet<String>> {
+    let ids = serde_json::to_string(ids).expect("ids serialize");
+    let checked: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM drive_files
+         WHERE id IN (SELECT value FROM json_each(?1)) AND checked > ?2",
+    )
+    .bind(ids)
+    .bind(to_ms(since))
+    .fetch_all(pool)
+    .await?;
+    Ok(checked.into_iter().collect())
+}
+
+/// Records what a lookup of the Drive file `id` found: `None` if no account
+/// could see it.
+pub async fn save_drive_file(
+    pool: &SqlitePool,
+    id: &str,
+    file: Option<&DriveFile>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO drive_files (id, name, url, icon, checked)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(id)
+    .bind(file.map(|f| &f.name))
+    .bind(file.and_then(|f| f.url.as_ref()))
+    .bind(file.and_then(|f| f.icon.as_ref()))
+    .bind(to_ms(now))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The Drive files among `ids` that were found.
+async fn drive_files(pool: &SqlitePool, ids: &[&str]) -> sqlx::Result<HashMap<String, DriveFile>> {
+    let ids = serde_json::to_string(ids).expect("ids serialize");
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, name, url, icon FROM drive_files
+         WHERE id IN (SELECT value FROM json_each(?1)) AND name IS NOT NULL",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, url, icon)| (id, DriveFile { name, url, icon }))
+        .collect())
 }
 
 fn parse_actions(json: &str) -> Vec<QuickAction> {
@@ -180,7 +260,20 @@ pub async fn list_items(
     .bind(filter == Filter::Snoozed)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(Item::from).collect())
+    let references: Vec<Reference> = rows
+        .iter()
+        .flat_map(|row| parse_references(&row.refs))
+        .collect();
+    let file_ids: Vec<&str> = references
+        .iter()
+        .filter_map(Reference::drive_file)
+        .collect();
+    let files = if file_ids.is_empty() {
+        HashMap::new()
+    } else {
+        drive_files(pool, &file_ids).await?
+    };
+    Ok(rows.into_iter().map(|row| row.into_item(&files)).collect())
 }
 
 /// The URL of a stored item, which its state is kept by, or None if there is

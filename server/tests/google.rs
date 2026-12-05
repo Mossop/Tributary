@@ -17,6 +17,7 @@ use tributary::{accounts, db};
 
 const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 
 async fn google_app(google: &MockServer) -> TestApp {
     google_app_at(google, Some("http://dash.test")).await
@@ -46,6 +47,7 @@ async fn google_app_at(google: &MockServer, public_url: Option<&str>) -> TestApp
             tasks_api_url = "{uri}/tasks/v1"
             tasks_mcp_url = "{uri}/tasksmcp"
             gmail_api_url = "{uri}/gmail/v1"
+            drive_api_url = "{uri}/drive/v3"
             "#
         ),
         db::connect_in_memory().await.unwrap(),
@@ -111,7 +113,11 @@ async fn mock_consent(google: &MockServer, scopes: &str) {
 
 /// Connects an account through the OAuth flow, returning its id.
 async fn connect(app: &TestApp, google: &MockServer) -> String {
-    mock_consent(google, &format!("openid email {GMAIL_SCOPE} {TASKS_SCOPE}")).await;
+    mock_consent(
+        google,
+        &format!("openid email {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}"),
+    )
+    .await;
     let consent = redirect(app, "/api/accounts/google/connect").await;
     let state = query(&consent, "state").unwrap();
     let back = redirect(
@@ -231,7 +237,7 @@ async fn connect_redirects_to_google() {
     );
     assert_eq!(
         query(&consent, "scope").as_deref(),
-        Some(format!("openid email {GMAIL_SCOPE} {TASKS_SCOPE}").as_str())
+        Some(format!("openid email {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}").as_str())
     );
     assert!(query(&consent, "state").is_some());
 }
@@ -930,7 +936,7 @@ async fn mock_task(google: &MockServer, assigned: bool) {
     let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
     if assigned {
         task["assignmentInfo"] = json!({
-            "linkToTask": "https://docs.google.com/document/d/doc1/edit?disco=c1",
+            "linkToTask": "https://docs.google.com/document/d/1DocIdAbCdEfGhIjKlMnOpQr/edit?disco=c1",
             "surfaceType": "DOCUMENT",
         });
     }
@@ -1029,7 +1035,7 @@ async fn mock_gmail(google: &MockServer) {
     ] {
         Mock::given(method("GET"))
             .and(path(format!("/gmail/v1/users/me/threads/{id}")))
-            .and(query_param("format", "metadata"))
+            .and(query_param("format", "full"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({ "id": id, "messages": messages })),
             )
@@ -1134,4 +1140,206 @@ async fn marks_conversations_read_and_archives_them() {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{action}: {body}");
     }
+}
+
+const DOC: &str = "1DocIdAbCdEfGhIjKlMnOpQr";
+
+/// Mocks the `docs` task list holding a task assigned in the Doc `DOC`.
+async fn mock_assigned_task(google: &MockServer) {
+    let mut task = task("dDE", "Reply to the comment", "2026-01-01T00:00:00Z");
+    task["assignmentInfo"] = json!({
+        "linkToTask": format!("https://docs.google.com/document/d/{DOC}/edit?disco=c1"),
+        "surfaceType": "DOCUMENT",
+    });
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/lists/docs/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [task] })))
+        .mount(google)
+        .await;
+}
+
+/// Mocks a Gmail search for `is:unread` finding a conversation whose
+/// message links to `DOC` in its body.
+async fn mock_mail_linking_doc(google: &MockServer) {
+    use base64::Engine as _;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "threads": [{ "id": "t1" }] })),
+        )
+        .mount(google)
+        .await;
+    let body = format!("Alice shared https://docs.google.com/document/d/{DOC}/edit?usp=sharing");
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "t1",
+            "messages": [{
+                "labelIds": ["INBOX", "UNREAD"],
+                "snippet": "Alice shared a document",
+                "internalDate": "1795694773000",
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [{ "name": "Subject", "value": "Document shared with you" }],
+                    "body": { "data": base64::engine::general_purpose::URL_SAFE.encode(body) },
+                },
+            }],
+        })))
+        .mount(google)
+        .await;
+}
+
+/// Mocks looking up `DOC` in Drive with the access token `token`.
+fn drive_lookup(token: &str) -> wiremock::MockBuilder {
+    Mock::given(method("GET"))
+        .and(path(format!("/drive/v3/files/{DOC}")))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
+        .and(query_param("fields", "name,webViewLink,iconLink"))
+}
+
+fn found_doc() -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "name": "Plans",
+        "webViewLink": format!("https://docs.google.com/document/d/{DOC}/edit"),
+        "iconLink": "https://drive-thirdparty.googleusercontent.com/16/type/application/vnd.google-apps.document",
+    }))
+}
+
+/// Each listed item's references.
+async fn references(app: &TestApp) -> Vec<Value> {
+    app.get("/api/contexts/default/items")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["references"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn tasks_and_mail_refer_to_the_drive_files_they_link_to() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_assigned_task(&google).await;
+    mock_mail_linking_doc(&google).await;
+    // Looked up once, then known for a while.
+    drive_lookup("access-token")
+        .respond_with(found_doc())
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "docs").await;
+    add_gmail_source(&app, &id).await;
+    app.refresh("default").await;
+    app.refresh("default").await;
+
+    let doc = json!([{
+        "source": "google_drive",
+        "id": DOC,
+        "name": "Plans",
+        "url": format!("https://docs.google.com/document/d/{DOC}/edit"),
+        "icon": "https://drive-thirdparty.googleusercontent.com/16/type/application/vnd.google-apps.document",
+    }]);
+    // The task and the mail share the reference, so they're grouped.
+    assert_eq!(references(&app).await, [doc.clone(), doc]);
+}
+
+#[tokio::test]
+async fn drive_files_no_account_can_see_keep_generic_names() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_assigned_task(&google).await;
+    // Not looked up again for a while either.
+    drive_lookup("access-token")
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "docs").await;
+    app.refresh("default").await;
+    app.refresh("default").await;
+
+    assert_eq!(
+        references(&app).await,
+        [json!([{
+            "source": "google_drive",
+            "id": DOC,
+            "name": "Google Drive file",
+            "url": format!("https://drive.google.com/open?id={DOC}"),
+            "icon": "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+        }])]
+    );
+}
+
+#[tokio::test]
+async fn failed_drive_lookups_are_tried_again() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_assigned_task(&google).await;
+    // On every fetch: when the source is added, and refreshed twice.
+    drive_lookup("access-token")
+        .respond_with(ResponseTemplate::new(500))
+        .expect(3)
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "docs").await;
+    app.refresh("default").await;
+    app.refresh("default").await;
+    assert_eq!(references(&app).await[0][0]["name"], "Google Drive file");
+}
+
+#[tokio::test]
+async fn drive_files_are_looked_up_with_other_accounts_too() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    // Another account, listed before the source's own.
+    accounts::save_account(
+        &app.pool,
+        &accounts::NewAccount {
+            provider: "google",
+            subject: "456",
+            name: "another@example.com",
+            secret: "other-refresh",
+            scopes: &format!("openid email {DRIVE_SCOPE}"),
+            api_url: None,
+        },
+    )
+    .await
+    .unwrap();
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("refresh_token=other-refresh"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "other-token",
+            "expires_in": 3600,
+        })))
+        .mount(&google)
+        .await;
+    mock_assigned_task(&google).await;
+    // The source's own account is tried first.
+    drive_lookup("access-token")
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&google)
+        .await;
+    drive_lookup("other-token")
+        .respond_with(found_doc())
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "docs").await;
+    app.refresh("default").await;
+    assert_eq!(references(&app).await[0][0]["name"], "Plans");
 }

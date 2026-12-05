@@ -19,6 +19,7 @@ use tracing::{debug, warn};
 
 use crate::activity::Activity;
 use crate::db;
+use crate::drive::Drive;
 use crate::due::DefaultDue;
 use crate::events::{Event, Events};
 use crate::sources::Source;
@@ -85,13 +86,15 @@ pub struct Schedule {
     pub default_due: Option<DefaultDue>,
 }
 
-/// Spawns the polling task for a source.
+/// Spawns the polling task for a source. With `drive`, the Drive files its
+/// items refer to are looked up before they're stored.
 pub fn spawn(
     schedule: Schedule,
     source: Arc<dyn Source>,
     pool: SqlitePool,
     events: Events,
     activity: Arc<Activity>,
+    drive: Option<Arc<Drive>>,
 ) -> SourceHandle {
     let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
 
@@ -106,6 +109,11 @@ pub fn spawn(
             }
 
             let mut result = fetch(id, source.as_ref()).await;
+            if let (Ok(items), Some(drive)) = (&result, &drive) {
+                drive
+                    .look_up(items, source.google_account(), Utc::now())
+                    .await;
+            }
             let mut defaulted = HashSet::new();
             if let (Ok(items), Some(default_due)) = (&mut result, schedule.default_due) {
                 defaulted = apply_default_due(items, default_due);

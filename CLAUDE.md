@@ -48,7 +48,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   `results.rs` parses the search tool's LLM-oriented text output)
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
   only). `sources/references.rs` builds and finds item references, which
-  group related items.
+  group related items. They name things in services, not Tributary
+  sources: bugs, revisions, GitHub issues and PRs, and Google Drive files
+  (`google_drive` by file id, from Docs/Sheets/Slides or Drive links).
   - The README's "Adding a source type" covers the contract: the
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions
@@ -80,7 +82,9 @@ frontend in `frontend/`. See README.md for features and configuration.
     agent" and the Tasks MCP API enabled, and those took a while to apply;
     until then calls failed with `invalid_token`.
   - Gmail lists conversations (`threads`), not messages. Item ids are thread
-    ids, and the quick actions modify the whole thread.
+    ids, and the quick actions modify the whole thread. Threads are fetched
+    with `format=full` so every message's text and HTML bodies are scanned
+    for references (a Doc "attached" from Drive is a link in the body).
   - Slack: the account's API URL must be the gateway's Slack MCP server.
     Runlayer's "Slack (Deploy)" server only offers `send_message`, and
     adding an account fails with "doesn't offer Slack search". Don't connect
@@ -97,6 +101,15 @@ frontend in `frontend/`. See README.md for features and configuration.
   name, allowing gateway suffixes like `__abc123`.
 - `google.rs` — Google OAuth client (consent URL, code exchange, refresh,
   userinfo). Endpoints are configurable so tests use wiremock.
+- `drive.rs` — looks up the Drive files items refer to (`files.get`: name,
+  `webViewLink`, `iconLink`) after each fetch, before the items are stored,
+  trying the source's Google account (`Source::google_account`) first, then
+  every other one with the `drive.metadata.readonly` scope, which the
+  registry asks every Google account for. Results, including "no account
+  can see it" (Drive's 404), are kept in `drive_files` for an hour;
+  other failures aren't, so they're retried next fetch. `list_items`
+  describes `google_drive` references from it, falling back to "Google
+  Drive file" and an `open?id=` link.
 - `db.rs` — items, item state and source status (sqlx runtime queries; sqlx
   0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
   one per schema change and never edit existing ones. Timestamps are epoch

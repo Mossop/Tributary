@@ -145,6 +145,12 @@ pub trait Source: Send + Sync {
     /// `symbol:<name>` for a Material Symbol.
     fn icon(&self) -> String;
 
+    /// The Google account the source uses, if any, which is tried first when
+    /// looking up the Drive files its items refer to.
+    fn google_account(&self) -> Option<&str> {
+        None
+    }
+
     /// Fetches the current complete list of items.
     async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError>;
 
@@ -502,10 +508,13 @@ impl Registry {
     }
 
     /// Every OAuth scope that listed source types need from `provider`
-    /// accounts.
+    /// accounts, and for Google, looking up Drive files that items refer to.
     pub fn scopes_for(&self, provider: &str) -> Vec<&'static str> {
         let mut scopes: Vec<&'static str> =
             self.listed().flat_map(|t| t.scopes_for(provider)).collect();
+        if provider == crate::accounts::GOOGLE {
+            scopes.push(crate::drive::SCOPE);
+        }
         scopes.sort_unstable();
         scopes.dedup();
         scopes
@@ -622,7 +631,12 @@ mod tests {
                 .with_scope("google", "c")
                 .unlisted(),
         );
-        assert_eq!(registry.scopes_for("google"), ["a", "b"]);
+        // Google accounts also look up Drive files.
+        assert_eq!(
+            registry.scopes_for("google"),
+            ["a", "b", crate::drive::SCOPE]
+        );
+        assert_eq!(registry.scopes_for("other"), ["x"]);
     }
 
     #[test]

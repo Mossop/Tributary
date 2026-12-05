@@ -12,7 +12,8 @@ list, so you can see everything you need to do in one place.
   those due later (soonest first), followed by the rest, most recently
   modified first.
 - **Related items are grouped.** A bug, the patch fixing it and a task linking
-  to either are shown together: the group sits where its highest member
+  to either are shown together, as are a task assigned in a Google Doc and
+  an email linking to that Doc: the group sits where its highest member
   would, led by an issue (or else a task, then a patch), with the others
   indented beneath. Each keeps its own snooze and due date.
 - Every item is a **task**, an **issue** or a **patch** (e.g. a pull request).
@@ -166,7 +167,9 @@ account can be shared by many sources. To allow connecting accounts:
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
    API and the Google Tasks MCP API, which changes tasks' deadlines, and the
-   Gmail API). Changes to the project can take a while to apply.
+   Gmail API), and the Google Drive API, which names the Docs and other
+   Drive files items link to. Changes to the project can take a while to
+   apply.
 2. Configure the OAuth consent screen. Choose the user type with the
    7-day limit below in mind; while an External app is in testing, add
    yourself as a test user.
@@ -202,8 +205,8 @@ days, so its accounts need reconnecting every week. To avoid that, either:
   accounts in the organisation can connect. Your Workspace admin may need
   to allow creating the OAuth client or the access it asks for.
 - **Publish the External app** ("Publish app" on the consent screen, moving
-  it to production). The Gmail scope is restricted and the Tasks scope
-  sensitive, so Google wants the app verified, but for personal use you can
+  it to production). The Gmail and Drive metadata scopes are restricted and
+  the Tasks scope sensitive, so Google wants the app verified, but for personal use you can
   skip that: connecting shows "Google hasn't verified this app", which you
   get past with Advanced, then "Go to … (unsafe)". Unverified apps are
   limited to 100 users.
@@ -224,7 +227,9 @@ first.
 incomplete tasks; with all lists, each task's description starts with its
 list's name. Tasks are due on their deadline, at midday UTC on that date;
 the date a task is scheduled for is ignored. Setting or clearing a task's
-due date changes its deadline. Tasks have a "Mark complete" quick action, which
+due date changes its deadline. Tasks assigned from a Google Doc or Chat
+space are included too; they can't have deadlines, so they use their
+scheduled date instead, and open where they were assigned. Tasks have a "Mark complete" quick action, which
 needs read and write access to Google Tasks; accounts connected before it was
 added show "Needs reconnecting" until reconnected.
 
@@ -239,6 +244,11 @@ conversation that no longer matches the search after one (e.g.
 OAuth app is in testing it works for its test users after an "unverified app"
 warning. Google accounts connected before Gmail was added show "Needs
 reconnecting" until reconnected.
+
+Every Google account is also asked for `drive.metadata.readonly`, to name
+the Docs, Sheets and other Drive files that items link to; accounts
+connected before that show "Needs reconnecting" too. Until one is,
+Drive files show as "Google Drive file".
 
 **Phabricator**: a Phabricator account and which patches to show:
 
@@ -347,9 +357,13 @@ into a readable name, a link and their service's icon ("Bug 263547", its
 `show_bug.cgi` URL and Bugzilla's icon), shown as a badge; rows leave out
 references without a name. Use the helpers in
 `server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
-`<id>`), `phab` (id `D<id>`), and `github_issue` and `github_pr` (id
-`<owner>/<repo>#<number>`).
-`references::in_text` finds them as links in free text. Currently:
+`<id>`), `phab` (id `D<id>`), `github_issue` and `github_pr` (id
+`<owner>/<repo>#<number>`), and `google_drive` (a Doc, Sheet, Slides or
+other Drive file, id its file id).
+`references::in_text` finds them as links in free text. Drive files' names
+and icons are looked up after each fetch (`server/src/drive.rs`), with the
+source's Google account first (`Source::google_account`) and then any
+other. Currently:
 
 - Bugzilla bugs reference themselves.
 - Phabricator revisions reference themselves and their bug (Mozilla's bug
@@ -357,8 +371,10 @@ references without a name. Use the helpers in
   punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
-- Google tasks reference any Bugzilla, Phabricator or GitHub links in their
-  title or notes.
+- Google tasks reference any Bugzilla, Phabricator, GitHub or Drive links in
+  their title or notes, and a task assigned in a Doc references the Doc.
+- Gmail conversations reference any such links in their subject or in any
+  message's body.
 
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct
    and the `Source` implementation.

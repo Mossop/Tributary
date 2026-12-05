@@ -11,6 +11,7 @@ use tracing::warn;
 use crate::accounts::Accounts;
 use crate::activity::Activity;
 use crate::config::Config;
+use crate::drive::Drive;
 use crate::events::Events;
 use crate::google::GoogleClient;
 use crate::scheduler::{Schedule, SourceHandle};
@@ -22,6 +23,7 @@ pub mod activity;
 pub mod api;
 pub mod config;
 pub mod db;
+pub mod drive;
 pub mod due;
 pub mod events;
 pub mod google;
@@ -50,6 +52,8 @@ pub struct Workspace {
     pub activity: Arc<Activity>,
     pub registry: Registry,
     pub accounts: Arc<Accounts>,
+    /// Looks up Drive files items refer to, if Google is configured.
+    drive: Option<Arc<Drive>>,
     running: Mutex<HashMap<String, RunningSource>>,
     /// Set to true when the server is shutting down.
     shutdown: watch::Sender<bool>,
@@ -72,6 +76,7 @@ impl Workspace {
             .map(|google| GoogleClient::new(google, config.server.public_url.as_deref()));
         let events = events::channel();
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
+        let drive = Drive::new(accounts.clone()).map(Arc::new);
         let workspace = Arc::new(Self {
             config,
             pool,
@@ -79,6 +84,7 @@ impl Workspace {
             activity,
             registry,
             accounts,
+            drive,
             running: Mutex::new(HashMap::new()),
             shutdown: watch::Sender::new(false),
         });
@@ -138,6 +144,7 @@ impl Workspace {
                         self.pool.clone(),
                         self.events.clone(),
                         self.activity.clone(),
+                        self.drive.clone(),
                     ),
                 };
                 self.running

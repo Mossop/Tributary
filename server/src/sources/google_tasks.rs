@@ -156,8 +156,14 @@ impl Task {
     /// is given when showing every list.
     fn into_item(self, email: &str, list_id: &str, list_title: Option<&str>) -> SourceItem {
         let notes = self.notes.filter(|n| !n.trim().is_empty());
+        let assigned_at = self
+            .assignment_info
+            .as_ref()
+            .and_then(|a| a.link_to_task.as_deref());
+        // Where an assigned task was assigned, e.g. a Doc, is what it's about.
         let refs = references::in_text(&format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
+            assigned_at.unwrap_or_default(),
             self.title,
             notes.as_deref().unwrap_or_default()
         ));
@@ -525,6 +531,10 @@ impl Source for GoogleTasksSource {
         ICON.to_string()
     }
 
+    fn google_account(&self) -> Option<&str> {
+        Some(&self.client.account)
+    }
+
     async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
         self.items()
             .await
@@ -610,7 +620,7 @@ mod tests {
             "updated": "2026-11-20T10:00:00.000Z",
             "webViewLink": "https://tasks.google.com/task/t1",
             "assignmentInfo": {
-                "linkToTask": "https://docs.google.com/document/d/doc1/edit?disco=c1",
+                "linkToTask": "https://docs.google.com/document/d/1DocIdAbCdEfGhIjKlMnOpQr/edit?disco=c1",
                 "surfaceType": "DOCUMENT",
             },
         }))
@@ -621,10 +631,15 @@ mod tests {
             item.link.as_deref(),
             Some(
                 "https://accounts.google.com/AccountChooser?Email=me%40example.com\
-                 &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2Fdoc1%2Fedit%3Fdisco%3Dc1"
+                 &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F1DocIdAbCdEfGhIjKlMnOpQr%2Fedit%3Fdisco%3Dc1"
             )
         );
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-11-25T12:00:00+00:00");
+        // It's about the Doc it was assigned in.
+        assert_eq!(
+            item.references,
+            [references::google_drive("1DocIdAbCdEfGhIjKlMnOpQr")]
+        );
     }
 
     #[test]
