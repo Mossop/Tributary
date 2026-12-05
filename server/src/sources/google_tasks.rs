@@ -124,6 +124,16 @@ struct Task {
     web_view_link: Option<String>,
     #[serde(default)]
     deleted: bool,
+    /// Present on tasks assigned from a Doc or a Chat space.
+    #[serde(rename = "assignmentInfo", default)]
+    assignment_info: Option<AssignmentInfo>,
+}
+
+#[derive(Deserialize)]
+struct AssignmentInfo {
+    /// Where the task was assigned, e.g. the comment in the Doc.
+    #[serde(rename = "linkToTask", default)]
+    link_to_task: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -163,12 +173,17 @@ impl Task {
         let url = self
             .web_view_link
             .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id));
+        // Assigned tasks open where they were assigned.
+        let link = self
+            .assignment_info
+            .and_then(|a| a.link_to_task)
+            .unwrap_or_else(|| url.clone());
         SourceItem {
             // Completing a task needs its list.
             id: format!("{list_id}/{}", self.id),
             kind: ItemKind::Task,
             title,
-            link: Some(google::account_chooser(email, &url)),
+            link: Some(google::account_chooser(email, &link)),
             url,
             icon: None,
             modified: self.updated,
@@ -341,7 +356,13 @@ impl TasksClient {
             .get_all(
                 token,
                 &path,
-                &[("showCompleted", "false"), ("showHidden", "false")],
+                // Tasks assigned from a Doc or a Chat space are left out
+                // unless asked for.
+                &[
+                    ("showCompleted", "false"),
+                    ("showHidden", "false"),
+                    ("showAssigned", "true"),
+                ],
             )
             .await?;
         Ok(tasks
@@ -531,6 +552,30 @@ mod tests {
         assert_eq!(item.modified.to_rfc3339(), "2026-11-20T10:00:00+00:00");
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-12-01T12:00:00+00:00");
         assert_eq!(item.icon, None);
+    }
+
+    #[test]
+    fn assigned_tasks_link_to_where_they_were_assigned() {
+        let item = task(serde_json::json!({
+            "id": "t1",
+            "title": "Review this",
+            "updated": "2026-11-20T10:00:00.000Z",
+            "webViewLink": "https://tasks.google.com/task/t1",
+            "assignmentInfo": {
+                "linkToTask": "https://docs.google.com/document/d/doc1/edit?disco=c1",
+                "surfaceType": "DOCUMENT",
+            },
+        }))
+        .into_item("me@example.com", "inbox", None);
+        // The task's own link still identifies it.
+        assert_eq!(item.url, "https://tasks.google.com/task/t1");
+        assert_eq!(
+            item.link.as_deref(),
+            Some(
+                "https://accounts.google.com/AccountChooser?Email=me%40example.com\
+                 &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2Fdoc1%2Fedit%3Fdisco%3Dc1"
+            )
+        );
     }
 
     #[test]

@@ -162,12 +162,14 @@ fn task(id: &str, title: &str, updated: &str) -> Value {
     })
 }
 
-/// Two pages of tasks in `inbox` and one in `shop`.
+/// Two pages of tasks in `inbox` and one in `shop`. `inbox` only answers
+/// requests that include tasks assigned from Docs and Chat.
 async fn mock_tasks(google: &MockServer) {
     let tasks = |list: &str| path(format!("/tasks/v1/lists/{list}/tasks"));
     Mock::given(method("GET"))
         .and(tasks("inbox"))
         .and(query_param("showCompleted", "false"))
+        .and(query_param("showAssigned", "true"))
         .and(query_param("pageToken", "page-2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [task("t2", "Second", "2026-01-02T00:00:00Z")],
@@ -178,6 +180,7 @@ async fn mock_tasks(google: &MockServer) {
     Mock::given(method("GET"))
         .and(tasks("inbox"))
         .and(query_param("showCompleted", "false"))
+        .and(query_param("showAssigned", "true"))
         .and(header("authorization", "Bearer access-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "items": [{
