@@ -36,6 +36,8 @@ export interface State {
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
   loaded: boolean;
+  /** `items` has been loaded for the current route. */
+  itemsLoaded: boolean;
   refreshing: boolean;
   error: string | null;
   /** A new build of the frontend is available; reloading picks it up. */
@@ -67,6 +69,7 @@ export class Store extends EventTarget {
     route: { view: "items", context: null },
     busy: [],
     loaded: false,
+    itemsLoaded: false,
     refreshing: false,
     error: null,
     updateAvailable: false,
@@ -280,10 +283,15 @@ export class Store extends EventTarget {
   }
 
   async navigate(route: Route) {
+    // Keep the snoozed items within a context, and across a visit to
+    // settings, so their count doesn't drop to zero while the new route
+    // loads.
+    let keep = route.context == null || route.context == this.lastContext;
+    let snoozed = keep ? this.state.snoozed : [];
     if (route.context != null) {
       this.lastContext = route.context;
     }
-    this.update({ route, items: [], snoozed: [] });
+    this.update({ route, items: [], snoozed, itemsLoaded: false });
     await this.loadItems();
   }
 
@@ -300,7 +308,7 @@ export class Store extends EventTarget {
           : await Promise.all([api.getItems(context), api.getSnoozed(context)]);
       // Ignore responses that were overtaken by a later load.
       if (sequence == this.loadSequence) {
-        this.update({ items, snoozed, error: null });
+        this.update({ items, snoozed, itemsLoaded: true, error: null });
       }
     } catch (error) {
       this.fail(error);

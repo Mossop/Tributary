@@ -592,10 +592,15 @@ export class AppShell extends LitElement {
   }
 
   private renderItems() {
-    let { items, sources, route, loaded } = this.state;
+    let { items, sources, route, loaded, itemsLoaded } = this.state;
     let snoozed = route.view == "snoozed";
     if (!loaded) {
       return html`<div class="empty"><wa-spinner></wa-spinner></div>`;
+    }
+    // Switching views clears the items; show nothing rather than an empty
+    // message until the new ones arrive.
+    if (!itemsLoaded) {
+      return nothing;
     }
     let shown = visibleItems(items, this.store.hiddenKinds());
     if (items.length > 0 && shown.length == 0) {
