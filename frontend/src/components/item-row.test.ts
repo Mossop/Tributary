@@ -213,6 +213,83 @@ describe("item-row", () => {
     expect(row.shadowRoot!.querySelector(".bottom")).toBeNull();
   });
 
+  it("shows more than three references as a menu behind a Links badge", async () => {
+    let bug = (id: string) => ({
+      source: "bugzilla",
+      id,
+      name: `Bug ${id}`,
+      url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
+      icon: "symbol:bug_report",
+    });
+    let item = makeItem({ references: [] });
+    let references = (row: ItemRow) =>
+      row.shadowRoot!.querySelector(".references")!;
+
+    // Three are still badges.
+    let row = await render({
+      item,
+      references: [bug("1"), bug("2"), bug("3")],
+    });
+    expect(references(row).querySelectorAll("a wa-tag")).toHaveLength(3);
+    expect(references(row).querySelector("wa-dropdown")).toBeNull();
+    document.body.replaceChildren();
+
+    let unlinked = { ...bug("5"), url: null };
+    row = await render({
+      item,
+      references: [
+        bug("1"),
+        bug("2"),
+        bug("3"),
+        bug("4"),
+        unlinked,
+        // Not shown at all, so it doesn't count.
+        { ...bug("6"), name: null },
+      ],
+    });
+    let root = references(row);
+    expect(root.children).toHaveLength(1);
+    let trigger = root.querySelector("wa-dropdown > [slot=trigger]")!;
+    expect(trigger.textContent!.trim()).toBe("Links");
+    expect(
+      [...trigger.querySelectorAll("wa-icon")].map((i) =>
+        i.getAttribute("name"),
+      ),
+    ).toEqual(["link", "arrow_drop_down"]);
+
+    let items = [...root.querySelectorAll("wa-dropdown-item")];
+    expect(items.map((i) => i.textContent!.trim())).toEqual([
+      "Bug 1",
+      "Bug 2",
+      "Bug 3",
+      "Bug 4",
+      "Bug 5",
+    ]);
+    expect(
+      items[0].querySelector("wa-icon[slot=icon]")!.getAttribute("name"),
+    ).toBe("bug_report");
+    expect(items.map((i) => i.hasAttribute("disabled"))).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+
+    let open = vi.spyOn(window, "open").mockReturnValue(null);
+    root.querySelector("wa-dropdown")!.dispatchEvent(
+      new CustomEvent("wa-select", {
+        detail: { item: { value: items[1].getAttribute("value") } },
+      }),
+    );
+    expect(open).toHaveBeenCalledWith(
+      "https://bugzilla.mozilla.org/show_bug.cgi?id=2",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    open.mockRestore();
+  });
+
   it("links URLs in the description", async () => {
     let row = await render({
       item: makeItem({ description: "Notes: https://example.com/doc." }),

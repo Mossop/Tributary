@@ -154,7 +154,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   `sessionStorage` first and `app-shell` takes it back);
   `format.ts` — date helpers; `groups.ts` — groups items sharing
   references (a group's lead shows all their references, once each, and
-  the rest none); `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
+  the rest none; `item-row` shows more than three as a "Links" badge
+  opening a menu of them); `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
   start of the local day chosen; items whose day has started are today's
   until cleared); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the

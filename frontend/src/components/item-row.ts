@@ -34,6 +34,20 @@ export type ItemAction =
   | { action: "queue"; item: Item; day: Date | null }
   | { action: "quick"; item: Item; id: string };
 
+/** More references than this are shown as a menu behind a "Links" badge. */
+const MAX_REFERENCES = 3;
+
+/** A reference's service icon, if it has one, optionally in a slot. */
+function renderReferenceIcon(reference: Reference, slot?: string) {
+  let icon = reference.icon ? parseIcon(reference.icon) : null;
+  if (icon == null) {
+    return nothing;
+  }
+  return "symbol" in icon
+    ? html`<wa-icon slot=${slot ?? nothing} name=${icon.symbol}></wa-icon>`
+    : html`<img slot=${slot ?? nothing} src=${icon.url} alt="" />`;
+}
+
 /** Fired (bubbling, composed) when the user picks an action for an item. */
 export class ItemActionEvent extends Event {
   constructor(public detail: ItemAction) {
@@ -159,6 +173,22 @@ export class ItemRow extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    /* The "Links" badge opening a menu of the references. */
+    .links {
+      all: unset;
+      cursor: pointer;
+      border-radius: var(--wa-border-radius-m);
+    }
+
+    .links:hover wa-tag {
+      text-decoration: underline;
+    }
+
+    .links:focus-visible {
+      outline: var(--wa-focus-ring);
+      outline-offset: var(--wa-focus-ring-offset);
+    }
+
     /* Reference badges with a URL are links. */
     .references a {
       color: inherit;
@@ -175,7 +205,8 @@ export class ItemRow extends LitElement {
       outline-offset: var(--wa-focus-ring-offset);
     }
 
-    .tag-content img {
+    .tag-content img,
+    wa-dropdown-item img {
       width: 1em;
       height: 1em;
     }
@@ -432,41 +463,69 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** Badges for the references with a name (see `references`), with their
-   * service's icon, linked when they have a URL. References to the item
-   * itself, the one with its own URL, and to the other items in its group
-   * aren't shown. */
-  private renderReferences() {
-    return (this.references ?? this.item.references)
-      .filter(
-        (reference) =>
-          reference.name &&
-          reference.url != this.item.url &&
-          !(reference.url && this.groupUrls.includes(reference.url)),
-      )
-      .map((reference) => {
-        let icon = reference.icon ? parseIcon(reference.icon) : null;
-        let badge = html`<wa-tag size="s" variant="neutral">
+  /** The references with a name (see `references`) to show. References to
+   * the item itself, the one with its own URL, and to the other items in its
+   * group aren't shown. */
+  private shownReferences(): Reference[] {
+    return (this.references ?? this.item.references).filter(
+      (reference) =>
+        reference.name &&
+        reference.url != this.item.url &&
+        !(reference.url && this.groupUrls.includes(reference.url)),
+    );
+  }
+
+  /** Badges for the shown references, with their service's icon, linked
+   * when they have a URL; or, when there are more than `MAX_REFERENCES`, a
+   * "Links" badge opening a menu of them. */
+  private renderReferences(): TemplateResult[] {
+    let references = this.shownReferences();
+    if (references.length > MAX_REFERENCES) {
+      return [this.renderReferencesMenu(references)];
+    }
+    return references.map((reference) => {
+      let badge = html`<wa-tag size="s" variant="neutral">
+        <span class="tag-content">
+          ${renderReferenceIcon(reference)} ${reference.name}
+        </span>
+      </wa-tag>`;
+      return reference.url
+        ? html`<a
+            href=${reference.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            >${badge}</a
+          >`
+        : badge;
+    });
+  }
+
+  private renderReferencesMenu(references: Reference[]) {
+    let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
+      let url = references[Number(event.detail.item.value)].url;
+      if (url) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    };
+    return html`<wa-dropdown placement="bottom-start" @wa-select=${onSelect}>
+      <button slot="trigger" class="links" title="Links">
+        <wa-tag size="s" variant="neutral">
           <span class="tag-content">
-            ${
-              icon == null
-                ? nothing
-                : "symbol" in icon
-                  ? html`<wa-icon name=${icon.symbol}></wa-icon>`
-                  : html`<img src=${icon.url} alt="" />`
-            }
-            ${reference.name}
+            <wa-icon name="link"></wa-icon> Links
+            <wa-icon name="arrow_drop_down"></wa-icon>
           </span>
-        </wa-tag>`;
-        return reference.url
-          ? html`<a
-              href=${reference.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              >${badge}</a
-            >`
-          : badge;
-      });
+        </wa-tag>
+      </button>
+      ${references.map(
+        (reference, index) =>
+          html`<wa-dropdown-item
+            value=${String(index)}
+            ?disabled=${!reference.url}
+          >
+            ${renderReferenceIcon(reference, "icon")} ${reference.name}
+          </wa-dropdown-item>`,
+      )}
+    </wa-dropdown>`;
   }
 
   render() {
