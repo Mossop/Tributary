@@ -25,6 +25,7 @@ import "./confirm-dialog.ts";
 import type { TokenAccountDialog } from "./token-account-dialog.ts";
 import "./token-account-dialog.ts";
 import type { Store } from "../store.ts";
+import { hidesSwitcher, saveHideSwitcher, withoutParam } from "../route.ts";
 import type { ContextDialog } from "./context-dialog.ts";
 import "./context-dialog.ts";
 import type { AddAccount, SourceDialog } from "./source-dialog.ts";
@@ -181,7 +182,11 @@ export class SettingsPage extends LitElement {
     let resume = takeResume();
     if (error) {
       this.error = error;
-      history.replaceState(history.state, "", location.pathname);
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + withoutParam(location.search, "error"),
+      );
     } else {
       this.resume = resume;
     }
@@ -273,6 +278,8 @@ export class SettingsPage extends LitElement {
       if (resume) {
         saveResume(resume);
       }
+      // The browser comes back to a plain /settings.
+      saveHideSwitcher(hidesSwitcher(location.search));
       location.assign(api.connectUrl(provider, account?.id));
     }
   }

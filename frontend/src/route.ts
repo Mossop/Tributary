@@ -5,7 +5,8 @@
  *   /settings             contexts and sources
  *
  * Any of them may add `?switcher=hide` to hide the context switcher, e.g.
- * for a tab kept on one context. It's kept while navigating.
+ * for a tab kept on one context. It's kept while navigating, and across
+ * leaving the page to connect an account (see `saveHideSwitcher`).
  */
 
 const HIDE_SWITCHER = "switcher=hide";
@@ -13,6 +14,42 @@ const HIDE_SWITCHER = "switcher=hide";
 /** Whether a URL's query (`location.search`) hides the context switcher. */
 export function hidesSwitcher(search: string): boolean {
   return new URLSearchParams(search).get("switcher") == "hide";
+}
+
+const HIDE_SWITCHER_KEY = "tributary:hide-switcher";
+
+/** Remembers that the switcher is hidden before the browser leaves the page
+ * for somewhere that sends it back without the query (connecting a Google
+ * account returns to a plain `/settings`). */
+export function saveHideSwitcher(hide: boolean) {
+  try {
+    if (hide) {
+      sessionStorage.setItem(HIDE_SWITCHER_KEY, "1");
+    } else {
+      sessionStorage.removeItem(HIDE_SWITCHER_KEY);
+    }
+  } catch {
+    // Without storage the switcher just shows again.
+  }
+}
+
+/** Whether `saveHideSwitcher` remembered a hidden switcher, forgetting it. */
+export function takeHideSwitcher(): boolean {
+  try {
+    let saved = sessionStorage.getItem(HIDE_SWITCHER_KEY);
+    sessionStorage.removeItem(HIDE_SWITCHER_KEY);
+    return saved != null;
+  } catch {
+    return false;
+  }
+}
+
+/** `search` without its `name` parameter, keeping any others. */
+export function withoutParam(search: string, name: string): string {
+  let params = new URLSearchParams(search);
+  params.delete(name);
+  let rest = params.toString();
+  return rest ? `?${rest}` : "";
 }
 
 export type View = "items" | "snoozed" | "settings";

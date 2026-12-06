@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { hidesSwitcher, parseRoute, routeUrl } from "./route.ts";
+import {
+  hidesSwitcher,
+  parseRoute,
+  routeUrl,
+  saveHideSwitcher,
+  takeHideSwitcher,
+  withoutParam,
+} from "./route.ts";
 
 describe("parseRoute", () => {
   it("parses context routes", () => {
@@ -57,5 +64,29 @@ describe("hidesSwitcher", () => {
     expect(hidesSwitcher("?a=b&switcher=hide")).toBe(true);
     expect(hidesSwitcher("?switcher=show")).toBe(false);
     expect(hidesSwitcher("")).toBe(false);
+  });
+});
+
+describe("saveHideSwitcher", () => {
+  it("is taken once", () => {
+    saveHideSwitcher(true);
+    expect(takeHideSwitcher()).toBe(true);
+    expect(takeHideSwitcher()).toBe(false);
+  });
+
+  it("forgets an earlier save when the switcher shows", () => {
+    saveHideSwitcher(true);
+    saveHideSwitcher(false);
+    expect(takeHideSwitcher()).toBe(false);
+  });
+});
+
+describe("withoutParam", () => {
+  it("removes only the named parameter", () => {
+    expect(withoutParam("?error=x&switcher=hide", "error")).toBe(
+      "?switcher=hide",
+    );
+    expect(withoutParam("?error=x", "error")).toBe("");
+    expect(withoutParam("", "error")).toBe("");
   });
 });

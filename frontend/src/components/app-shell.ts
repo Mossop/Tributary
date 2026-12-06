@@ -10,7 +10,13 @@ import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
 import type { Item, Section, Source } from "../api.ts";
-import { type Route, hidesSwitcher, parseRoute, routeUrl } from "../route.ts";
+import {
+  type Route,
+  hidesSwitcher,
+  parseRoute,
+  routeUrl,
+  takeHideSwitcher,
+} from "../route.ts";
 import { groupItems, groupReferences } from "../groups.ts";
 import { splitToday } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
@@ -255,8 +261,9 @@ export class AppShell extends LitElement {
     }
   `;
 
-  /** `?switcher=hide` was in the URL the page loaded with. */
-  private hideSwitcher = hidesSwitcher(location.search);
+  /** `?switcher=hide` was in the URL the page loaded with, or was before
+   * leaving to connect an account (taken first, so it's always cleared). */
+  private hideSwitcher = takeHideSwitcher() || hidesSwitcher(location.search);
 
   private onChange = () => {
     this.state = this.store.state;
