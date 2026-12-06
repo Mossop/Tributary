@@ -37,15 +37,44 @@ export type ItemAction =
 /** More references than this are shown as a menu behind a "Links" badge. */
 const MAX_REFERENCES = 3;
 
-/** A reference's service icon, if it has one, optionally in a slot. */
-function renderReferenceIcon(reference: Reference, slot?: string) {
+/** Shown for a reference whose icon fails to load, e.g. a web link's site
+ * without a `/favicon.ico`. */
+const FALLBACK_REFERENCE_ICON = "language";
+
+/** Reference icon URLs that failed to load, so they aren't tried again. */
+let failedIcons = new Set<string>();
+
+/** A reference's service icon, if it has one, optionally in a slot.
+ * `onFailed` is called if it fails to load, to render it again with the
+ * fallback. */
+function renderReferenceIcon(
+  reference: Reference,
+  onFailed: () => void,
+  slot?: string,
+) {
   let icon = reference.icon ? parseIcon(reference.icon) : null;
   if (icon == null) {
     return nothing;
   }
-  return "symbol" in icon
-    ? html`<wa-icon slot=${slot ?? nothing} name=${icon.symbol}></wa-icon>`
-    : html`<img slot=${slot ?? nothing} src=${icon.url} alt="" />`;
+  if ("url" in icon && failedIcons.has(icon.url)) {
+    icon = { symbol: FALLBACK_REFERENCE_ICON };
+  }
+  if ("symbol" in icon) {
+    return html`<wa-icon
+      slot=${slot ?? nothing}
+      name=${icon.symbol}
+    ></wa-icon>`;
+  }
+  let url = icon.url;
+  return html`<img
+    slot=${slot ?? nothing}
+    src=${url}
+    alt=""
+    @error=${() => {
+      failedIcons.add(url);
+      onFailed();
+    }}
+  />`;
 }
 
 /** Fired (bubbling, composed) when the user picks an action for an item. */
@@ -475,6 +504,9 @@ export class ItemRow extends LitElement {
     );
   }
 
+  /** Renders the references again once an icon failed, with the fallback. */
+  private iconFailed = () => this.requestUpdate();
+
   /** Badges for the shown references, with their service's icon, linked
    * when they have a URL; or, when there are more than `MAX_REFERENCES`, a
    * "Links" badge opening a menu of them. */
@@ -486,7 +518,7 @@ export class ItemRow extends LitElement {
     return references.map((reference) => {
       let badge = html`<wa-tag size="s" variant="neutral">
         <span class="tag-content">
-          ${renderReferenceIcon(reference)} ${reference.name}
+          ${renderReferenceIcon(reference, this.iconFailed)} ${reference.name}
         </span>
       </wa-tag>`;
       return reference.url
@@ -522,7 +554,8 @@ export class ItemRow extends LitElement {
             value=${String(index)}
             ?disabled=${!reference.url}
           >
-            ${renderReferenceIcon(reference, "icon")} ${reference.name}
+            ${renderReferenceIcon(reference, this.iconFailed, "icon")}
+            ${reference.name}
           </wa-dropdown-item>`,
       )}
     </wa-dropdown>`;

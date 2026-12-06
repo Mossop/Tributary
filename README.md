@@ -358,9 +358,13 @@ into a readable name, a link and their service's icon ("Bug 263547", its
 references without a name. Use the helpers in
 `server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
 `<id>`), `phab` (id `D<id>`), `github_issue` and `github_pr` (id
-`<owner>/<repo>#<number>`), and `google_drive` (a Doc, Sheet, Slides or
-other Drive file, id its file id).
-`references::in_text` finds them as links in free text. Drive files' names
+`<owner>/<repo>#<number>`), `google_drive` (a Doc, Sheet, Slides or
+other Drive file, id its file id) and `web` (any other web link, id the URL
+without its fragment, shown as its hostname with the site's `/favicon.ico`,
+or a generic icon if that fails to load).
+`references::in_text` finds them as links in free text, and
+`references::in_html` in HTML, where only `<a>` links count as `web` ones
+(not e.g. images). Drive files' names
 and icons are looked up after each fetch (`server/src/drive.rs`), with the
 source's Google account first (`Source::google_account`) and then any
 other. Currently:
@@ -371,10 +375,12 @@ other. Currently:
   punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
-- Google tasks reference any Bugzilla, Phabricator, GitHub or Drive links in
-  their title or notes, and a task assigned in a Doc references the Doc.
+- Google tasks reference any links (Bugzilla, Phabricator, GitHub, Drive or
+  other web links) in their title or notes, and a task assigned in a Doc
+  references the Doc.
 - Gmail conversations reference any such links in their subject or in any
-  message's body.
+  message's body (in HTML bodies, only `<a>` links).
+- Slack messages reference any such links in their text.
 
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct
    and the `Source` implementation.

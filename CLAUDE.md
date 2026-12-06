@@ -49,8 +49,12 @@ frontend in `frontend/`. See README.md for features and configuration.
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
   only). `sources/references.rs` builds and finds item references, which
   group related items. They name things in services, not Tributary
-  sources: bugs, revisions, GitHub issues and PRs, and Google Drive files
-  (`google_drive` by file id, from Docs/Sheets/Slides or Drive links).
+  sources: bugs, revisions, GitHub issues and PRs, Google Drive files
+  (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), and
+  any other web link (`web` by URL without its fragment; in HTML only `<a>`
+  links, through `in_html`). The frontend shows a `web` reference as its
+  hostname with the site's `/favicon.ico`, falling back to a generic icon
+  (`item-row`'s `failedIcons`).
   - The README's "Adding a source type" covers the contract: the
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions

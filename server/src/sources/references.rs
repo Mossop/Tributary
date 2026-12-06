@@ -6,11 +6,13 @@
 //! `D<id>` and a GitHub issue `github_issue` or pull request `github_pr`
 //! `<owner>/<repo>#<number>`. `bugzilla` refers to Mozilla's Bugzilla. A
 //! Google Drive file (a Doc, Sheet, Slides etc.) is `google_drive` `<file
-//! id>`, whatever form its link took.
+//! id>`, whatever form its link took. Any other web link is `web` `<URL
+//! without its fragment>`.
 //! Known references also have a human readable name and a URL. Drive files'
 //! names and icons are looked up (see [`crate::drive`]), so describing them
 //! starts with generic ones.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -23,6 +25,9 @@ const GITHUB_PR: &str = include_str!("octicons/git-pull-request.svg");
 const GITHUB_NEUTRAL: &str = "#59636e";
 const DRIVE: &str = "google_drive";
 const DRIVE_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png";
+const WEB: &str = "web";
+/// Punctuation that ends a web link in text more likely belongs to the text.
+const TRAILING: [char; 9] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*'];
 
 /// Something an item is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,8 +61,23 @@ impl Reference {
             "bugzilla" => Some(format!("Bug {}", self.id)),
             "phab" | "github_issue" | "github_pr" => Some(self.id.clone()),
             DRIVE => Some("Google Drive file".to_string()),
+            WEB => {
+                let (_, host) = self.web_origin()?;
+                // Without the port.
+                let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+                Some(host.to_string())
+            }
             _ => None,
         }
+    }
+
+    /// A web link's scheme and host (with any port).
+    fn web_origin(&self) -> Option<(&str, &str)> {
+        let (scheme, rest) = self.id.split_once("://")?;
+        let host = rest.split(['/', '?']).next()?;
+        // Without any user info.
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        (!host.is_empty()).then_some((scheme, host))
     }
 
     /// Where to view what's referenced.
@@ -81,14 +101,21 @@ impl Reference {
             }
             // Opens the file in whichever editor it needs.
             DRIVE => Some(format!("https://drive.google.com/open?id={}", self.id)),
+            WEB => Some(self.id.clone()),
             _ => None,
         }
     }
 
     /// The icon of the service it's in, the same as its source type's, or
-    /// for GitHub the Octicon for an issue or pull request.
+    /// for GitHub the Octicon for an issue or pull request. A web link's is
+    /// its site's `/favicon.ico`, which the dashboard replaces with a generic
+    /// icon if it fails to load.
     pub fn icon(&self) -> Option<String> {
         let icon = match self.source.as_str() {
+            WEB => {
+                let (scheme, host) = self.web_origin()?;
+                return Some(format!("{scheme}://{host}/favicon.ico"));
+            }
             "bugzilla" => super::bugzilla::ICON,
             "phab" => super::phabricator::ICON,
             "github_issue" => return Some(super::github::octicon(GITHUB_ISSUE, GITHUB_NEUTRAL)),
@@ -112,6 +139,35 @@ impl Reference {
     pub fn drive_file(&self) -> Option<&str> {
         (self.source == DRIVE).then_some(self.id.as_str())
     }
+}
+
+/// Any other web link, as found in text: HTML's `&amp;` becomes `&`, and
+/// the fragment, along with trailing punctuation that's more likely the
+/// text's than the link's, is dropped. The scheme and host are lowercased.
+/// `None` if there's no host.
+pub fn web(link: &str) -> Option<Reference> {
+    let link = link.replace("&amp;", "&");
+    let link = link.split('#').next().unwrap_or_default();
+    let mut link = link.trim_end_matches(TRAILING);
+    // A closing bracket ends the link only when it doesn't open one, e.g.
+    // Markdown's `[text](https://example.com)`.
+    while let Some(rest) = link.strip_suffix(')')
+        && !rest.contains('(')
+    {
+        link = rest.trim_end_matches(TRAILING);
+    }
+    let (scheme, rest) = link.split_once("://")?;
+    let host_len = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_len);
+    let reference = Reference::new(
+        WEB,
+        format!(
+            "{}://{}{path}",
+            scheme.to_ascii_lowercase(),
+            host.to_ascii_lowercase()
+        ),
+    );
+    reference.web_origin().is_some().then_some(reference)
 }
 
 /// A Google Drive file, by its id.
@@ -162,6 +218,14 @@ static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+/// Any web link in text. Slack writes links as `<url|label>`, so `|` ends
+/// one too.
+static WEB_URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b(https?://[^\s<>"'|]+)"#).unwrap());
+/// A web link in an HTML `<a>`'s `href`, not e.g. a stylesheet's `<link>`.
+static HREF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<a\s[^>]*?\bhref\s*=\s*["']?(https?://[^\s<>"']+)"#).unwrap()
+});
 /// GitHub's closing keywords followed by `#N`, `owner/repo#N` or an issue
 /// URL.
 static GITHUB_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
@@ -178,14 +242,27 @@ pub fn push(references: &mut Vec<Reference>, reference: Reference) {
     }
 }
 
-/// References found as links in free text, e.g. a task's notes.
+/// References found as links in free text, e.g. a task's notes: links to
+/// known places, and any other web link.
 pub fn in_text(text: &str) -> Vec<Reference> {
-    let mut found: Vec<(usize, Reference)> = Vec::new();
+    links(text, &WEB_URL)
+}
+
+/// References found as links in HTML, e.g. an email's body: links to known
+/// places anywhere, but other web links only as `href`s, not e.g. images.
+pub fn in_html(html: &str) -> Vec<Reference> {
+    links(html, &HREF)
+}
+
+/// Links to known places in `text`, and other web links where the first
+/// group of `web_links` finds them, unless they're links to known places.
+fn links(text: &str, web_links: &Regex) -> Vec<Reference> {
+    let mut found: Vec<(Range<usize>, Reference)> = Vec::new();
     for c in BUGZILLA_URL.captures_iter(text) {
-        found.push((c.get(0).unwrap().start(), bugzilla(&c[1])));
+        found.push((c.get(0).unwrap().range(), bugzilla(&c[1])));
     }
     for c in PHAB_URL.captures_iter(text) {
-        found.push((c.get(0).unwrap().start(), phab(&c[1])));
+        found.push((c.get(0).unwrap().range(), phab(&c[1])));
     }
     for c in GITHUB_URL.captures_iter(text) {
         let reference = if c[2].eq_ignore_ascii_case("pull") {
@@ -193,12 +270,22 @@ pub fn in_text(text: &str) -> Vec<Reference> {
         } else {
             github_issue(&c[1], &c[3])
         };
-        found.push((c.get(0).unwrap().start(), reference));
+        found.push((c.get(0).unwrap().range(), reference));
     }
     for c in DRIVE_URL.captures_iter(text) {
-        found.push((c.get(0).unwrap().start(), google_drive(&c[1])));
+        found.push((c.get(0).unwrap().range(), google_drive(&c[1])));
     }
-    found.sort_by_key(|(start, _)| *start);
+    let known = found.len();
+    for c in web_links.captures_iter(text) {
+        let link = c.get(1).unwrap();
+        let overlaps = found[..known]
+            .iter()
+            .any(|(range, _)| range.start < link.end() && link.start() < range.end);
+        if !overlaps && let Some(reference) = web(link.as_str()) {
+            found.push((link.range(), reference));
+        }
+    }
+    found.sort_by_key(|(range, _)| range.start);
     let mut references = Vec::new();
     for (_, reference) in found {
         push(&mut references, reference);
@@ -276,29 +363,90 @@ mod tests {
             )),
             [google_drive(file), google_drive(doc)]
         );
-        // Published documents' ids, folders and short ids aren't files'.
-        assert!(
-            in_text(&format!(
-                "https://docs.google.com/document/d/e/{doc}/pub \
-                 https://drive.google.com/drive/folders/{file} \
-                 https://docs.google.com/document/d/short/edit"
-            ))
-            .is_empty()
+        // Published documents' ids, folders and short ids aren't files', so
+        // they're only web links.
+        let others = [
+            format!("https://docs.google.com/document/d/e/{doc}/pub"),
+            format!("https://drive.google.com/drive/folders/{file}"),
+            "https://docs.google.com/document/d/short/edit".to_string(),
+        ];
+        assert_eq!(
+            in_text(&others.join(" ")),
+            others.iter().map(|l| web_link(l)).collect::<Vec<_>>()
         );
     }
 
     #[test]
     fn ignores_lookalikes_and_repeats() {
-        assert!(
-            in_text(
-                "bug 123, https://bugzilla.example.com/123, https://phabricator.example.com/D1, \
-                 https://github.com/owner/repo"
-            )
-            .is_empty()
+        // Lookalikes are only web links.
+        let lookalikes = [
+            "https://bugzilla.example.com/123",
+            "https://phabricator.example.com/D1",
+            "https://github.com/owner/repo",
+        ];
+        assert_eq!(
+            in_text(&format!("bug 123, {}", lookalikes.join(", "))),
+            lookalikes.map(web_link)
         );
         assert_eq!(
             in_text("https://bugzil.la/1 https://bugzilla.mozilla.org/1"),
             [bugzilla(1)]
+        );
+    }
+
+    fn web_link(link: &str) -> Reference {
+        web(link).unwrap()
+    }
+
+    #[test]
+    fn finds_other_web_links() {
+        assert_eq!(
+            in_text(
+                "See https://Example.COM/a?b=1#top, (http://example.org/x), \
+                 [docs](https://docs.rs/regex). and <https://slack.example/p|label> \
+                 https://en.wikipedia.org/wiki/Rust_(programming_language)."
+            ),
+            [
+                web_link("https://example.com/a?b=1"),
+                web_link("http://example.org/x"),
+                web_link("https://docs.rs/regex"),
+                web_link("https://slack.example/p"),
+                web_link("https://en.wikipedia.org/wiki/Rust_(programming_language)")
+            ]
+        );
+        // Ignoring fragments, these are the same link.
+        assert_eq!(
+            in_text("https://example.com/a#one https://example.com/a#two"),
+            [web_link("https://example.com/a")]
+        );
+        // Known links are only themselves, in the order they appear.
+        assert_eq!(
+            in_text("https://example.com https://bugzil.la/1 https://github.com/o/r/pull/2/files"),
+            [
+                web_link("https://example.com"),
+                bugzilla(1),
+                github_pr("o/r", 2)
+            ]
+        );
+        assert_eq!(web("https://"), None);
+        assert_eq!(web("https:///path"), None);
+    }
+
+    #[test]
+    fn finds_only_html_links() {
+        let html = r#"<img src="https://img.example.com/x.png">
+            <link href="https://example.com/s.css">
+            <a class="x"
+               HREF="https://example.com/a?b=1&amp;c=2#x">
+            https://example.com/text <a href='https://bugzilla.mozilla.org/show_bug.cgi?id=3'>
+            <img src="https://bugzil.la/4">"#;
+        assert_eq!(
+            in_html(html),
+            [
+                web_link("https://example.com/a?b=1&c=2"),
+                bugzilla(3),
+                bugzilla(4)
+            ]
         );
     }
 
@@ -393,6 +541,19 @@ mod tests {
         assert_eq!(google_drive("abc").icon().as_deref(), Some(DRIVE_ICON));
         assert_eq!(google_drive("abc").drive_file(), Some("abc"));
         assert_eq!(bugzilla(1).drive_file(), None);
+        let link = web_link("https://user@Example.com:8443/a/b?c");
+        assert_eq!(
+            link.icon().as_deref(),
+            Some("https://example.com:8443/favicon.ico")
+        );
+        assert_eq!(
+            describe(link),
+            (
+                "https://user@example.com:8443/a/b?c".into(),
+                Some("example.com".into()),
+                Some("https://user@example.com:8443/a/b?c".into())
+            )
+        );
         assert_eq!(
             describe(Reference::new("other", "x".into())),
             ("x".into(), None, None)

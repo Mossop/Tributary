@@ -84,6 +84,31 @@ describe("item-row", () => {
     );
   });
 
+  it("shows a generic icon for references whose icon fails to load", async () => {
+    let reference = {
+      source: "web",
+      id: "https://missing.example/page",
+      name: "missing.example",
+      url: "https://missing.example/page",
+      icon: "https://missing.example/favicon.ico",
+    };
+    let item = makeItem({ references: [reference] });
+    let row = await render({ item });
+    let tag = () => row.shadowRoot!.querySelector(".references wa-tag")!;
+    tag().querySelector("img")!.dispatchEvent(new Event("error"));
+    await row.updateComplete;
+    expect(tag().querySelector("img")).toBeNull();
+    expect(tag().querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "language",
+    );
+    // Other rows don't try it again.
+    row = await render({ item: { ...item, id: "other" } });
+    expect(tag().querySelector("img")).toBeNull();
+    expect(tag().querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "language",
+    );
+  });
+
   it("shows references with a name as badges, linked when they have a URL", async () => {
     let row = await render({
       item: makeItem({

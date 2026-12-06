@@ -120,21 +120,27 @@ struct Body {
 }
 
 impl Payload {
-    /// Appends the text of its plain text and HTML parts to `text`.
-    fn add_text(&self, text: &mut String) {
-        if matches!(self.mime_type.as_str(), "text/plain" | "text/html")
+    /// Appends the text of its plain text parts to `text` and of its HTML
+    /// parts to `html`.
+    fn add_text(&self, text: &mut String, html: &mut String) {
+        let into = match self.mime_type.as_str() {
+            "text/plain" => Some(&mut *text),
+            "text/html" => Some(&mut *html),
+            _ => None,
+        };
+        if let Some(into) = into
             && let Some(data) = &self.body.data
         {
             use base64::Engine as _;
             if let Ok(bytes) =
                 base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(data.trim_end_matches('='))
             {
-                text.push('\n');
-                text.push_str(&String::from_utf8_lossy(&bytes));
+                into.push('\n');
+                into.push_str(&String::from_utf8_lossy(&bytes));
             }
         }
         for part in &self.parts {
-            part.add_text(text);
+            part.add_text(text, html);
         }
     }
 }
@@ -206,10 +212,14 @@ impl Thread {
         // Links in any message count, e.g. to a Doc shared in the
         // conversation.
         let mut text = format!("{subject}\n{snippet}");
+        let mut html = String::new();
         for message in &self.messages {
-            message.payload.add_text(&mut text);
+            message.payload.add_text(&mut text, &mut html);
         }
-        let refs = references::in_text(&text);
+        let mut refs = references::in_text(&text);
+        for reference in references::in_html(&html) {
+            references::push(&mut refs, reference);
+        }
         let created = first.time();
         let modified = last.time();
         let url = format!(
@@ -495,7 +505,9 @@ mod tests {
             {
                 "mimeType": "text/html",
                 "body": { "data": encode(&format!(
-                    "<a href=\"https://docs.google.com/document/d/{doc}/edit\">Plans</a>"
+                    "<a href=\"https://docs.google.com/document/d/{doc}/edit\">Plans</a> \
+                     <img src=\"https://example.com/pixel.gif\"> \
+                     <a href=\"https://example.com/agenda\">Agenda</a>"
                 )) },
             },
             // Attachments' data isn't included.
@@ -509,9 +521,14 @@ mod tests {
         let item = thread(vec![first, second])
             .into_item("me@example.com")
             .unwrap();
+        // Plain text first, and only HTML's links, not its images.
         assert_eq!(
             item.references,
-            [references::google_drive(doc), references::bugzilla(42)]
+            [
+                references::google_drive(doc),
+                references::bugzilla(42),
+                references::web("https://example.com/agenda").unwrap()
+            ]
         );
     }
 
