@@ -363,8 +363,7 @@ other Drive file, id its file id) and `web` (any other web link, id the URL
 without its fragment, shown as its hostname with the site's `/favicon.ico`,
 or a generic icon if that fails to load).
 `references::in_text` finds them as links in free text, and
-`references::in_html` in HTML, where only `<a>` links count as `web` ones
-(not e.g. images). Drive files' names
+`references::known_in_text` all but `web` ones. Drive files' names
 and icons are looked up after each fetch (`server/src/drive.rs`), with the
 source's Google account first (`Source::google_account`) and then any
 other. Currently:
@@ -378,8 +377,9 @@ other. Currently:
 - Google tasks reference any links (Bugzilla, Phabricator, GitHub, Drive or
   other web links) in their title or notes, and a task assigned in a Doc
   references the Doc.
-- Gmail conversations reference any such links in their subject or in any
-  message's body (in HTML bodies, only `<a>` links).
+- Gmail conversations reference any Bugzilla, Phabricator, GitHub or Drive
+  links in their subject or in any message's body, but not other web links:
+  emails have too many (tracking, unsubscribe and so on).
 - Slack messages reference any such links in their text.
 
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct

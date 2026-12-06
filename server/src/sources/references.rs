@@ -222,10 +222,6 @@ static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
 /// one too.
 static WEB_URL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(https?://[^\s<>"'|]+)"#).unwrap());
-/// A web link in an HTML `<a>`'s `href`, not e.g. a stylesheet's `<link>`.
-static HREF: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<a\s[^>]*?\bhref\s*=\s*["']?(https?://[^\s<>"']+)"#).unwrap()
-});
 /// GitHub's closing keywords followed by `#N`, `owner/repo#N` or an issue
 /// URL.
 static GITHUB_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
@@ -245,18 +241,17 @@ pub fn push(references: &mut Vec<Reference>, reference: Reference) {
 /// References found as links in free text, e.g. a task's notes: links to
 /// known places, and any other web link.
 pub fn in_text(text: &str) -> Vec<Reference> {
-    links(text, &WEB_URL)
+    links(text, true)
 }
 
-/// References found as links in HTML, e.g. an email's body: links to known
-/// places anywhere, but other web links only as `href`s, not e.g. images.
-pub fn in_html(html: &str) -> Vec<Reference> {
-    links(html, &HREF)
+/// Only links to known places in free text, e.g. an email's, where other
+/// web links would be too many.
+pub fn known_in_text(text: &str) -> Vec<Reference> {
+    links(text, false)
 }
 
-/// Links to known places in `text`, and other web links where the first
-/// group of `web_links` finds them, unless they're links to known places.
-fn links(text: &str, web_links: &Regex) -> Vec<Reference> {
+/// Links to known places in `text`, and with `web_links` other web links.
+fn links(text: &str, web_links: bool) -> Vec<Reference> {
     let mut found: Vec<(Range<usize>, Reference)> = Vec::new();
     for c in BUGZILLA_URL.captures_iter(text) {
         found.push((c.get(0).unwrap().range(), bugzilla(&c[1])));
@@ -276,7 +271,8 @@ fn links(text: &str, web_links: &Regex) -> Vec<Reference> {
         found.push((c.get(0).unwrap().range(), google_drive(&c[1])));
     }
     let known = found.len();
-    for c in web_links.captures_iter(text) {
+    let web_links = web_links.then(|| WEB_URL.captures_iter(text));
+    for c in web_links.into_iter().flatten() {
         let link = c.get(1).unwrap();
         let overlaps = found[..known]
             .iter()
@@ -433,20 +429,10 @@ mod tests {
     }
 
     #[test]
-    fn finds_only_html_links() {
-        let html = r#"<img src="https://img.example.com/x.png">
-            <link href="https://example.com/s.css">
-            <a class="x"
-               HREF="https://example.com/a?b=1&amp;c=2#x">
-            https://example.com/text <a href='https://bugzilla.mozilla.org/show_bug.cgi?id=3'>
-            <img src="https://bugzil.la/4">"#;
+    fn finds_only_known_links() {
         assert_eq!(
-            in_html(html),
-            [
-                web_link("https://example.com/a?b=1&c=2"),
-                bugzilla(3),
-                bugzilla(4)
-            ]
+            known_in_text("https://example.com https://bugzil.la/1 https://example.org/x"),
+            [bugzilla(1)]
         );
     }
 
