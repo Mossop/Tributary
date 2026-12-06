@@ -1205,14 +1205,14 @@ fn found_doc() -> ResponseTemplate {
     }))
 }
 
-/// Each listed item's references.
+/// Each listed item's references, after its reference to itself (first).
 async fn references(app: &TestApp) -> Vec<Value> {
     app.get("/api/contexts/default/items")
         .await
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| item["references"].clone())
+        .map(|item| json!(item["references"].as_array().unwrap()[1..]))
         .collect()
 }
 

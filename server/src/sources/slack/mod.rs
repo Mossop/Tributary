@@ -198,6 +198,14 @@ fn item(message: &Message) -> SourceItem {
         Some(from) => format!("{} · from {from}", message.channel),
         None => message.channel.clone(),
     };
+    let itself = references::slack_message(&message.channel_id, &message.ts);
+    // Opens in the app, whichever workspace it's in.
+    let link = itself.url();
+    let mut refs = vec![itself];
+    // The raw text, which has the URLs that links hide.
+    for reference in references::in_text(&message.text) {
+        references::push(&mut refs, reference);
+    }
     SourceItem {
         id: format!("{}/{}", message.channel_id, message.ts),
         kind: ItemKind::Task,
@@ -210,35 +218,9 @@ fn item(message: &Message) -> SourceItem {
         due: None,
         actions: Vec::new(),
         due_from: None,
-        // The raw text, which has the URLs that links hide.
-        references: references::in_text(&message.text),
-        link: app_link(&message.permalink),
+        references: refs,
+        link,
     }
-}
-
-/// A Slack workspace URL, `https://<workspace>.slack.com/...` (the
-/// workspace may have several parts, as in `org.enterprise`), rewritten to
-/// `https://app.slack.com/...`, or None if it isn't one. A message's
-/// `/archives/<channel>/<message>` path becomes
-/// `/messages/<channel>/<message>`.
-fn app_link(url: &str) -> Option<String> {
-    let mut url = reqwest::Url::parse(url).ok()?;
-    let host = url.host_str()?;
-    if url.scheme() != "https" || host == "app.slack.com" || !host.ends_with(".slack.com") {
-        return None;
-    }
-    url.set_host(Some("app.slack.com")).ok()?;
-    let segment = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric());
-    let message_path = match url.path_segments()?.collect::<Vec<_>>()[..] {
-        ["archives", channel, message] if segment(channel) && segment(message) => {
-            Some(format!("/messages/{channel}/{message}"))
-        }
-        _ => None,
-    };
-    if let Some(path) = message_path {
-        url.set_path(&path);
-    }
-    Some(url.into())
 }
 
 #[async_trait]
@@ -271,32 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn links_to_slack_through_the_app() {
-        assert_eq!(
-            app_link("https://mozilla.enterprise.slack.com/archives/C1/p1?thread_ts=1.2")
-                .as_deref(),
-            Some("https://app.slack.com/messages/C1/p1?thread_ts=1.2")
-        );
-        // Only message paths change.
-        assert_eq!(
-            app_link("https://example.slack.com/archives/C1").as_deref(),
-            Some("https://app.slack.com/archives/C1")
-        );
-        assert_eq!(
-            app_link("https://example.slack.com/archives/C1/p1/more").as_deref(),
-            Some("https://app.slack.com/archives/C1/p1/more")
-        );
-        assert_eq!(
-            app_link("https://example.slack.com/files/U1/F1").as_deref(),
-            Some("https://app.slack.com/files/U1/F1")
-        );
-        assert_eq!(app_link("https://app.slack.com/archives/C1/p1"), None);
-        assert_eq!(app_link("https://slack.com/archives/C1/p1"), None);
-        assert_eq!(app_link("https://notslack.com/archives/C1/p1"), None);
-        assert_eq!(app_link("not a url"), None);
-    }
-
-    #[test]
     fn maps_messages_to_items() {
         let message = Message {
             channel_id: "C1".into(),
@@ -317,7 +273,14 @@ mod tests {
             Some("https://app.slack.com/messages/C1/p1795694773642799")
         );
         assert_eq!(item.created, Some(message.time));
-        assert_eq!(item.references, [references::bugzilla(123)]);
+        // Itself first.
+        assert_eq!(
+            item.references,
+            [
+                references::slack_message("C1", "1795694773.642799"),
+                references::bugzilla(123)
+            ]
+        );
 
         let empty = Message {
             text: String::new(),

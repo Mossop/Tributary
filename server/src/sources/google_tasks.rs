@@ -161,12 +161,16 @@ impl Task {
             .as_ref()
             .and_then(|a| a.link_to_task.as_deref());
         // Where an assigned task was assigned, e.g. a Doc, is what it's about.
-        let refs = references::in_text(&format!(
+        let mut refs = vec![references::google_task(&self.id)];
+        let text = format!(
             "{}\n{}\n{}",
             assigned_at.unwrap_or_default(),
             self.title,
             notes.as_deref().unwrap_or_default()
-        ));
+        );
+        for reference in references::in_text(&text) {
+            references::push(&mut refs, reference);
+        }
         let description = match (list_title, notes) {
             (Some(list), Some(notes)) => Some(format!("{list} · {notes}")),
             (Some(list), None) => Some(list.to_string()),
@@ -638,7 +642,10 @@ mod tests {
         // It's about the Doc it was assigned in.
         assert_eq!(
             item.references,
-            [references::google_drive("1DocIdAbCdEfGhIjKlMnOpQr")]
+            [
+                references::google_task("t1"),
+                references::google_drive("1DocIdAbCdEfGhIjKlMnOpQr")
+            ]
         );
     }
 
@@ -673,7 +680,11 @@ mod tests {
         .into_item("me@example.com", "inbox", None);
         assert_eq!(
             item.references,
-            [references::phab(9), references::bugzilla(42)]
+            [
+                references::google_task("t1"),
+                references::phab(9),
+                references::bugzilla(42)
+            ]
         );
     }
 

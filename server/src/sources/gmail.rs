@@ -211,7 +211,10 @@ impl Thread {
         }
         // Emails have too many other web links to show, e.g. tracking and
         // unsubscribe links.
-        let refs = references::known_in_text(&text);
+        let mut refs = vec![references::gmail_thread(&self.id)];
+        for reference in references::known_in_text(&text) {
+            references::push(&mut refs, reference);
+        }
         let created = first.time();
         let modified = last.time();
         let url = format!(
@@ -476,7 +479,10 @@ mod tests {
         );
         assert_eq!(item.created.unwrap().timestamp(), 1_795_694_773);
         assert_eq!(item.modified.timestamp(), 1_795_698_373);
-        assert_eq!(item.references, [references::bugzilla(42)]);
+        assert_eq!(
+            item.references,
+            [references::gmail_thread("t1"), references::bugzilla(42)]
+        );
         // Labels on any message count.
         let actions: Vec<_> = item.actions.into_iter().map(|a| a.id).collect();
         assert_eq!(actions, ["mark-read", "archive"]);
@@ -512,10 +518,14 @@ mod tests {
         let item = thread(vec![first, second])
             .into_item("me@example.com")
             .unwrap();
-        // Only links to known places, not other web links.
+        // Itself, then only links to known places, not other web links.
         assert_eq!(
             item.references,
-            [references::google_drive(doc), references::bugzilla(42)]
+            [
+                references::gmail_thread("t1"),
+                references::google_drive(doc),
+                references::bugzilla(42)
+            ]
         );
     }
 

@@ -86,13 +86,18 @@ describe("groupReferences", () => {
   it("lists every member's references once, in group order", () => {
     let group = [
       item("bug", "issue", ["bugzilla:1", "google_drive:doc"]),
-      item("patch", "patch", ["phab:D2", "bugzilla:1"]),
-      item("task", "task", ["google_drive:doc", "github_pr:o/r#3"]),
+      item("patch", "patch", ["phab:D2", "bugzilla:1", "github_issue:o/r#4"]),
+      item("task", "task", [
+        "google_task:t",
+        "google_drive:doc",
+        "github_pr:o/r#3",
+      ]),
     ];
+    // Not the items' references to themselves, their first, wherever they
+    // appear.
     expect(groupReferences(group).map((r) => `${r.source}:${r.id}`)).toEqual([
-      "bugzilla:1",
       "google_drive:doc",
-      "phab:D2",
+      "github_issue:o/r#4",
       "github_pr:o/r#3",
     ]);
   });

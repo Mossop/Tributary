@@ -32,6 +32,15 @@ async function render(fields: Partial<ItemRow>) {
   return row;
 }
 
+/** An item's reference to itself, which comes first. */
+let itself = {
+  source: "github_pr",
+  id: "owner/repo#1",
+  name: "owner/repo#1",
+  url: "https://github.com/owner/repo/pull/1",
+  icon: null,
+};
+
 /** The menu opened by the button titled `title`. */
 function menu(row: ItemRow, title: string): Element {
   return row.shadowRoot!.querySelector(`wa-button[title='${title}']`)!
@@ -92,7 +101,7 @@ describe("item-row", () => {
       url: "https://missing.example/page",
       icon: "https://missing.example/favicon.ico",
     };
-    let item = makeItem({ references: [reference] });
+    let item = makeItem({ references: [itself, reference] });
     let row = await render({ item });
     let tag = () => row.shadowRoot!.querySelector(".references wa-tag")!;
     tag().querySelector("img")!.dispatchEvent(new Event("error"));
@@ -113,6 +122,7 @@ describe("item-row", () => {
     let row = await render({
       item: makeItem({
         references: [
+          itself,
           {
             source: "phab",
             id: "D1",
@@ -155,17 +165,12 @@ describe("item-row", () => {
   });
 
   it("doesn't show the item's reference to itself", async () => {
-    let item = makeItem();
     let row = await render({
       item: makeItem({
         references: [
-          {
-            source: "github_pr",
-            id: "owner/repo#1",
-            name: "owner/repo#1",
-            url: item.url,
-            icon: null,
-          },
+          // Even when its URL isn't the item's, e.g. a Slack message's app
+          // link.
+          { ...itself, url: "https://example.com/elsewhere" },
           {
             source: "github_issue",
             id: "owner/repo#2",
@@ -188,6 +193,7 @@ describe("item-row", () => {
     let row = await render({
       item: makeItem({
         references: [
+          itself,
           {
             source: "bugzilla",
             id: "1",

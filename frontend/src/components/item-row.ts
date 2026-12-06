@@ -18,6 +18,7 @@ import {
   duePresets,
   snoozePresets,
 } from "../format.ts";
+import { groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
 import { isQueuedLater, isToday, startOfDay } from "../queue.ts";
 
@@ -98,7 +99,9 @@ export class ItemRow extends LitElement {
    * aren't shown. */
   @property({ attribute: false }) groupUrls: string[] = [];
   /** The references to show instead of the item's own: a group's lead
-   * shows the whole group's, and the others in it none. */
+   * shows the whole group's, and the others in it none. Like the item's
+   * own, they leave out the items' references to themselves (see
+   * `groupReferences`). */
   @property({ attribute: false }) references?: Reference[];
   @property({ attribute: false }) now = new Date();
 
@@ -493,10 +496,10 @@ export class ItemRow extends LitElement {
   }
 
   /** The references with a name (see `references`) to show. References to
-   * the item itself, the one with its own URL, and to the other items in its
-   * group aren't shown. */
+   * the item itself (its first, or any with its own URL), and to the other
+   * items in its group, aren't shown. */
   private shownReferences(): Reference[] {
-    return (this.references ?? this.item.references).filter(
+    return (this.references ?? groupReferences([this.item])).filter(
       (reference) =>
         reference.name &&
         reference.url != this.item.url &&

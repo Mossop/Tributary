@@ -50,11 +50,17 @@ frontend in `frontend/`. See README.md for features and configuration.
   only). `sources/references.rs` builds and finds item references, which
   group related items. They name things in services, not Tributary
   sources: bugs, revisions, GitHub issues and PRs, Google Drive files
-  (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), and
+  (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), Slack
+  messages and channels (`slack` `<channel>/<ts>`, `slack_channel`, from
+  links on any workspace's host or `app.slack.com`), Gmail threads and
+  Google tasks (`gmail`, `google_task`: only the items themselves), and
   any other web link (`web` by URL without its fragment; not for Gmail,
   which uses `known_in_text` because emails have too many). The frontend shows a `web` reference as its
   hostname with the site's `/favicon.ico`, falling back to a generic icon
-  (`item-row`'s `failedIcons`).
+  (`item-row`'s `failedIcons`). Every item's first reference is to itself
+  (by its service's id, so links in other forms convert to it), and
+  `groupReferences` leaves those out, so rows never show them. Slack items'
+  `link` is their reference's `app.slack.com` URL.
   - The README's "Adding a source type" covers the contract: the
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions

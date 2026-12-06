@@ -6,8 +6,12 @@
 //! `D<id>` and a GitHub issue `github_issue` or pull request `github_pr`
 //! `<owner>/<repo>#<number>`. `bugzilla` refers to Mozilla's Bugzilla. A
 //! Google Drive file (a Doc, Sheet, Slides etc.) is `google_drive` `<file
-//! id>`, whatever form its link took. Any other web link is `web` `<URL
-//! without its fragment>`.
+//! id>`, whatever form its link took. A Slack message is `slack`
+//! `<channel>/<ts>` and a channel `slack_channel` `<channel>`, whichever
+//! workspace's host their link has. A Gmail conversation is `gmail`
+//! `<thread id>` and a Google task `google_task` `<task id>`; nothing links
+//! to those, so they only refer to the items themselves. Any other web
+//! link is `web` `<URL without its fragment>`.
 //! Known references also have a human readable name and a URL. Drive files'
 //! names and icons are looked up (see [`crate::drive`]), so describing them
 //! starts with generic ones.
@@ -26,6 +30,8 @@ const GITHUB_NEUTRAL: &str = "#59636e";
 const DRIVE: &str = "google_drive";
 const DRIVE_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png";
 const WEB: &str = "web";
+const SLACK: &str = "slack";
+const SLACK_CHANNEL: &str = "slack_channel";
 /// Punctuation that ends a web link in text more likely belongs to the text.
 const TRAILING: [char; 9] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*'];
 
@@ -61,6 +67,8 @@ impl Reference {
             "bugzilla" => Some(format!("Bug {}", self.id)),
             "phab" | "github_issue" | "github_pr" => Some(self.id.clone()),
             DRIVE => Some("Google Drive file".to_string()),
+            SLACK => Some("Slack message".to_string()),
+            SLACK_CHANNEL => Some("Slack channel".to_string()),
             WEB => {
                 let (_, host) = self.web_origin()?;
                 // Without the port.
@@ -101,6 +109,15 @@ impl Reference {
             }
             // Opens the file in whichever editor it needs.
             DRIVE => Some(format!("https://drive.google.com/open?id={}", self.id)),
+            // The app's links work in any workspace.
+            SLACK => {
+                let (channel, ts) = self.id.split_once('/')?;
+                Some(format!(
+                    "https://app.slack.com/messages/{channel}/p{}",
+                    ts.replace('.', "")
+                ))
+            }
+            SLACK_CHANNEL => Some(format!("https://app.slack.com/archives/{}", self.id)),
             WEB => Some(self.id.clone()),
             _ => None,
         }
@@ -121,6 +138,7 @@ impl Reference {
             "github_issue" => return Some(super::github::octicon(GITHUB_ISSUE, GITHUB_NEUTRAL)),
             "github_pr" => return Some(super::github::octicon(GITHUB_PR, GITHUB_NEUTRAL)),
             DRIVE => DRIVE_ICON,
+            SLACK | SLACK_CHANNEL => super::slack::ICON,
             _ => return None,
         };
         Some(icon.to_string())
@@ -170,6 +188,26 @@ pub fn web(link: &str) -> Option<Reference> {
     reference.web_origin().is_some().then_some(reference)
 }
 
+/// A Slack message in `channel`, by its `ts` (`<seconds>.<micros>`).
+pub fn slack_message(channel: &str, ts: &str) -> Reference {
+    Reference::new(SLACK, format!("{channel}/{ts}"))
+}
+
+/// A Slack channel (or DM), by its id.
+pub fn slack_channel(channel: &str) -> Reference {
+    Reference::new(SLACK_CHANNEL, channel.to_string())
+}
+
+/// A Gmail conversation, by its thread id.
+pub fn gmail_thread(id: &str) -> Reference {
+    Reference::new("gmail", id.to_string())
+}
+
+/// A Google task, by its id.
+pub fn google_task(id: &str) -> Reference {
+    Reference::new("google_task", id.to_string())
+}
+
 /// A Google Drive file, by its id.
 pub fn google_drive(id: &str) -> Reference {
     Reference::new(DRIVE, id.to_string())
@@ -217,6 +255,20 @@ static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)\bhttps?://(?:docs\.google\.com/(?:document|spreadsheets|presentation|forms|drawings)/(?:u/\d+/)?d/|drive\.google\.com/(?:(?:drive/)?(?:u/\d+/)?file/d/|open\?(?:[^\s#"'<>]*[&;])?id=))([\w-]{20,})"#,
     )
     .unwrap()
+});
+/// A Slack message's link, `/archives/<channel>/p<ts without the dot>` (or
+/// `/messages/...`, as `app.slack.com` has it) in any workspace, or a
+/// channel's, without the message. Query parameters (a reply's `thread_ts`)
+/// don't matter.
+static SLACK_URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\bhttps://(?:[\w-]+\.)*slack\.com/(?:archives|messages)/([A-Z0-9]+)(?:/p(\d{7,}))?\b",
+    )
+    .unwrap()
+});
+/// A channel in Slack's web client, `app.slack.com/client/<team>/<channel>`.
+static SLACK_CLIENT_URL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bhttps://app\.slack\.com/client/[A-Z0-9]+/([A-Z0-9]+)\b").unwrap()
 });
 /// Any web link in text. Slack writes links as `<url|label>`, so `|` ends
 /// one too.
@@ -269,6 +321,21 @@ fn links(text: &str, web_links: bool) -> Vec<Reference> {
     }
     for c in DRIVE_URL.captures_iter(text) {
         found.push((c.get(0).unwrap().range(), google_drive(&c[1])));
+    }
+    for c in SLACK_URL.captures_iter(text) {
+        let channel = c[1].to_ascii_uppercase();
+        let reference = match c.get(2) {
+            Some(digits) => {
+                let (seconds, micros) = digits.as_str().split_at(digits.len() - 6);
+                slack_message(&channel, &format!("{seconds}.{micros}"))
+            }
+            None => slack_channel(&channel),
+        };
+        found.push((c.get(0).unwrap().range(), reference));
+    }
+    for c in SLACK_CLIENT_URL.captures_iter(text) {
+        let channel = c[1].to_ascii_uppercase();
+        found.push((c.get(0).unwrap().range(), slack_channel(&channel)));
     }
     let known = found.len();
     let web_links = web_links.then(|| WEB_URL.captures_iter(text));
@@ -426,6 +493,58 @@ mod tests {
         );
         assert_eq!(web("https://"), None);
         assert_eq!(web("https:///path"), None);
+    }
+
+    #[test]
+    fn finds_slack_links() {
+        let message = slack_message("C05LE37D2GN", "1796432124.463369");
+        let reply = slack_message("C05LE37D2GN", "1796335835.375169");
+        let channel = slack_channel("C05LE37D2GN");
+        // Whichever workspace's host, or the app's; a reply's thread doesn't
+        // matter.
+        assert_eq!(
+            in_text(
+                "https://mozilla.slack.com/archives/C05LE37D2GN/p1796432124463369 \
+                 https://app.slack.com/messages/C05LE37D2GN/p1796432124463369 \
+                 https://mozilla.slack.com/archives/C05LE37D2GN/p1796335835375169?thread_ts=1796334605.795909&cid=C05LE37D2GN \
+                 https://app.slack.com/client/E07DB2PSS3W/C05LE37D2GN \
+                 https://mozilla.enterprise.slack.com/archives/C05LE37D2GN"
+            ),
+            [message.clone(), reply, channel.clone()]
+        );
+        assert_eq!(
+            describe_all(message),
+            (
+                Some("Slack message".into()),
+                Some("https://app.slack.com/messages/C05LE37D2GN/p1796432124463369".into()),
+                Some(super::super::slack::ICON.into())
+            )
+        );
+        assert_eq!(
+            describe_all(channel),
+            (
+                Some("Slack channel".into()),
+                Some("https://app.slack.com/archives/C05LE37D2GN".into()),
+                Some(super::super::slack::ICON.into())
+            )
+        );
+        // Other Slack links are only web links.
+        assert_eq!(
+            in_text("https://mozilla.slack.com/files/U1/F1"),
+            [web_link("https://mozilla.slack.com/files/U1/F1")]
+        );
+    }
+
+    /// A reference's name, URL and icon.
+    fn describe_all(reference: Reference) -> (Option<String>, Option<String>, Option<String>) {
+        let d = reference.describe();
+        (d.name, d.url, d.icon)
+    }
+
+    #[test]
+    fn gmail_and_tasks_only_refer_to_themselves() {
+        assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
+        assert_eq!(describe_all(google_task("t1")), (None, None, None));
     }
 
     #[test]

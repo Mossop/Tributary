@@ -60,9 +60,14 @@ export function groupItems(items: Item[]): Item[][] {
   });
 }
 
-/** Every reference of a group's items, in the group's order, each once. */
+/** Every reference of a group's items, in the group's order, each once,
+ * except the items' references to themselves (their first). */
 export function groupReferences(group: Item[]): Reference[] {
-  let seen = new Set<string>();
+  let seen = new Set(
+    group.flatMap((item) =>
+      item.references.slice(0, 1).map((r) => `${r.source}:${r.id}`),
+    ),
+  );
   return group
     .flatMap((item) => item.references)
     .filter((reference) => {

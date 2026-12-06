@@ -349,20 +349,26 @@ link somewhere other than the `url`, set `link`: Google items link through
 Google's account chooser (`google::account_chooser`) so they open as the
 right account.
 
-An item's `references` name what it's about, including itself (first);
-items sharing any are grouped, transitively, and each row lists its
-references. A reference is a `source` and an `id`, e.g. `bugzilla` and
-`263547`. `Reference::name`, `Reference::url` and `Reference::icon` turn known ones
-into a readable name, a link and their service's icon ("Bug 263547", its
-`show_bug.cgi` URL and Bugzilla's icon), shown as a badge; rows leave out
-references without a name. Use the helpers in
-`server/src/sources/references.rs`: `bugzilla` (Mozilla's Bugzilla, id
-`<id>`), `phab` (id `D<id>`), `github_issue` and `github_pr` (id
-`<owner>/<repo>#<number>`), `google_drive` (a Doc, Sheet, Slides or
-other Drive file, id its file id) and `web` (any other web link, id the URL
-without its fragment, shown as its hostname with the site's `/favicon.ico`,
-or a generic icon if that fails to load).
-`references::in_text` finds them as links in free text, and
+An item's `references` name what it's about, starting with itself: every
+item's first reference is to itself, usually by the service's unique id
+for it, and rows never show it. Items sharing any reference are grouped,
+transitively, and each row lists its references. A reference is a `source`
+and an `id`, e.g. `bugzilla` and `263547`. `Reference::name`,
+`Reference::url` and `Reference::icon` turn known ones into a readable
+name, a link and their service's icon ("Bug 263547", its `show_bug.cgi`
+URL and Bugzilla's icon), shown as a badge; rows leave out references
+without a name. Use the helpers in `server/src/sources/references.rs`:
+`bugzilla` (Mozilla's Bugzilla, id `<id>`), `phab` (id `D<id>`),
+`github_issue` and `github_pr` (id `<owner>/<repo>#<number>`),
+`google_drive` (a Doc, Sheet, Slides or other Drive file, id its file id),
+`slack_message` (id `<channel>/<ts>`, linked through `app.slack.com`),
+`slack_channel` (id the channel's), `gmail_thread` and `google_task` (ids
+the API's, without a name, as nothing links to them) and `web` (any other
+web link, id the URL without its fragment, shown as its hostname with the
+site's `/favicon.ico`, or a generic icon if that fails to load).
+`references::in_text` finds them as links in free text, converting links
+to the same id whatever their form (a Slack message's on any workspace's
+host or the app's, with or without a reply's `thread_ts`), and
 `references::known_in_text` all but `web` ones. Drive files' names
 and icons are looked up after each fetch (`server/src/drive.rs`), with the
 source's Google account first (`Source::google_account`) and then any
@@ -374,13 +380,13 @@ other. Currently:
   punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
-- Google tasks reference any links (Bugzilla, Phabricator, GitHub, Drive or
-  other web links) in their title or notes, and a task assigned in a Doc
-  references the Doc.
-- Gmail conversations reference any Bugzilla, Phabricator, GitHub or Drive
-  links in their subject or in any message's body, but not other web links:
-  emails have too many (tracking, unsubscribe and so on).
-- Slack messages reference any such links in their text.
+- Google tasks reference themselves and any links (Bugzilla, Phabricator,
+  GitHub, Drive, Slack or other web links) in their title or notes, and a
+  task assigned in a Doc references the Doc.
+- Gmail conversations reference themselves and any links to known places
+  (not other web links: emails have too many, tracking, unsubscribe and so
+  on) in their subject or in any message's body.
+- Slack messages reference themselves and any links in their text.
 
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct
    and the `Source` implementation.
