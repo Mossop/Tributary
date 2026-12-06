@@ -302,6 +302,24 @@ pub fn known_in_text(text: &str) -> Vec<Reference> {
     links(text, false)
 }
 
+/// Whether `text` is only links that `in_text` makes references of (and
+/// whitespace or punctuation around them), so showing it would only repeat
+/// them.
+pub fn only_links(text: &str) -> bool {
+    let mut rest = String::new();
+    let mut last = 0;
+    for c in WEB_URL.captures_iter(text) {
+        let link = c.get(1).unwrap();
+        if web(link.as_str()).is_some() {
+            rest.push_str(&text[last..link.start()]);
+            last = link.end();
+        }
+    }
+    rest.push_str(&text[last..]);
+    rest.chars()
+        .all(|c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
 /// Links to known places in `text`, and with `web_links` other web links.
 fn links(text: &str, web_links: bool) -> Vec<Reference> {
     let mut found: Vec<(Range<usize>, Reference)> = Vec::new();
@@ -545,6 +563,16 @@ mod tests {
     fn gmail_and_tasks_only_refer_to_themselves() {
         assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
         assert_eq!(describe_all(google_task("t1")), (None, None, None));
+    }
+
+    #[test]
+    fn spots_text_of_only_links() {
+        assert!(only_links(
+            "https://bugzil.la/1\n - https://example.com/a#b,\n(https://x.example)"
+        ));
+        assert!(only_links(""));
+        assert!(!only_links("See https://bugzil.la/1"));
+        assert!(!only_links("https://"));
     }
 
     #[test]

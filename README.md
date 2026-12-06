@@ -382,7 +382,9 @@ other. Currently:
   reference the issues they close ("Fixes #12").
 - Google tasks reference themselves and any links (Bugzilla, Phabricator,
   GitHub, Drive, Slack or other web links) in their title or notes, and a
-  task assigned in a Doc references the Doc.
+  task assigned in a Doc references the Doc. Notes that are only links
+  (`references::only_links`) aren't shown as the description, since the
+  references show them.
 - Gmail conversations reference themselves and any links to known places
   (not other web links: emails have too many, tracking, unsubscribe and so
   on) in their subject or in any message's body.

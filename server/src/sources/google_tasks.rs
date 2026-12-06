@@ -171,6 +171,8 @@ impl Task {
         for reference in references::in_text(&text) {
             references::push(&mut refs, reference);
         }
+        // Notes that are only links would repeat the references.
+        let notes = notes.filter(|n| !references::only_links(n));
         let description = match (list_title, notes) {
             (Some(list), Some(notes)) => Some(format!("{list} · {notes}")),
             (Some(list), None) => Some(list.to_string()),
@@ -685,6 +687,39 @@ mod tests {
                 references::phab(9),
                 references::bugzilla(42)
             ]
+        );
+        assert_eq!(
+            item.description.as_deref(),
+            Some("For https://bugzilla.mozilla.org/show_bug.cgi?id=42")
+        );
+    }
+
+    #[test]
+    fn leaves_out_notes_that_are_only_links() {
+        let notes = "https://bugzilla.mozilla.org/show_bug.cgi?id=42\nhttps://example.com/a";
+        let only_links = |list| {
+            task(serde_json::json!({
+                "id": "t1",
+                "title": "Look at these",
+                "notes": notes,
+                "updated": "2026-11-20T10:00:00Z",
+            }))
+            .into_item("me@example.com", "inbox", list)
+        };
+        let item = only_links(None);
+        assert_eq!(item.description, None);
+        // They're still references.
+        assert_eq!(
+            item.references,
+            [
+                references::google_task("t1"),
+                references::bugzilla(42),
+                references::web("https://example.com/a").unwrap()
+            ]
+        );
+        assert_eq!(
+            only_links(Some("Work")).description.as_deref(),
+            Some("Work")
         );
     }
 
