@@ -272,6 +272,19 @@ export class ItemRow extends LitElement {
       gap: var(--wa-space-2xs);
       line-height: 1;
     }
+
+    /* Long reference names are cut off, with the whole name on hover. */
+    .reference-name {
+      display: block;
+      max-width: 200px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    wa-dropdown-item .reference-name {
+      max-width: 400px;
+    }
   `;
 
   private fire(action: ItemAction) {
@@ -519,9 +532,14 @@ export class ItemRow extends LitElement {
       return [this.renderReferencesMenu(references)];
     }
     return references.map((reference) => {
-      let badge = html`<wa-tag size="s" variant="neutral">
+      let badge = html`<wa-tag
+        size="s"
+        variant="neutral"
+        title=${reference.name}
+      >
         <span class="tag-content">
-          ${renderReferenceIcon(reference, this.iconFailed)} ${reference.name}
+          ${renderReferenceIcon(reference, this.iconFailed)}
+          <span class="reference-name">${reference.name}</span>
         </span>
       </wa-tag>`;
       return reference.url
@@ -556,9 +574,10 @@ export class ItemRow extends LitElement {
           html`<wa-dropdown-item
             value=${String(index)}
             ?disabled=${!reference.url}
+            title=${reference.name}
           >
             ${renderReferenceIcon(reference, this.iconFailed, "icon")}
-            ${reference.name}
+            <span class="reference-name">${reference.name}</span>
           </wa-dropdown-item>`,
       )}
     </wa-dropdown>`;
