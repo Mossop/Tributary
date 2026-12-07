@@ -360,6 +360,7 @@ async fn reviews(
                 description.push_str(&format!(" · for {group}"));
             }
             let mut item = item(revision, description);
+            item.kind = ItemKind::Review;
             if due_from {
                 let (reviewer, older) = match reason {
                     ReviewReason::Direct => {

@@ -1,7 +1,7 @@
 /** Client for the server's JSON API. Timestamps are RFC 3339 strings. */
 
 /** What kind of thing an item is. */
-export type ItemKind = "task" | "issue" | "patch";
+export type ItemKind = "task" | "issue" | "patch" | "review";
 
 /** The settings edited when creating or updating a context. */
 export interface ContextSettings {

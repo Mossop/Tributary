@@ -5,7 +5,12 @@ import { makeItem } from "./test-helpers.ts";
 
 describe("kinds", () => {
   it("lists every kind", () => {
-    expect(ITEM_KINDS.map((k) => k.kind)).toEqual(["task", "issue", "patch"]);
+    expect(ITEM_KINDS.map((k) => k.kind)).toEqual([
+      "task",
+      "issue",
+      "patch",
+      "review",
+    ]);
   });
 
   it("toggles kinds, keeping their order", () => {
@@ -15,7 +20,7 @@ describe("kinds", () => {
   });
 
   it("hides every other kind to show only one", () => {
-    expect(onlyKind("issue")).toEqual(["task", "patch"]);
+    expect(onlyKind("issue")).toEqual(["task", "patch", "review"]);
   });
 
   it("filters out hidden kinds", () => {

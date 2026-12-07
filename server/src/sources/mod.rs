@@ -48,8 +48,11 @@ pub enum ItemKind {
     Task,
     /// A reported problem or request, e.g. a GitHub issue.
     Issue,
-    /// A proposed change, e.g. a GitHub pull request.
+    /// A proposed change of my own, e.g. a GitHub pull request I opened.
     Patch,
+    /// Someone else's proposed change, e.g. a GitHub pull request I'm
+    /// asked to review.
+    Review,
 }
 
 impl ItemKind {
@@ -58,6 +61,7 @@ impl ItemKind {
             ItemKind::Task => "task",
             ItemKind::Issue => "issue",
             ItemKind::Patch => "patch",
+            ItemKind::Review => "review",
         }
     }
 
@@ -66,6 +70,7 @@ impl ItemKind {
             "task" => Some(ItemKind::Task),
             "issue" => Some(ItemKind::Issue),
             "patch" => Some(ItemKind::Patch),
+            "review" => Some(ItemKind::Review),
             _ => None,
         }
     }

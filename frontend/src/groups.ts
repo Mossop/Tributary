@@ -1,7 +1,7 @@
 import type { Item, ItemKind, Reference } from "./api.ts";
 
 /** Which kind of item leads a group: issues, then tasks, then patches. */
-const LEAD_ORDER: ItemKind[] = ["issue", "task", "patch"];
+const LEAD_ORDER: ItemKind[] = ["issue", "task", "patch", "review"];
 
 /**
  * Groups items that share references, directly or through other items, so

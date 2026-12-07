@@ -15,7 +15,7 @@ def gmail(id): {source: "gmail", id: id};
 [
   {
     id: "overdue-pr",
-    kind: "patch",
+    kind: "review",
     title: "Fix the race between the scheduler and source restarts",
     url: "https://github.com/owner/repo/pull/12",
     icon: "symbol:merge",

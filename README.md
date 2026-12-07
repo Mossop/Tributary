@@ -14,9 +14,11 @@ list, so you can see everything you need to do in one place.
 - **Related items are grouped.** A bug, the patch fixing it and a task linking
   to either are shown together, as are a task assigned in a Google Doc and
   an email linking to that Doc: the group sits where its highest member
-  would, led by an issue (or else a task, then a patch), with the others
+  would, led by an issue (or else a task, then a patch, then a review), with the others
   indented beneath. Each keeps its own snooze and due date.
-- Every item is a **task**, an **issue** or a **patch** (e.g. a pull request).
+- Every item is a **task**, an **issue**, a **patch** (a change of your own,
+  e.g. your pull request) or a **review** (someone else's change, e.g. a pull
+  request you didn't open or a Phabricator revision waiting for your review).
   Buttons at the top of the list show or hide each kind (shift or middle
   click one to show only that kind); each context remembers its choice.
 - Items can be **snoozed** until a date and time, or forever. The snoozed view
@@ -329,8 +331,8 @@ To also offer a source specific time, describe it with
 `SourceContext::wants_due_from` says whether a default due date counts from
 it, so costly lookups can be skipped otherwise.
 
-Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue` or
-`Patch`), `title`, `url`, `modified`, and optional `created`,
+Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
+`Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
 `description`, `due`, `icon` (used instead of the source's icon) and
 `actions`. Each quick action has an `id` passed to `perform`, a `label` and
 an `icon`; the dashboard refreshes the source after performing one. A quick

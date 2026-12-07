@@ -216,8 +216,11 @@ describe("Store", () => {
     let calls = routes();
     await store.toggleKind("issue");
     await store.showOnlyKind("issue");
-    expect(store.hiddenKinds()).toEqual(["task", "patch"]);
-    expect(calls.map((c) => c.body)).toEqual([["issue"], ["task", "patch"]]);
+    expect(store.hiddenKinds()).toEqual(["task", "patch", "review"]);
+    expect(calls.map((c) => c.body)).toEqual([
+      ["issue"],
+      ["task", "patch", "review"],
+    ]);
   });
 
   it("collapses sections in the current context", async () => {

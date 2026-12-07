@@ -13,6 +13,7 @@ export const ITEM_KINDS: KindInfo[] = [
   { kind: "task", label: "Tasks", icon: "task_alt" },
   { kind: "issue", label: "Issues", icon: "bug_report" },
   { kind: "patch", label: "Patches", icon: "merge" },
+  { kind: "review", label: "Reviews", icon: "rate_review" },
 ];
 
 /** The items whose kind isn't hidden. */

@@ -335,7 +335,7 @@ impl GithubSource {
                     .timeline_items
                     .as_ref()
                     .and_then(|timeline| review_requested_at(&timeline.nodes, &account.name));
-                let mut item = issue.into_item();
+                let mut item = issue.into_item(&account.name);
                 item.due_from = requested;
                 items.push(item);
             }
@@ -592,12 +592,24 @@ impl Issue {
         }
     }
 
-    fn into_item(self) -> SourceItem {
+    /// The item, as `me` sees it: pull requests by someone else are reviews.
+    fn into_item(self, me: &str) -> SourceItem {
         let icon = self.icon();
         let pull_request = self.is_pull_request();
         let repo = self.repository.name_with_owner;
         let (kind, item_kind) = if pull_request {
-            ("PR", ItemKind::Patch)
+            let mine = self
+                .author
+                .as_ref()
+                .is_some_and(|user| user.login.eq_ignore_ascii_case(me));
+            (
+                "PR",
+                if mine {
+                    ItemKind::Patch
+                } else {
+                    ItemKind::Review
+                },
+            )
         } else {
             ("Issue", ItemKind::Issue)
         };
@@ -683,7 +695,7 @@ mod tests {
     #[test]
     fn references_the_issue_and_what_a_pr_closes() {
         assert_eq!(
-            issue("OPEN", None).into_item().references,
+            issue("OPEN", None).into_item("me").references,
             [references::github_issue("owner/repo", 1)]
         );
         let closing = Issue {
@@ -691,7 +703,7 @@ mod tests {
             ..pr("OPEN", false)
         };
         assert_eq!(
-            closing.into_item().references,
+            closing.into_item("me").references,
             [
                 references::github_pr("owner/repo", 1),
                 references::github_issue("owner/repo", 3),
@@ -704,9 +716,24 @@ mod tests {
             ..issue("OPEN", None)
         };
         assert_eq!(
-            mentioning.into_item().references,
+            mentioning.into_item("me").references,
             [references::github_issue("owner/repo", 1)]
         );
+    }
+
+    #[test]
+    fn prs_by_someone_else_are_reviews() {
+        let by = |login: &str| Issue {
+            author: Some(User {
+                login: login.into(),
+            }),
+            ..pr("OPEN", false)
+        };
+        assert_eq!(by("Me").into_item("me").kind, ItemKind::Patch);
+        assert_eq!(by("alice").into_item("me").kind, ItemKind::Review);
+        // A deleted user's.
+        assert_eq!(pr("OPEN", false).into_item("me").kind, ItemKind::Review);
+        assert_eq!(issue("OPEN", None).into_item("me").kind, ItemKind::Issue);
     }
 
     const REQUESTED: &str = "ReviewRequestedEvent";

@@ -349,7 +349,7 @@ async fn lists_patches_waiting_for_my_review() {
         .iter()
         .find(|i| i["id"] == "D1")
         .unwrap();
-    assert_eq!(item["kind"], "patch");
+    assert_eq!(item["kind"], "review");
     // The bug is shown as a reference instead.
     assert_eq!(item["title"], "Change 1");
     assert_eq!(item["url"], "https://phab.test/D1");
@@ -439,11 +439,10 @@ async fn lists_my_patches_ready_to_land() {
         items(&app).await,
         [("D10".to_string(), json!("D10 · Accepted"))]
     );
+    let item = &app.get("/api/contexts/default/items").await[0];
+    assert_eq!(item["kind"], "patch");
     // Lando only knows about Mozilla's Phabricator, not this mock.
-    assert_eq!(
-        app.get("/api/contexts/default/items").await[0]["actions"],
-        json!([])
-    );
+    assert_eq!(item["actions"], json!([]));
 }
 
 #[tokio::test]
