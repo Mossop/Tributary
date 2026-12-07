@@ -20,6 +20,7 @@ const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/tasks_48d
 /// Read and write access; writing is needed to complete tasks.
 const SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const COMPLETE: &str = "complete";
+const DELETE: &str = "delete";
 /// The `list` value meaning every list.
 pub const ALL_LISTS: &str = "*";
 /// The id the Tasks API accepts for the account's default list, which
@@ -219,12 +220,20 @@ impl Task {
                 date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
                     .and_utc()
             }),
-            actions: vec![QuickAction {
-                id: COMPLETE.to_string(),
-                label: "Mark complete".to_string(),
-                icon: "symbol:check_circle".to_string(),
-                url: None,
-            }],
+            actions: vec![
+                QuickAction {
+                    id: COMPLETE.to_string(),
+                    label: "Mark complete".to_string(),
+                    icon: "symbol:check_circle".to_string(),
+                    url: None,
+                },
+                QuickAction {
+                    id: DELETE.to_string(),
+                    label: "Delete".to_string(),
+                    icon: "symbol:delete".to_string(),
+                    url: None,
+                },
+            ],
             due_from: None,
             references: refs,
         }
@@ -337,6 +346,28 @@ impl TasksClient {
             ))
             .bearer_auth(token)
             .json(&patch)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+        }
+        Ok(())
+    }
+
+    /// Deletes a task.
+    async fn delete(&self, token: &str, list: &str, task: &str) -> anyhow::Result<()> {
+        let response = self
+            .http
+            .delete(format!(
+                "{}/lists/{}/tasks/{}",
+                self.api_url,
+                urlencode(list),
+                urlencode(task)
+            ))
+            .bearer_auth(token)
             .send()
             .await?;
         let status = response.status();
@@ -523,11 +554,21 @@ impl GoogleTasksSource {
     }
 
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
-        if action != COMPLETE {
-            return Err(anyhow!("unknown action `{action}`"));
+        match action {
+            COMPLETE => {
+                self.patch(item_id, serde_json::json!({ "status": "completed" }))
+                    .await
+            }
+            DELETE => {
+                let (list, task) = item_id
+                    .split_once('/')
+                    .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
+                let client = &self.client;
+                let token = client.accounts.access_token(&client.account).await?;
+                client.delete(&token, list, task).await
+            }
+            _ => Err(anyhow!("unknown action `{action}`")),
         }
-        self.patch(item_id, serde_json::json!({ "status": "completed" }))
-            .await
     }
 }
 
@@ -599,8 +640,9 @@ mod tests {
         .into_item("me@example.com", "inbox", None);
         assert_eq!(item.id, "inbox/t1");
         assert_eq!(item.kind, ItemKind::Task);
-        assert_eq!(item.actions.len(), 1);
+        assert_eq!(item.actions.len(), 2);
         assert_eq!(item.actions[0].id, "complete");
+        assert_eq!(item.actions[1].id, "delete");
         assert_eq!(item.title, "Buy milk");
         assert_eq!(item.url, "https://tasks.google.com/task/t1");
         assert_eq!(

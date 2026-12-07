@@ -229,8 +229,8 @@ list's name. Tasks are due on their deadline, at midday UTC on that date;
 the date a task is scheduled for is ignored. Setting or clearing a task's
 due date changes its deadline. Tasks assigned from a Google Doc or Chat
 space are included too; they can't have deadlines, so they use their
-scheduled date instead, and open where they were assigned. Tasks have a "Mark complete" quick action, which
-needs read and write access to Google Tasks; accounts connected before it was
+scheduled date instead, and open where they were assigned. Tasks have "Mark complete" and "Delete" quick actions, which
+need read and write access to Google Tasks; accounts connected before it was
 added show "Needs reconnecting" until reconnected.
 
 **Gmail**: a Google account and any Gmail search (e.g. `is:unread

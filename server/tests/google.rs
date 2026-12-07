@@ -690,6 +690,38 @@ async fn completes_tasks() {
 }
 
 #[tokio::test]
+async fn deletes_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    Mock::given(method("DELETE"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let fetches_before = task_fetches(&google).await;
+
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/items/{source}/inbox%2FdDE/actions/delete"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The source was refreshed after deleting the task.
+    assert!(task_fetches(&google).await > fetches_before);
+}
+
+#[tokio::test]
 async fn reports_failures_to_complete_tasks() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;

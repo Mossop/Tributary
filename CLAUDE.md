@@ -227,7 +227,7 @@ frontend in `frontend/`. See README.md for features and configuration.
 - Quick actions exist
   (`SourceItem.actions`, `Source::perform`, `POST
   /api/items/{source}/{item}/actions/{action}`, which refreshes the source
-  before responding): Google Tasks "complete", Gmail "mark-read" and
+  before responding): Google Tasks "complete" and "delete", Gmail "mark-read" and
   "archive", and Phabricator's "Open in Lando" link.
 - Sources do not have configurable icons; a source defines its icon and items
   may optionally override it.
