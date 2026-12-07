@@ -6,6 +6,11 @@ def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
 def github_issue(repo; number): {source: "github_issue", id: "\(repo)#\(number)"};
 def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
+def web(url): {source: "web", id: url};
+def drive(id): {source: "google_drive", id: id};
+def slack(channel; ts): {source: "slack", id: "\(channel)/\(ts)"};
+def slack_channel(id): {source: "slack_channel", id: id};
+def gmail(id): {source: "gmail", id: id};
 
 [
   {
@@ -63,23 +68,81 @@ def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
     id: "task-links",
     kind: "task",
     title: "Follow up on the review comments",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/task-links",
     modified: at(-26),
     description: "Notes: see https://phabricator.services.mozilla.com/D4242 and the doc at https://example.com/a/rather/long/path/to/a/document.",
     references: [phab(4242)]
   },
   {
+    id: "slack-message",
+    kind: "task",
+    title: "@dave could you look over the rollout plan before Thursday?",
+    url: "https://app.slack.com/messages/C0123ABCD/p1796000000123456",
+    icon: "https://slack.com/favicon.ico",
+    modified: at(-3),
+    description: "#release-management · from erin",
+    references: [
+      slack("C0123ABCD"; "1796000000.123456"),
+      drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
+      web("https://wiki.mozilla.org/Release_Management/Release_Process")
+    ]
+  },
+  {
+    id: "email",
+    kind: "task",
+    title: "Re: Rollout plan for the new sync backend",
+    url: "https://mail.google.com/mail/u/0/#all/18c2f3a4b5d6e7f8",
+    icon: "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png",
+    modified: at(-6),
+    description: "From frank · 3 messages · Grouped with the Slack message, as both link to the plan",
+    references: [
+      gmail("18c2f3a4b5d6e7f8"),
+      drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
+      github_pr("mozilla-services/syncstorage-rs"; 1234)
+    ]
+  },
+  {
+    id: "long-references",
+    kind: "task",
+    title: "References with long names are cut off",
+    url: "https://tasks.google.com/task/long-references",
+    modified: at(-7),
+    description: "Hover over one to see its whole name",
+    references: [
+      github_issue("a-rather-long-organisation-name/an-even-longer-repository-name"; 98765),
+      web("https://a-very-long-subdomain-name.of-an-internal-service.example.com/some/page"),
+      bug(1)
+    ]
+  },
+  {
+    id: "many-references",
+    kind: "task",
+    title: "Many references open as a Links menu, which fits longer names",
+    url: "https://tasks.google.com/task/many-references",
+    modified: at(-9),
+    references: [
+      bug(1800000),
+      phab(123456),
+      github_pr("owner/repo"; 42),
+      web("https://developer.mozilla.org/en-US/docs/Web/CSS/text-overflow"),
+      web("https://this-host-name-is-far-too-long-to-show-in-full.of-an-internal-service.example.org/x"),
+      slack_channel("C0456EFGH"),
+      drive("1ZyXwVuTsRqPoNmLkJiHgFeDcBa"),
+      github_issue("a-rather-long-organisation-name/an-even-longer-repository-name-that-goes-on-and-on-and-on"; 4)
+    ]
+  },
+  {
     id: "task-bare",
     kind: "task",
     title: "Book travel",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/task-bare",
     modified: at(-200)
   },
   {
     id: "task-unnamed-reference",
     kind: "task",
     title: "Has a reference without a name or URL, which isn't shown",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/task-unnamed-reference",
     modified: at(-8),
     due: at(24 * 30),
     references: [{source: "unknown", id: "x"}]
@@ -88,7 +151,7 @@ def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
     id: "long",
     kind: "task",
     title: "An item with a very long title that keeps going well past the width of the row so that it has to be truncated with an ellipsis",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/long",
     modified: at(-1),
     description: "And a long description too, which should wrap onto further lines rather than being cut off, so there's some text here to show how that looks next to the buttons.",
     due: at(3),
@@ -98,7 +161,7 @@ def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
     id: "today",
     kind: "task",
     title: "Queued for today",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/today",
     modified: at(-4),
     description: "Shown in the Today card",
     due: at(6)
@@ -116,14 +179,14 @@ def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
     id: "tomorrow",
     kind: "task",
     title: "Queued for tomorrow",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/tomorrow",
     modified: at(-10)
   },
   {
     id: "overridden",
     kind: "task",
     title: "Due date overridden",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/overridden",
     modified: at(-12),
     description: "The source says it's due in a week",
     due: at(24 * 7)
@@ -132,7 +195,7 @@ def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
     id: "snoozed",
     kind: "task",
     title: "Snoozed until next week",
-    url: "https://tasks.google.com/",
+    url: "https://tasks.google.com/task/snoozed",
     modified: at(-30),
     description: "Shown in the snoozed view"
   }
