@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, AccountProvider, Context, SourceType } from "./api.ts";
 import type { Route } from "./route.ts";
 import { type EventSourceLike, Store } from "./store.ts";
-import { makeItem, makeSource, mockFetch } from "./test-helpers.ts";
+import { makeGroup, makeItem, makeSource, mockFetch } from "./test-helpers.ts";
 
 let contexts: Context[] = [
   {
@@ -77,8 +77,10 @@ function routes(extra: Record<string, unknown> = {}) {
       makeSource({ id: "gh", contexts: ["work"] }),
       makeSource({ id: "other", contexts: ["home"] }),
     ],
-    "GET /api/contexts/work/items": [makeItem()],
-    "GET /api/contexts/work/snoozed": [makeItem({ snoozed_forever: true })],
+    "GET /api/contexts/work/items": [makeGroup()],
+    "GET /api/contexts/work/snoozed": [
+      makeGroup({ id: 2, snoozed_forever: true }),
+    ],
     "GET /api/contexts/home/items": [],
     ...extra,
   });
@@ -101,7 +103,7 @@ describe("Store", () => {
 
     expect(store.state.route).toEqual({ view: "items", context: "work" });
     expect(store.state.contexts).toEqual(contexts);
-    expect(store.state.items).toEqual([makeItem()]);
+    expect(store.state.items).toEqual([makeGroup()]);
     expect(store.state.loaded).toBe(true);
     expect(store.state.refreshing).toBe(false);
 
@@ -136,18 +138,28 @@ describe("Store", () => {
     );
   });
 
-  it("ignores item changes for sources outside the context", async () => {
+  it("only reloads sources when one outside the context updates", async () => {
     let calls = routes();
     await store.start(work);
     calls.length = 0;
 
-    events.emit({
-      type: "item-state-changed",
-      source_id: "other",
-      item_id: "1",
-    });
+    events.emit({ type: "source-updated", source_id: "other" });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(calls).toEqual([]);
+    expect(calls.map((c) => c.url)).toEqual(["/api/sources"]);
+  });
+
+  it("reloads items when a group's state changes", async () => {
+    let calls = routes();
+    await store.start(work);
+    calls.length = 0;
+
+    events.emit({ type: "group-state-changed", group_id: 9 });
+    await vi.waitFor(() =>
+      expect(calls.map((c) => c.url)).toEqual([
+        "/api/contexts/work/items",
+        "/api/contexts/work/snoozed",
+      ]),
+    );
   });
 
   it("performs quick actions, marking the item busy", async () => {
@@ -289,15 +301,17 @@ describe("Store", () => {
     expect(store.state.error).toBe("database error");
   });
 
-  it("counts snoozed items in the context", async () => {
+  it("counts snoozed groups in the context", async () => {
+    let snoozed = (id: number, kind: "task" | "patch") =>
+      makeGroup({ id, items: [makeItem({ kind })], snoozed_forever: true });
     routes({
       "GET /api/contexts/work/snoozed": [
-        makeItem({ id: "1", kind: "task", snoozed_forever: true }),
-        makeItem({ id: "2", kind: "patch", snoozed_forever: true }),
+        snoozed(1, "task"),
+        snoozed(2, "patch"),
       ],
     });
     await store.start(work);
-    expect(store.state.items).toEqual([makeItem()]);
+    expect(store.state.items).toEqual([makeGroup()]);
     expect(store.snoozedCount()).toBe(2);
 
     // Hidden kinds aren't counted.
@@ -321,9 +335,9 @@ describe("Store", () => {
     await store.start(work);
     calls.length = 0;
 
-    await store.snooze(makeItem(), null);
+    await store.snooze(makeGroup(), null);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      "PUT /api/items/gh/owner%2Frepo%231/snooze",
+      "PUT /api/groups/1/snooze",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
     ]);
@@ -333,13 +347,13 @@ describe("Store", () => {
     routes();
     await store.start(work);
     let calls = routes({
-      "PUT /api/items/gh/owner%2Frepo%231/snooze": new Response(
-        JSON.stringify({ error: "unknown item" }),
+      "PUT /api/groups/1/snooze": new Response(
+        JSON.stringify({ error: "unknown group" }),
         { status: 404 },
       ),
     });
-    await store.snooze(makeItem(), null);
-    expect(store.state.error).toBe("unknown item");
+    await store.snooze(makeGroup(), null);
+    expect(store.state.error).toBe("unknown group");
     // Reloading would have cleared the error.
     expect(calls.map((c) => c.method)).toEqual(["PUT"]);
   });

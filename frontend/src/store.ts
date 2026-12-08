@@ -3,6 +3,7 @@ import type {
   Account,
   AccountProvider,
   Context,
+  Group,
   Item,
   ItemKind,
   Section,
@@ -10,7 +11,7 @@ import type {
   Source,
   SourceType,
 } from "./api.ts";
-import { onlyKind, toggleKind, visibleItems } from "./kinds.ts";
+import { onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
 import type { Route } from "./route.ts";
 import { frontendChanged } from "./update.ts";
 
@@ -28,10 +29,10 @@ export interface State {
   sourceTypes: SourceType[];
   accounts: Account[];
   providers: AccountProvider[];
-  /** Items for the current route (active or snoozed). */
-  items: Item[];
-  /** The current context's snoozed items, for counting them. */
-  snoozed: Item[];
+  /** Groups of items for the current route (active or snoozed). */
+  items: Group[];
+  /** The current context's snoozed groups, for counting them. */
+  snoozed: Group[];
   route: Route;
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
@@ -180,10 +181,10 @@ export class Store extends EventTarget {
     return null;
   }
 
-  /** How many items are snoozed in the current context, not counting
-   * hidden kinds. */
+  /** How many groups are snoozed in the current context, not counting
+   * those with only hidden kinds. */
   snoozedCount(): number {
-    return visibleItems(this.state.snoozed, this.hiddenKinds()).length;
+    return visibleGroups(this.state.snoozed, this.hiddenKinds()).length;
   }
 
   /** The kinds hidden in the current context. */
@@ -350,26 +351,26 @@ export class Store extends EventTarget {
     await this.loadItems();
   }
 
-  snooze(item: Item, until: Date | null) {
-    return this.mutate(api.snooze(item, until));
+  snooze(group: Group, until: Date | null) {
+    return this.mutate(api.snooze(group, until));
   }
 
-  unsnooze(item: Item) {
-    return this.mutate(api.unsnooze(item));
+  unsnooze(group: Group) {
+    return this.mutate(api.unsnooze(group));
   }
 
-  setDue(item: Item, due: Date | null) {
-    return this.mutate(api.setDue(item, due));
+  setDue(group: Group, due: Date | null) {
+    return this.mutate(api.setDue(group, due));
   }
 
-  clearDue(item: Item) {
-    return this.mutate(api.clearDue(item));
+  clearDue(group: Group) {
+    return this.mutate(api.clearDue(group));
   }
 
-  /** Queues an item for the day starting at `day`, or with null takes it
+  /** Queues a group for the day starting at `day`, or with null takes it
    * out of the queue. */
-  queue(item: Item, day: Date | null) {
-    return this.mutate(day ? api.queue(item, day) : api.unqueue(item));
+  queue(group: Group, day: Date | null) {
+    return this.mutate(day ? api.queue(group, day) : api.unqueue(group));
   }
 
   async performAction(item: Item, action: string) {
@@ -416,11 +417,13 @@ export class Store extends EventTarget {
       this.loadSettings();
       return;
     }
-    let inContext = this.contextSources().some((s) => s.id == event.source_id);
-    if (event.type == "source-updated") {
-      this.loadSources();
+    // Groups can have items in any context's sources.
+    if (event.type == "group-state-changed") {
+      this.loadItems();
+      return;
     }
-    if (inContext) {
+    this.loadSources();
+    if (this.contextSources().some((s) => s.id == event.source_id)) {
       this.loadItems();
     }
   }

@@ -120,17 +120,32 @@ frontend in `frontend/`. See README.md for features and configuration.
   other failures aren't, so they're retried next fetch. `list_items`
   describes `google_drive` references from it, falling back to "Google
   Drive file" and an `open?id=` link.
-- `db.rs` — items, item state and source status (sqlx runtime queries; sqlx
+- `db.rs` — items, groups and source status (sqlx runtime queries; sqlx
   0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
   one per schema change and never edit existing ones. Timestamps are epoch
-  milliseconds. Query functions take `now` explicitly. Sorting lives in
-  `list_items`: by due date (the override, else the source's) ascending, so
-  overdue items (longest overdue first) come before upcoming ones, then
-  undated ones by `modified` descending. An item's URL identifies it:
-  when several sources yield the same URL, `list_items` returns only the
-  copy that sorts first. `item_state` holds the user's state per URL, so
-  copies share it: snooze, due override and `queued_for` (today/tomorrow).
-  Snoozing an item clears `queued_for`, and unsnoozing doesn't restore it.
+  milliseconds. Query functions take `now` explicitly. An item's URL
+  identifies it: when several sources yield the same URL, `list_groups`
+  shows only the copy that sorts first. Items sharing references form a
+  group, and the API lists groups (`Group`: its items, lead first, and the
+  user's state). `groups` holds the state per group (snooze, due override,
+  `queued_for` for today/tomorrow), `group_members` maps item URLs to
+  groups, and groups of one item are stored too. Snoozing clears
+  `queued_for`, and unsnoozing doesn't restore it. A group is due on its
+  override, else the earliest member due date. Sorting lives in
+  `list_groups`: by due date ascending, so overdue groups (longest overdue
+  first) come before upcoming ones, then undated ones by their newest
+  member's `modified` descending.
+- `groups.rs` — regrouping, run in `replace_items`'s transaction, after
+  `delete_source` and once at startup. It connects items across every
+  source by reference (union-find), then assigns each new group a stored
+  one. If all its items were in one old group, it keeps that group; when an
+  old group splits, the part with the most items keeps it and the others
+  get new ids with a copy of its state. A group whose items came from
+  several old groups is a new group with their state merged: the earliest
+  override, queue and snooze end (snoozed only if all were). The lead is
+  an issue, else a task, patch, review (`lead_rank`). `set_due` on a group
+  (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
+  Google Tasks) and sets the override only if some member's source can't.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items
   without `due` one counted from their `due_from` (requested), `created` or
@@ -162,10 +177,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   load and keeps it in the URLs it writes. Connecting a Google account
   returns to a plain `/settings`, so `settings-page` saves it in
   `sessionStorage` first and `app-shell` takes it back);
-  `format.ts` — date helpers; `groups.ts` — groups items sharing
-  references (a group's lead shows all their references, once each, and
-  the rest none; `item-row` shows more than three as a "Links" badge
-  opening a menu of them); `queue.ts` — today/tomorrow queueing (`item_state.queued_for` is the
+  `format.ts` — date helpers; `groups.ts` — `groupReferences`, a group's
+  references for its row: the other members first, then everything they
+  refer to, once each (`item-row` shows more than three as a "Links" badge
+  opening a menu of them); `queue.ts` — today/tomorrow queueing (`groups.queued_for` is the
   start of the local day chosen; items whose day has started are today's
   until cleared); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
@@ -181,12 +196,17 @@ frontend in `frontend/`. See README.md for features and configuration.
   collapsed and its title isn't a toggle. Collapsed items stay rendered
   (`inert`) so the height change animates (a grid row from `1fr` to
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
-  installed Material Symbols). Rows are keyed by item with
-  `repeat`, so state like an open menu stays with its item. Checkbox
+  installed Material Symbols). There is one `item-row` per group,
+  showing its lead and the lead's quick actions; snooze, due and queue
+  act on the group. A group with several items has an "N items" badge
+  that opens `group-drawer`, a side drawer listing each item with its own
+  due date and quick actions. `app-shell` keeps the open group's id and
+  looks it up again after each reload. Rows are keyed by group id with
+  `repeat`, so state like an open menu stays with its group. Checkbox
   dropdown items (the queue menu) bind `.checked=${live(..)}`, because
   choosing one ticks it inside Web Awesome without Lit knowing. Choosing
   the ticked queue choice clears it; there is no separate Clear item.
-- `components/` — `app-shell` (shell), `item-row`, `date-dialog`,
+- `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
   `settings-page`, `context-dialog`, `source-dialog` (form generated from the
   source type's fields), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token

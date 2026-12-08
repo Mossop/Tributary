@@ -1,13 +1,18 @@
-import type { Item } from "./api.ts";
+/** A group, or one of its items, which only has its source's due date. */
+interface Dated {
+  due: string | null;
+  due_override?: string | null;
+}
 
-/** The due date to use for an item: the user's override, else the source's. */
-export function effectiveDue(item: Item): Date | null {
-  let due = item.due_override ?? item.due;
+/** The due date to use for a group: the user's override, else its items'
+ * earliest. For an item, its source's. */
+export function effectiveDue(dated: Dated): Date | null {
+  let due = dated.due_override ?? dated.due;
   return due ? new Date(due) : null;
 }
 
-export function isOverdue(item: Item, now: Date): boolean {
-  let due = effectiveDue(item);
+export function isOverdue(dated: Dated, now: Date): boolean {
+  let due = effectiveDue(dated);
   return due != null && due < now;
 }
 

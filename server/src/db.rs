@@ -1,4 +1,5 @@
-//! SQLite storage for fetched items, per-item user state and source status.
+//! SQLite storage for fetched items, their groups with the user's state for
+//! each, and source status.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -8,6 +9,7 @@ use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::groups::{self, GroupState};
 use crate::sources::references::{Described, Reference};
 use crate::sources::{ItemKind, QuickAction, SourceItem};
 
@@ -44,7 +46,7 @@ fn from_ms(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or_default()
 }
 
-/// An item along with the user's state for it.
+/// A stored item.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
     pub source_id: String,
@@ -61,15 +63,31 @@ pub struct Item {
     pub due: Option<DateTime<Utc>>,
     /// Whether `due` is the source's default rather than the item's own.
     pub due_is_default: bool,
-    /// The user's override of the due date.
-    pub due_override: Option<DateTime<Utc>>,
-    /// The start of the day the item is queued for. From then on it's one of
-    /// today's items until the queue is cleared.
-    pub queued_for: Option<DateTime<Utc>>,
-    pub snoozed_until: Option<DateTime<Utc>>,
-    pub snoozed_forever: bool,
     pub actions: Vec<QuickAction>,
     pub references: Vec<Described>,
+}
+
+/// Items that share references (see [`groups`]), along with the user's state
+/// for them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Group {
+    pub id: i64,
+    /// The group's items in the listed sources, the lead first, then the rest
+    /// in list order.
+    pub items: Vec<Item>,
+    /// The earliest due date of its items.
+    pub due: Option<DateTime<Utc>>,
+    /// Whether `due` is a source's default rather than the item's own.
+    pub due_is_default: bool,
+    #[serde(flatten)]
+    pub state: GroupState,
+}
+
+impl Group {
+    /// The override if there is one, otherwise the earliest of its items'.
+    fn effective_due(&self) -> Option<DateTime<Utc>> {
+        self.state.due_override.or(self.due)
+    }
 }
 
 #[derive(FromRow)]
@@ -85,15 +103,25 @@ struct ItemRow {
     modified: i64,
     due: Option<i64>,
     due_is_default: bool,
-    due_override: Option<i64>,
-    queued_for: Option<i64>,
-    snoozed_until: Option<i64>,
-    snoozed_forever: bool,
     actions: String,
     refs: String,
+    group_id: i64,
+    snoozed_until: Option<i64>,
+    snoozed_forever: bool,
+    due_override: Option<i64>,
+    queued_for: Option<i64>,
 }
 
 impl ItemRow {
+    fn state(&self) -> GroupState {
+        GroupState {
+            snoozed_until: self.snoozed_until.map(from_ms),
+            snoozed_forever: self.snoozed_forever,
+            due_override: self.due_override.map(from_ms),
+            queued_for: self.queued_for.map(from_ms),
+        }
+    }
+
     /// The item, describing references to Drive files with what's known
     /// about them in `files`.
     fn into_item(self, files: &HashMap<String, DriveFile>) -> Item {
@@ -110,10 +138,6 @@ impl ItemRow {
             modified: from_ms(row.modified),
             due: row.due.map(from_ms),
             due_is_default: row.due_is_default,
-            due_override: row.due_override.map(from_ms),
-            queued_for: row.queued_for.map(from_ms),
-            snoozed_until: row.snoozed_until.map(from_ms),
-            snoozed_forever: row.snoozed_forever,
             actions: parse_actions(&row.actions),
             // Rows from before references were structured don't parse; the
             // next poll rewrites them.
@@ -207,36 +231,37 @@ fn parse_actions(json: &str) -> Vec<QuickAction> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-/// Which items to list.
+/// Which groups to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
-    /// Items that are not currently snoozed.
+    /// Groups that are not currently snoozed.
     Active,
-    /// Items that are currently snoozed.
+    /// Groups that are currently snoozed.
     Snoozed,
 }
 
-/// Lists items from the given sources.
+/// Lists the groups of items from the given sources, with only those items.
 ///
-/// Items with a due date (the override if set, otherwise the source's) come
-/// first, earliest first: overdue ones, longest overdue first, then upcoming
-/// ones, soonest first. Then come items without a due date, most recently
-/// modified first.
+/// Groups with a due date (the override if set, otherwise the earliest of
+/// their items') come first, earliest first: overdue ones, longest overdue
+/// first, then upcoming ones, soonest first. Then come groups without a due
+/// date, most recently modified first. A group's items are ordered the same
+/// way by their own due dates, after its lead (see [`groups::lead_rank`]).
 ///
 /// Items are identified by their URL: when several sources yield the same
 /// one, only the copy that would be listed first is.
-pub async fn list_items(
+pub async fn list_groups(
     pool: &SqlitePool,
     source_ids: &[&str],
     filter: Filter,
     now: DateTime<Utc>,
-) -> sqlx::Result<Vec<Item>> {
+) -> sqlx::Result<Vec<Group>> {
     let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
-               i.modified, i.due, i.due_is_default, s.due_override, s.queued_for, s.snoozed_until,
-               COALESCE(s.snoozed_forever, 0) AS snoozed_forever, i.actions, i.refs
+               i.modified, i.due, i.due_is_default, i.actions, i.refs, m.group_id,
+               g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for
         FROM (
             SELECT *, ROW_NUMBER() OVER (
                 PARTITION BY url
@@ -245,19 +270,13 @@ pub async fn list_items(
             FROM items
             WHERE source_id IN (SELECT value FROM json_each(?1))
         ) i
-        LEFT JOIN item_state s ON s.url = i.url
+        JOIN group_members m ON m.url = i.url
+        JOIN groups g ON g.id = m.group_id
         WHERE i.copy = 1
-          AND (COALESCE(s.snoozed_forever, 0) = 1 OR COALESCE(s.snoozed_until, 0) > ?2) = ?3
-        ORDER BY COALESCE(s.due_override, i.due) IS NULL,
-                 COALESCE(s.due_override, i.due),
-                 i.modified DESC,
-                 i.source_id,
-                 i.item_id
+        ORDER BY i.due IS NULL, i.due, i.modified DESC, i.source_id, i.item_id
         "#,
     )
     .bind(source_ids)
-    .bind(to_ms(now))
-    .bind(filter == Filter::Snoozed)
     .fetch_all(pool)
     .await?;
     let references: Vec<Reference> = rows
@@ -273,21 +292,77 @@ pub async fn list_items(
     } else {
         drive_files(pool, &file_ids).await?
     };
-    Ok(rows.into_iter().map(|row| row.into_item(&files)).collect())
+
+    // Rows are in list order, so each group's first is its earliest due.
+    let mut groups: Vec<Group> = Vec::new();
+    let mut positions: HashMap<i64, usize> = HashMap::new();
+    for row in rows {
+        let id = row.group_id;
+        let state = row.state();
+        let item = row.into_item(&files);
+        match positions.get(&id) {
+            Some(&position) => groups[position].items.push(item),
+            None => {
+                positions.insert(id, groups.len());
+                groups.push(Group {
+                    id,
+                    due: item.due,
+                    due_is_default: item.due_is_default,
+                    items: vec![item],
+                    state,
+                });
+            }
+        }
+    }
+    groups.retain(|group| group.state.is_snoozed(now) == (filter == Filter::Snoozed));
+    for group in &mut groups {
+        // The first of the best kind leads.
+        let lead = (0..group.items.len())
+            .min_by_key(|&index| groups::lead_rank(group.items[index].kind))
+            .expect("groups have items");
+        let lead = group.items.remove(lead);
+        group.items.insert(0, lead);
+    }
+    let modified = |group: &Group| group.items.iter().map(|item| item.modified).max();
+    groups.sort_by(|a, b| {
+        let (due_a, due_b) = (a.effective_due(), b.effective_due());
+        due_a
+            .is_none()
+            .cmp(&due_b.is_none())
+            .then(due_a.cmp(&due_b))
+            .then(modified(b).cmp(&modified(a)))
+            .then_with(|| a.items[0].source_id.cmp(&b.items[0].source_id))
+            .then_with(|| a.items[0].id.cmp(&b.items[0].id))
+    });
+    Ok(groups)
 }
 
-/// The URL of a stored item, which its state is kept by, or None if there is
-/// no such item.
-pub async fn item_url(
-    pool: &SqlitePool,
-    source_id: &str,
-    item_id: &str,
-) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2")
-        .bind(source_id)
-        .bind(item_id)
-        .fetch_optional(pool)
+/// Groups every stored item again, as after a fetch.
+pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    groups::regroup(&mut tx, now).await?;
+    tx.commit().await
+}
+
+/// Whether there's a group with the id.
+pub async fn group_exists(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM groups WHERE id = ?1)")
+        .bind(id)
+        .fetch_one(pool)
         .await
+}
+
+/// The items (`source_id`, `item_id`) in a group, from every source.
+pub async fn group_items(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as(
+        "SELECT i.source_id, i.item_id FROM items i
+         JOIN group_members m ON m.url = i.url
+         WHERE m.group_id = ?1
+         ORDER BY i.source_id, i.item_id",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
 }
 
 /// The quick actions a stored item offers, or None if there is no such item.
@@ -305,8 +380,9 @@ pub async fn item_actions(
     Ok(actions.as_deref().map(parse_actions))
 }
 
-/// Replaces all stored items for a source and records a successful fetch.
-/// `defaulted` holds the ids of items whose due date is the source's default.
+/// Replaces all stored items for a source, groups them again with every
+/// other source's and records a successful fetch. `defaulted` holds the ids
+/// of items whose due date is the source's default.
 pub async fn replace_items(
     pool: &SqlitePool,
     source_id: &str,
@@ -344,6 +420,7 @@ pub async fn replace_items(
         .execute(&mut *tx)
         .await?;
     }
+    groups::regroup(&mut tx, now).await?;
     sqlx::query(
         r#"
         INSERT INTO source_status (source_id, last_attempt, last_success, last_error)
@@ -421,27 +498,20 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
         .collect())
 }
 
-// The user's state for items is kept by the item's URL, shared by every
-// source that yields it.
+// The user's state is kept per group.
 
-/// Snoozes the item at `url` until the given time, or forever if `until` is
-/// `None`. This takes it out of the today/tomorrow queue.
+/// Snoozes a group until the given time, or forever if `until` is `None`.
+/// This takes it out of the today/tomorrow queue.
 pub async fn set_snooze(
     pool: &SqlitePool,
-    url: &str,
+    group: i64,
     until: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        r#"
-        INSERT INTO item_state (url, snoozed_until, snoozed_forever)
-        VALUES (?1, ?2, ?3)
-        ON CONFLICT (url) DO UPDATE SET
-            snoozed_until = excluded.snoozed_until,
-            snoozed_forever = excluded.snoozed_forever,
-            queued_for = NULL
-        "#,
+        "UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3, queued_for = NULL
+         WHERE id = ?1",
     )
-    .bind(url)
+    .bind(group)
     .bind(until.map(to_ms))
     .bind(until.is_none())
     .execute(pool)
@@ -449,55 +519,40 @@ pub async fn set_snooze(
     Ok(())
 }
 
-pub async fn clear_snooze(pool: &SqlitePool, url: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE item_state SET snoozed_until = NULL, snoozed_forever = 0 WHERE url = ?1")
-        .bind(url)
+pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0 WHERE id = ?1")
+        .bind(group)
         .execute(pool)
         .await?;
     Ok(())
 }
 
-/// Sets (or with `None` clears) the user's override of the due date of the
-/// item at `url`.
+/// Sets (or with `None` clears) the user's override of a group's due date.
 pub async fn set_due_override(
     pool: &SqlitePool,
-    url: &str,
+    group: i64,
     due: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO item_state (url, due_override)
-        VALUES (?1, ?2)
-        ON CONFLICT (url) DO UPDATE SET
-            due_override = excluded.due_override
-        "#,
-    )
-    .bind(url)
-    .bind(due.map(to_ms))
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE groups SET due_override = ?2 WHERE id = ?1")
+        .bind(group)
+        .bind(due.map(to_ms))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
-/// Queues the item at `url` for the day starting at `day`, or with `None`
-/// takes it out of the queue.
+/// Queues a group for the day starting at `day`, or with `None` takes it out
+/// of the queue.
 pub async fn set_queued_for(
     pool: &SqlitePool,
-    url: &str,
+    group: i64,
     day: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO item_state (url, queued_for)
-        VALUES (?1, ?2)
-        ON CONFLICT (url) DO UPDATE SET
-            queued_for = excluded.queued_for
-        "#,
-    )
-    .bind(url)
-    .bind(day.map(to_ms))
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE groups SET queued_for = ?2 WHERE id = ?1")
+        .bind(group)
+        .bind(day.map(to_ms))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -533,12 +588,46 @@ mod tests {
         }
     }
 
-    async fn ids(pool: &SqlitePool, sources: &[&str], filter: Filter, now: u32) -> Vec<String> {
-        list_items(pool, sources, filter, time(now))
+    /// Every listed group's items, in order.
+    async fn items(pool: &SqlitePool, sources: &[&str], filter: Filter, now: u32) -> Vec<Item> {
+        list_groups(pool, sources, filter, time(now))
             .await
             .unwrap()
             .into_iter()
+            .flat_map(|group| group.items)
+            .collect()
+    }
+
+    async fn ids(pool: &SqlitePool, sources: &[&str], filter: Filter, now: u32) -> Vec<String> {
+        items(pool, sources, filter, now)
+            .await
+            .into_iter()
             .map(|i| format!("{}/{}", i.source_id, i.id))
+            .collect()
+    }
+
+    /// The id of the group of the item with id `id` (and its URL).
+    async fn group(pool: &SqlitePool, id: &str) -> i64 {
+        sqlx::query_scalar("SELECT group_id FROM group_members WHERE url = ?1")
+            .bind(url(id))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The listed groups' state, by the id of their lead.
+    async fn states(pool: &SqlitePool, now: u32) -> Vec<(String, GroupState)> {
+        let mut groups = list_groups(pool, &["a", "b"], Filter::Active, time(now))
+            .await
+            .unwrap();
+        groups.extend(
+            list_groups(pool, &["a", "b"], Filter::Snoozed, time(now))
+                .await
+                .unwrap(),
+        );
+        groups
+            .into_iter()
+            .map(|group| (group.items[0].id.clone(), group.state))
             .collect()
     }
 
@@ -565,9 +654,7 @@ mod tests {
         .await
         .unwrap();
 
-        let items = list_items(&pool, &["a"], Filter::Active, time(1))
-            .await
-            .unwrap();
+        let items = items(&pool, &["a"], Filter::Active, 1).await;
         assert_eq!(items[0].actions, std::slice::from_ref(&action));
         assert!(items[1].actions.is_empty());
         assert_eq!(
@@ -663,17 +750,17 @@ mod tests {
         .unwrap();
 
         // The copy listed first, the one due, stands for both.
-        let items = list_items(&pool, &["a", "b"], Filter::Active, time(1))
-            .await
-            .unwrap();
+        let items = items(&pool, &["a", "b"], Filter::Active, 1).await;
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].source_id, "b");
         assert_eq!(items[0].description.as_deref(), Some("Needinfo"));
         // Either source alone still lists its copy.
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/bug"]);
 
-        // State is shared, so snoozing one copy snoozes both.
-        set_snooze(&pool, &url("bug"), None).await.unwrap();
+        // The copies are one item in one group, so snoozing it snoozes both.
+        set_snooze(&pool, group(&pool, "bug").await, None)
+            .await
+            .unwrap();
         assert_eq!(
             ids(&pool, &["a", "b"], Filter::Active, 1).await,
             ["b/other"]
@@ -694,18 +781,17 @@ mod tests {
         )
         .await
         .unwrap();
-        set_due_override(&pool, &url("2"), Some(time(5)))
-            .await
-            .unwrap();
+        let two = group(&pool, "2").await;
+        set_due_override(&pool, two, Some(time(5))).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/2", "a/1"]);
 
-        let items = list_items(&pool, &["a"], Filter::Active, time(1))
+        let groups = list_groups(&pool, &["a"], Filter::Active, time(1))
             .await
             .unwrap();
-        assert_eq!(items[0].due, None);
-        assert_eq!(items[0].due_override, Some(time(5)));
+        assert_eq!(groups[0].due, None);
+        assert_eq!(groups[0].state.due_override, Some(time(5)));
 
-        set_due_override(&pool, &url("2"), None).await.unwrap();
+        set_due_override(&pool, two, None).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/1", "a/2"]);
     }
 
@@ -715,25 +801,23 @@ mod tests {
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
+        let one = group(&pool, "1").await;
         let queued_for = async || {
-            list_items(&pool, &["a"], Filter::Active, time(1))
+            list_groups(&pool, &["a"], Filter::Active, time(1))
                 .await
                 .unwrap()[0]
+                .state
                 .queued_for
         };
         assert_eq!(queued_for().await, None);
 
-        set_queued_for(&pool, &url("1"), Some(time(2)))
-            .await
-            .unwrap();
+        set_queued_for(&pool, one, Some(time(2))).await.unwrap();
         assert_eq!(queued_for().await, Some(time(2)));
         // Other state is kept.
-        set_due_override(&pool, &url("1"), Some(time(5)))
-            .await
-            .unwrap();
+        set_due_override(&pool, one, Some(time(5))).await.unwrap();
         assert_eq!(queued_for().await, Some(time(2)));
 
-        set_queued_for(&pool, &url("1"), None).await.unwrap();
+        set_queued_for(&pool, one, None).await.unwrap();
         assert_eq!(queued_for().await, None);
     }
 
@@ -743,21 +827,20 @@ mod tests {
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
+        let one = group(&pool, "1").await;
         for until in [Some(time(5)), None] {
-            set_queued_for(&pool, &url("1"), Some(time(1)))
+            set_queued_for(&pool, one, Some(time(1))).await.unwrap();
+            set_snooze(&pool, one, until).await.unwrap();
+            let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(2))
                 .await
                 .unwrap();
-            set_snooze(&pool, &url("1"), until).await.unwrap();
-            let snoozed = list_items(&pool, &["a"], Filter::Snoozed, time(2))
-                .await
-                .unwrap();
-            assert_eq!(snoozed[0].queued_for, None, "snoozed until {until:?}");
+            assert_eq!(snoozed[0].state.queued_for, None, "snoozed until {until:?}");
             // Unsnoozing doesn't queue it again.
-            clear_snooze(&pool, &url("1")).await.unwrap();
-            let active = list_items(&pool, &["a"], Filter::Active, time(2))
+            clear_snooze(&pool, one).await.unwrap();
+            let active = list_groups(&pool, &["a"], Filter::Active, time(2))
                 .await
                 .unwrap();
-            assert_eq!(active[0].queued_for, None);
+            assert_eq!(active[0].state.queued_for, None);
         }
     }
 
@@ -773,27 +856,29 @@ mod tests {
         )
         .await
         .unwrap();
-        set_snooze(&pool, &url("1"), Some(time(5))).await.unwrap();
+        set_snooze(&pool, group(&pool, "1").await, Some(time(5)))
+            .await
+            .unwrap();
 
         assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await, ["a/2"]);
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 4).await, ["a/1"]);
 
-        let snoozed = list_items(&pool, &["a"], Filter::Snoozed, time(4))
+        let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(4))
             .await
             .unwrap();
-        assert_eq!(snoozed[0].snoozed_until, Some(time(5)));
-        assert!(!snoozed[0].snoozed_forever);
+        assert_eq!(snoozed[0].state.snoozed_until, Some(time(5)));
+        assert!(!snoozed[0].state.snoozed_forever);
 
         let at_expiry = time(5);
         assert_eq!(
-            list_items(&pool, &["a"], Filter::Active, at_expiry)
+            list_groups(&pool, &["a"], Filter::Active, at_expiry)
                 .await
                 .unwrap()
                 .len(),
             2
         );
         assert!(
-            list_items(
+            list_groups(
                 &pool,
                 &["a"],
                 Filter::Snoozed,
@@ -812,14 +897,15 @@ mod tests {
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
-        set_snooze(&pool, &url("1"), None).await.unwrap();
+        let one = group(&pool, "1").await;
+        set_snooze(&pool, one, None).await.unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 30).await.is_empty());
-        let snoozed = list_items(&pool, &["a"], Filter::Snoozed, time(30))
+        let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(30))
             .await
             .unwrap();
-        assert!(snoozed[0].snoozed_forever);
+        assert!(snoozed[0].state.snoozed_forever);
 
-        clear_snooze(&pool, &url("1")).await.unwrap();
+        clear_snooze(&pool, one).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 30).await, ["a/1"]);
         assert!(ids(&pool, &["a"], Filter::Snoozed, 30).await.is_empty());
     }
@@ -836,10 +922,11 @@ mod tests {
         )
         .await
         .unwrap();
-        set_snooze(&pool, &url("1"), None).await.unwrap();
-        set_due_override(&pool, &url("2"), Some(time(9)))
+        set_snooze(&pool, group(&pool, "1").await, None)
             .await
             .unwrap();
+        let two = group(&pool, "2").await;
+        set_due_override(&pool, two, Some(time(9))).await.unwrap();
 
         let mut updated = item("2", 3, None);
         updated.title = "Updated".to_string();
@@ -853,20 +940,198 @@ mod tests {
         .await
         .unwrap();
 
-        let active = list_items(&pool, &["a"], Filter::Active, time(2))
+        let active = list_groups(&pool, &["a"], Filter::Active, time(2))
             .await
             .unwrap();
         assert_eq!(active.len(), 2);
-        assert_eq!(active[0].id, "2");
-        assert_eq!(active[0].title, "Updated");
-        assert_eq!(active[0].due_override, Some(time(9)));
+        assert_eq!(active[0].id, two);
+        assert_eq!(active[0].items[0].title, "Updated");
+        assert_eq!(active[0].state.due_override, Some(time(9)));
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 2).await, ["a/1"]);
 
+        // Groups go with their items.
         replace_items(&pool, "a", &[], &HashSet::new(), time(3))
             .await
             .unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 3).await.is_empty());
-        assert_eq!(item_url(&pool, "a", "2").await.unwrap(), None);
+        assert!(!group_exists(&pool, two).await.unwrap());
+    }
+
+    fn referring(id: &str, modified: u32, due: Option<u32>, bugs: &[u32]) -> SourceItem {
+        let mut references = vec![crate::sources::references::web(&url(id)).unwrap()];
+        references.extend(bugs.iter().map(crate::sources::references::bugzilla));
+        SourceItem {
+            references,
+            ..item(id, modified, due)
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_items_sharing_references_as_groups() {
+        let pool = connect_in_memory().await.unwrap();
+        let bug = SourceItem {
+            kind: ItemKind::Issue,
+            ..referring("bug", 1, Some(20), &[1])
+        };
+        replace_items(
+            &pool,
+            "a",
+            &[
+                referring("patch", 5, Some(10), &[1]),
+                referring("alone", 3, Some(15), &[]),
+                bug,
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        // Through another source's item too.
+        replace_items(
+            &pool,
+            "b",
+            &[referring("task", 9, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+
+        let groups = list_groups(&pool, &["a", "b"], Filter::Active, time(1))
+            .await
+            .unwrap();
+        let members: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|g| g.items.iter().map(|i| i.id.as_str()).collect())
+            .collect();
+        // Due on the earliest item's date; the issue leads.
+        assert_eq!(members, [vec!["bug", "patch", "task"], vec!["alone"]]);
+        assert_eq!(groups[0].due, Some(time(10)));
+
+        // An override applies to the group.
+        set_due_override(&pool, groups[0].id, Some(time(18)))
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(&pool, &["a", "b"], Filter::Active, 1).await,
+            ["a/alone", "a/bug", "a/patch", "b/task"]
+        );
+
+        // Only the listed sources' items are shown.
+        let groups = list_groups(&pool, &["b"], Filter::Active, time(1))
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].items.len(), 1);
+        assert_eq!(groups[0].due, None);
+    }
+
+    #[tokio::test]
+    async fn new_items_join_a_group_and_its_state() {
+        let pool = connect_in_memory().await.unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[referring("bug", 1, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let id = group(&pool, "bug").await;
+        set_snooze(&pool, id, None).await.unwrap();
+
+        replace_items(
+            &pool,
+            "b",
+            &[referring("patch", 1, None, &[1])],
+            &HashSet::new(),
+            time(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(group(&pool, "patch").await, id);
+        assert!(ids(&pool, &["a", "b"], Filter::Active, 2).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn merged_groups_combine_their_state() {
+        let pool = connect_in_memory().await.unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[
+                referring("one", 1, None, &[1]),
+                referring("two", 1, None, &[2]),
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let (one, two) = (group(&pool, "one").await, group(&pool, "two").await);
+        set_snooze(&pool, one, Some(time(9))).await.unwrap();
+        set_due_override(&pool, one, Some(time(20))).await.unwrap();
+        set_snooze(&pool, two, None).await.unwrap();
+        set_due_override(&pool, two, Some(time(15))).await.unwrap();
+
+        // A patch for both bugs joins them.
+        replace_items(
+            &pool,
+            "b",
+            &[referring("patch", 1, None, &[1, 2])],
+            &HashSet::new(),
+            time(2),
+        )
+        .await
+        .unwrap();
+        let merged = group(&pool, "patch").await;
+        assert_eq!(group(&pool, "one").await, merged);
+        assert_eq!(group(&pool, "two").await, merged);
+        assert!(merged != one && merged != two);
+        assert!(!group_exists(&pool, one).await.unwrap());
+        assert_eq!(
+            states(&pool, 2).await,
+            [(
+                "one".to_string(),
+                GroupState {
+                    snoozed_until: Some(time(9)),
+                    due_override: Some(time(15)),
+                    ..GroupState::default()
+                }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn split_groups_keep_their_state() {
+        let pool = connect_in_memory().await.unwrap();
+        let items = |patch: &[u32]| {
+            [
+                referring("one", 1, None, &[1]),
+                referring("two", 1, None, &[2]),
+                referring("three", 1, None, &[2]),
+                referring("four", 1, None, &[2]),
+                referring("patch", 1, None, patch),
+            ]
+        };
+        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        let id = group(&pool, "one").await;
+        set_snooze(&pool, id, None).await.unwrap();
+
+        // The patch no longer names bug 2: the larger part keeps the group.
+        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), time(2))
+            .await
+            .unwrap();
+        assert_eq!(group(&pool, "two").await, id);
+        assert_eq!(group(&pool, "three").await, id);
+        let split = group(&pool, "one").await;
+        assert!(split != id);
+        assert_eq!(group(&pool, "patch").await, split);
+        // Both are still snoozed.
+        assert!(ids(&pool, &["a"], Filter::Active, 2).await.is_empty());
     }
 
     #[tokio::test]

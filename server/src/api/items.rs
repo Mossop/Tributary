@@ -1,4 +1,4 @@
-//! Items, refreshing and change events.
+//! Items, their groups' state, refreshing and change events.
 
 use std::convert::Infallible;
 
@@ -13,40 +13,40 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
 use crate::Workspace;
-use crate::db::{self, Filter, Item};
+use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::settings;
 use crate::sources::Capabilities;
 
-/// The URL of an item, which its state is kept by.
-async fn find_item(ws: &Workspace, source_id: &str, item_id: &str) -> ApiResult<String> {
-    find_source(ws, source_id).await?;
-    db::item_url(&ws.pool, source_id, item_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item_id}`")))
+async fn find_group(ws: &Workspace, id: i64) -> ApiResult<()> {
+    if db::group_exists(&ws.pool, id).await? {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!("unknown group `{id}`")))
+    }
 }
 
-async fn items(ws: &Workspace, context: &str, filter: Filter) -> ApiResult<Json<Vec<Item>>> {
+async fn groups(ws: &Workspace, context: &str, filter: Filter) -> ApiResult<Json<Vec<Group>>> {
     find_context(ws, context).await?;
     let source_ids = settings::context_source_ids(&ws.pool, context).await?;
     let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
     Ok(Json(
-        db::list_items(&ws.pool, &source_ids, filter, Utc::now()).await?,
+        db::list_groups(&ws.pool, &source_ids, filter, Utc::now()).await?,
     ))
 }
 
 pub async fn context_items(
     State(ws): State<AppState>,
     Path(context): Path<String>,
-) -> ApiResult<Json<Vec<Item>>> {
-    items(&ws, &context, Filter::Active).await
+) -> ApiResult<Json<Vec<Group>>> {
+    groups(&ws, &context, Filter::Active).await
 }
 
 pub async fn context_snoozed(
     State(ws): State<AppState>,
     Path(context): Path<String>,
-) -> ApiResult<Json<Vec<Item>>> {
-    items(&ws, &context, Filter::Snoozed).await
+) -> ApiResult<Json<Vec<Group>>> {
+    groups(&ws, &context, Filter::Snoozed).await
 }
 
 #[derive(Deserialize)]
@@ -92,10 +92,8 @@ pub async fn refresh_source(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn state_changed(ws: &Workspace, source_id: String, item_id: String) -> StatusCode {
-    let _ = ws
-        .events
-        .send(Event::ItemStateChanged { source_id, item_id });
+fn state_changed(ws: &Workspace, group_id: i64) -> StatusCode {
+    let _ = ws.events.send(Event::GroupStateChanged { group_id });
     StatusCode::NO_CONTENT
 }
 
@@ -105,98 +103,117 @@ pub struct SnoozeBody {
     until: Option<DateTime<Utc>>,
 }
 
-pub async fn snooze_item(
+pub async fn snooze_group(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
     Json(body): Json<SnoozeBody>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    db::set_snooze(&ws.pool, &url, body.until).await?;
-    Ok(state_changed(&ws, source, item))
+    find_group(&ws, group).await?;
+    db::set_snooze(&ws.pool, group, body.until).await?;
+    Ok(state_changed(&ws, group))
 }
 
-pub async fn unsnooze_item(
+pub async fn unsnooze_group(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    db::clear_snooze(&ws.pool, &url).await?;
-    Ok(state_changed(&ws, source, item))
+    find_group(&ws, group).await?;
+    db::clear_snooze(&ws.pool, group).await?;
+    Ok(state_changed(&ws, group))
 }
 
 #[derive(Deserialize)]
 pub struct DueBody {
-    /// Null removes the item's due date, for sources that can.
+    /// Null removes the due date of the group's items whose sources can.
     due: Option<DateTime<Utc>>,
 }
 
-/// Sets an item's due date. Sources that can edit due dates change the item
-/// itself; others get an override.
+/// Sets a group's due date. Items whose sources can edit due dates are
+/// changed themselves, and if the group has any other items it gets an
+/// override.
 pub async fn set_due(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
     Json(body): Json<DueBody>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    let record = find_source(&ws, &source).await?;
-    let edits_due = ws
-        .registry
-        .get(&record.kind)
-        .is_some_and(|t| t.capabilities.contains(Capabilities::EDIT_DUE));
-    if !edits_due {
-        let due = body.due.ok_or_else(|| {
-            ApiError::BadRequest("this source can't remove due dates".to_string())
-        })?;
-        db::set_due_override(&ws.pool, &url, Some(due)).await?;
-        return Ok(state_changed(&ws, source, item));
+    find_group(&ws, group).await?;
+    let mut editable = Vec::new();
+    let mut others = false;
+    for (source, item) in db::group_items(&ws.pool, group).await? {
+        let record = find_source(&ws, &source).await?;
+        let edits_due = ws
+            .registry
+            .get(&record.kind)
+            .is_some_and(|t| t.capabilities.contains(Capabilities::EDIT_DUE));
+        if edits_due {
+            editable.push((source, item));
+        } else {
+            others = true;
+        }
     }
-    let running = ws
-        .running(&source)
-        .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
-    running
-        .source
-        .set_due(&item, body.due)
-        .await
-        .map_err(|error| ApiError::Upstream(error.to_string()))?;
-    // An override would hide the change.
-    db::set_due_override(&ws.pool, &url, None).await?;
-    running.handle.refresh().await;
-    Ok(state_changed(&ws, source, item))
+    if body.due.is_none() && editable.is_empty() {
+        return Err(ApiError::BadRequest(
+            "nothing in this group can remove due dates".to_string(),
+        ));
+    }
+    let mut refresh = Vec::new();
+    for (source, item) in &editable {
+        let running = ws
+            .running(source)
+            .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+        running
+            .source
+            .set_due(item, body.due)
+            .await
+            .map_err(|error| ApiError::Upstream(error.to_string()))?;
+        if !refresh.contains(source) {
+            refresh.push(source.clone());
+        }
+    }
+    // Without other items an override would only hide the change.
+    let due_override = if others { body.due } else { None };
+    db::set_due_override(&ws.pool, group, due_override).await?;
+    for source in refresh {
+        if let Some(running) = ws.running(&source) {
+            running.handle.refresh().await;
+        }
+    }
+    Ok(state_changed(&ws, group))
 }
 
-/// Clears the user's override of an item's due date.
+/// Clears the user's override of a group's due date.
 pub async fn clear_due(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    db::set_due_override(&ws.pool, &url, None).await?;
-    Ok(state_changed(&ws, source, item))
+    find_group(&ws, group).await?;
+    db::set_due_override(&ws.pool, group, None).await?;
+    Ok(state_changed(&ws, group))
 }
 
 #[derive(Deserialize)]
 pub struct QueueBody {
-    /// The start of the day to queue the item for, in the user's time zone.
+    /// The start of the day to queue the group for, in the user's time zone.
     day: DateTime<Utc>,
 }
 
-pub async fn queue_item(
+pub async fn queue_group(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
     Json(body): Json<QueueBody>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    db::set_queued_for(&ws.pool, &url, Some(body.day)).await?;
-    Ok(state_changed(&ws, source, item))
+    find_group(&ws, group).await?;
+    db::set_queued_for(&ws.pool, group, Some(body.day)).await?;
+    Ok(state_changed(&ws, group))
 }
 
-pub async fn unqueue_item(
+pub async fn unqueue_group(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path(group): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    let url = find_item(&ws, &source, &item).await?;
-    db::set_queued_for(&ws.pool, &url, None).await?;
-    Ok(state_changed(&ws, source, item))
+    find_group(&ws, group).await?;
+    db::set_queued_for(&ws.pool, group, None).await?;
+    Ok(state_changed(&ws, group))
 }
 
 #[derive(Deserialize)]

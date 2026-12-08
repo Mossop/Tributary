@@ -89,7 +89,7 @@ fn flag(name: &str, status: &str, requestee: &str, setter: &str, date: &str) -> 
 }
 
 async fn items(app: &TestApp) -> Vec<(String, Value)> {
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     items
         .as_array()
         .unwrap()
@@ -166,7 +166,7 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
     add_source(&app, &bugzilla, "assigned").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items.as_array().unwrap().len(), 501);
     let item = items
         .as_array()
@@ -311,7 +311,7 @@ async fn lists_bugs_with_a_flag_requested_of_me() {
         ]
     );
     // When I was asked, not when the bug last changed.
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["modified"], "2026-02-05T00:00:00Z");
     assert_eq!(items[1]["modified"], "2026-02-03T00:00:00Z");
 }
@@ -497,7 +497,7 @@ async fn requests_are_due_after_they_were_made() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     // Friday + 2 business days is Tuesday.
     assert_eq!(items[0]["due"], "2026-02-10T09:00:00Z");
 }
@@ -535,6 +535,6 @@ async fn bugs_can_be_due_after_they_were_created() {
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-10T12:00:00Z");
 }

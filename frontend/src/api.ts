@@ -147,19 +147,32 @@ export interface Item {
   icon: string | null;
   description: string | null;
   modified: string;
+  /** The due date reported by its source. */
   due: string | null;
   /** Whether `due` is the source's default rather than the item's own. */
   due_is_default: boolean;
+  actions: QuickAction[];
+  /** What the item is about, including itself (first). Items sharing one
+   * are grouped. */
+  references: Reference[];
+}
+
+/** Items that share references, shown as one row, along with the user's
+ * state for them. */
+export interface Group {
+  id: number;
+  /** Its items in the context's sources, the lead first. */
+  items: Item[];
+  /** The earliest due date of its items. */
+  due: string | null;
+  /** Whether `due` is a source's default rather than the item's own. */
+  due_is_default: boolean;
   due_override: string | null;
-  /** The start of the day the item is queued for. From then on it's one of
-   * today's items until the queue is cleared. */
+  /** The start of the day the group is queued for. From then on it's one of
+   * today's until the queue is cleared. */
   queued_for: string | null;
   snoozed_until: string | null;
   snoozed_forever: boolean;
-  actions: QuickAction[];
-  /** What the item is about, including itself (first). Items sharing one
-   * are shown together. */
-  references: Reference[];
 }
 
 /** Something an item is about, e.g. bug 123. */
@@ -175,7 +188,7 @@ export interface Reference {
 
 export type ServerEvent =
   | { type: "source-updated"; source_id: string }
-  | { type: "item-state-changed"; source_id: string; item_id: string }
+  | { type: "group-state-changed"; group_id: number }
   | { type: "settings-changed" };
 
 export class ApiError extends Error {
@@ -229,12 +242,16 @@ export function getSources() {
   return request<Source[]>("GET", "/api/sources");
 }
 
+function groupPath(group: Group) {
+  return `/api/groups/${group.id}`;
+}
+
 export function getItems(context: string) {
-  return request<Item[]>("GET", `${contextPath(context)}/items`);
+  return request<Group[]>("GET", `${contextPath(context)}/items`);
 }
 
 export function getSnoozed(context: string) {
-  return request<Item[]>("GET", `${contextPath(context)}/snoozed`);
+  return request<Group[]>("GET", `${contextPath(context)}/snoozed`);
 }
 
 /**
@@ -246,39 +263,40 @@ export function refreshContext(context: string, ifStale = false) {
   return request<void>("POST", `${contextPath(context)}/refresh${query}`);
 }
 
-/** Snoozes an item until a time, or forever when `until` is null. */
-export function snooze(item: Item, until: Date | null) {
-  return request<void>("PUT", `${itemPath(item)}/snooze`, {
+/** Snoozes a group until a time, or forever when `until` is null. */
+export function snooze(group: Group, until: Date | null) {
+  return request<void>("PUT", `${groupPath(group)}/snooze`, {
     until: until?.toISOString() ?? null,
   });
 }
 
-export function unsnooze(item: Item) {
-  return request<void>("DELETE", `${itemPath(item)}/snooze`);
+export function unsnooze(group: Group) {
+  return request<void>("DELETE", `${groupPath(group)}/snooze`);
 }
 
-/** Sets an item's due date, or with null removes it (only for sources that
- * can edit due dates). */
-export function setDue(item: Item, due: Date | null) {
-  return request<void>("PUT", `${itemPath(item)}/due`, {
+/** Sets a group's due date: its items from sources that can edit due dates
+ * are changed, and the group gets an override if it has any others. With
+ * null, removes the due dates of the items that can. */
+export function setDue(group: Group, due: Date | null) {
+  return request<void>("PUT", `${groupPath(group)}/due`, {
     due: due?.toISOString() ?? null,
   });
 }
 
-/** Clears the user's override of an item's due date. */
-export function clearDue(item: Item) {
-  return request<void>("DELETE", `${itemPath(item)}/due`);
+/** Clears the user's override of a group's due date. */
+export function clearDue(group: Group) {
+  return request<void>("DELETE", `${groupPath(group)}/due`);
 }
 
-/** Queues an item for the day starting at `day`. */
-export function queue(item: Item, day: Date) {
-  return request<void>("PUT", `${itemPath(item)}/queue`, {
+/** Queues a group for the day starting at `day`. */
+export function queue(group: Group, day: Date) {
+  return request<void>("PUT", `${groupPath(group)}/queue`, {
     day: day.toISOString(),
   });
 }
 
-export function unqueue(item: Item) {
-  return request<void>("DELETE", `${itemPath(item)}/queue`);
+export function unqueue(group: Group) {
+  return request<void>("DELETE", `${groupPath(group)}/queue`);
 }
 
 /** Performs a quick action, resolving once the item's source has been

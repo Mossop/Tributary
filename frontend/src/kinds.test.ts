@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { ITEM_KINDS, onlyKind, toggleKind, visibleItems } from "./kinds.ts";
-import { makeItem } from "./test-helpers.ts";
+import { ITEM_KINDS, onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
+import { makeGroup, makeItem } from "./test-helpers.ts";
 
 describe("kinds", () => {
   it("lists every kind", () => {
@@ -23,14 +23,18 @@ describe("kinds", () => {
     expect(onlyKind("issue")).toEqual(["task", "patch", "review"]);
   });
 
-  it("filters out hidden kinds", () => {
-    let task = makeItem({ id: "1", kind: "task" });
-    let issue = makeItem({ id: "2", kind: "issue" });
-    let patch = makeItem({ id: "3", kind: "patch" });
-    expect(visibleItems([task, issue, patch], ["issue"])).toEqual([
+  it("filters out groups with only hidden kinds", () => {
+    let group = (id: number, ...kinds: ("task" | "issue" | "patch")[]) =>
+      makeGroup({ id, items: kinds.map((kind) => makeItem({ kind })) });
+    let task = group(1, "task");
+    let issue = group(2, "issue");
+    let patch = group(3, "patch");
+    let both = group(4, "issue", "patch");
+    expect(visibleGroups([task, issue, patch, both], ["issue"])).toEqual([
       task,
       patch,
+      both,
     ]);
-    expect(visibleItems([task, issue], [])).toEqual([task, issue]);
+    expect(visibleGroups([task, issue], [])).toEqual([task, issue]);
   });
 });

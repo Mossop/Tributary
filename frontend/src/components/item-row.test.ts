@@ -18,18 +18,44 @@ vi.mock(
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 
-import { makeItem, makeSource } from "../test-helpers.ts";
+import type { Group, Item, Reference, Source } from "../api.ts";
+import { makeGroup, makeItem, makeSource } from "../test-helpers.ts";
 import type { ItemAction, ItemRow } from "./item-row.ts";
 import "./item-row.ts";
 
 let now = new Date("2026-01-10T12:00:00Z");
 
-async function render(fields: Partial<ItemRow>) {
+interface Options extends Partial<Omit<ItemRow, "group" | "sources">> {
+  /** The group's only item, unless `items` is given. */
+  item?: Item;
+  items?: Item[];
+  /** The group's other fields. */
+  group?: Partial<Group>;
+  /** The source of every item. */
+  source?: Source;
+}
+
+async function render({ item, items, group, source, ...fields }: Options) {
   let row = document.createElement("item-row");
-  Object.assign(row, { now, source: makeSource() }, fields);
+  Object.assign(
+    row,
+    {
+      now,
+      group: makeGroup({ items: items ?? [item ?? makeItem()], ...group }),
+      sources: new Map([["gh", source ?? makeSource()]]),
+    },
+    fields,
+  );
   document.body.append(row);
   await row.updateComplete;
   return row;
+}
+
+/** Collects the actions a row fires. */
+function listen(row: ItemRow): ItemAction[] {
+  let actions: ItemAction[] = [];
+  row.addEventListener("item-action", (e) => actions.push(e.detail));
+  return actions;
 }
 
 /** An item's reference to itself, which comes first. */
@@ -41,6 +67,21 @@ let itself = {
   icon: null,
 };
 
+let bug = (id: string): Reference => ({
+  source: "bugzilla",
+  id,
+  name: `Bug ${id}`,
+  url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
+  icon: "symbol:bug_report",
+});
+
+/** The text of the reference badges. */
+function tags(row: ItemRow): string[] {
+  return [...row.shadowRoot!.querySelectorAll(".references wa-tag")].map((c) =>
+    c.textContent!.trim(),
+  );
+}
+
 /** The menu opened by the button titled `title`. */
 function menu(row: ItemRow, title: string): Element {
   return row.shadowRoot!.querySelector(`wa-button[title='${title}']`)!
@@ -50,6 +91,12 @@ function menu(row: ItemRow, title: string): Element {
 /** The due date menu opened by the calendar button. */
 function dueMenu(row: ItemRow): Element {
   return menu(row, "Due date");
+}
+
+function select(menu: Element, value: string) {
+  menu.dispatchEvent(
+    new CustomEvent("wa-select", { detail: { item: { value } } }),
+  );
 }
 
 afterEach(() => {
@@ -181,85 +228,54 @@ describe("item-row", () => {
         ],
       }),
     });
-    let references = row.shadowRoot!.querySelector(".references")!;
-    expect(
-      [...references.querySelectorAll("wa-tag")].map((c) =>
-        c.textContent!.trim(),
-      ),
-    ).toEqual(["owner/repo#2"]);
+    expect(tags(row)).toEqual(["owner/repo#2"]);
   });
 
-  it("doesn't show references to the other items in its group", async () => {
-    let row = await render({
-      item: makeItem({
-        references: [
-          itself,
-          {
-            source: "bugzilla",
-            id: "1",
-            name: "Bug 1",
-            url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
-            icon: null,
-          },
-          {
-            source: "bugzilla",
-            id: "2",
-            name: "Bug 2",
-            url: "https://bugzilla.mozilla.org/show_bug.cgi?id=2",
-            icon: null,
-          },
-        ],
-      }),
-      groupUrls: ["https://bugzilla.mozilla.org/show_bug.cgi?id=1"],
+  it("shows the lead of a group, with the rest among its references", async () => {
+    let lead = makeItem({
+      id: "bug",
+      kind: "issue",
+      title: "The bug",
+      url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
+      references: [bug("1")],
     });
-    let references = row.shadowRoot!.querySelector(".references")!;
-    expect(
-      [...references.querySelectorAll("wa-tag")].map((c) =>
-        c.textContent!.trim(),
-      ),
-    ).toEqual(["Bug 2"]);
+    let patch = makeItem({ references: [itself, bug("1"), bug("2")] });
+    let row = await render({ items: [lead, patch] });
+    let root = row.shadowRoot!;
+    expect(root.querySelector("a.title")!.textContent).toBe("The bug");
+    // A badge for the group's items, then the patch, then what it's about,
+    // but not the lead.
+    expect(tags(row)).toEqual(["2 items", "owner/repo#1", "Bug 2"]);
   });
 
-  it("shows the references it's given instead of the item's", async () => {
-    let bug = (id: string) => ({
-      source: "bugzilla",
-      id,
-      name: `Bug ${id}`,
-      url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
-      icon: null,
-    });
-    let item = makeItem({ references: [bug("1")] });
-    let tags = (row: ItemRow) =>
-      [...row.shadowRoot!.querySelectorAll(".references wa-tag")].map((c) =>
-        c.textContent!.trim(),
-      );
-    // A group's lead, with the group's references.
+  it("opens the group's items from a badge showing their kinds", async () => {
+    let items = [
+      makeItem({ id: "1", kind: "issue" }),
+      makeItem({ id: "2", kind: "patch" }),
+      makeItem({ id: "3", kind: "patch" }),
+    ];
+    let row = await render({ items });
+    let actions = listen(row);
+    let badge = row.shadowRoot!.querySelector<HTMLElement>("button.members")!;
+    expect(badge.title).toBe("Show all 3 items");
     expect(
-      tags(await render({ item, references: [bug("1"), bug("2")] })),
-    ).toEqual(["Bug 1", "Bug 2"]);
-    document.body.replaceChildren();
-    // The others in the group, with none.
-    let row = await render({ item, references: [] });
-    expect(tags(row)).toEqual([]);
-    expect(row.shadowRoot!.querySelector(".bottom")).toBeNull();
+      [...badge.querySelectorAll("wa-icon")].map((i) => i.getAttribute("name")),
+    ).toEqual(["bug_report", "merge"]);
+    badge.click();
+    expect(actions).toEqual([{ action: "open-group", group: row.group }]);
+
+    // Not for a group of one.
+    row = await render({ item: makeItem() });
+    expect(row.shadowRoot!.querySelector("button.members")).toBeNull();
   });
 
   it("shows more than three references as a menu behind a Links badge", async () => {
-    let bug = (id: string) => ({
-      source: "bugzilla",
-      id,
-      name: `Bug ${id}`,
-      url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
-      icon: "symbol:bug_report",
-    });
-    let item = makeItem({ references: [] });
     let references = (row: ItemRow) =>
       row.shadowRoot!.querySelector(".references")!;
 
     // Three are still badges.
     let row = await render({
-      item,
-      references: [bug("1"), bug("2"), bug("3")],
+      item: makeItem({ references: [itself, bug("1"), bug("2"), bug("3")] }),
     });
     expect(references(row).querySelectorAll("a wa-tag")).toHaveLength(3);
     expect(references(row).querySelector("wa-dropdown")).toBeNull();
@@ -267,16 +283,18 @@ describe("item-row", () => {
 
     let unlinked = { ...bug("5"), url: null };
     row = await render({
-      item,
-      references: [
-        bug("1"),
-        bug("2"),
-        bug("3"),
-        bug("4"),
-        unlinked,
-        // Not shown at all, so it doesn't count.
-        { ...bug("6"), name: null },
-      ],
+      item: makeItem({
+        references: [
+          itself,
+          bug("1"),
+          bug("2"),
+          bug("3"),
+          bug("4"),
+          unlinked,
+          // Not shown at all, so it doesn't count.
+          { ...bug("6"), name: null },
+        ],
+      }),
     });
     let root = references(row);
     expect(root.children).toHaveLength(1);
@@ -308,11 +326,7 @@ describe("item-row", () => {
     ]);
 
     let open = vi.spyOn(window, "open").mockReturnValue(null);
-    root.querySelector("wa-dropdown")!.dispatchEvent(
-      new CustomEvent("wa-select", {
-        detail: { item: { value: items[1].getAttribute("value") } },
-      }),
-    );
+    select(root.querySelector("wa-dropdown")!, items[1].getAttribute("value")!);
     expect(open).toHaveBeenCalledWith(
       "https://bugzilla.mozilla.org/show_bug.cgi?id=2",
       "_blank",
@@ -348,53 +362,46 @@ describe("item-row", () => {
     ).toBe("bug_report");
   });
 
-  it("marks overdue items", async () => {
-    let row = await render({ item: makeItem({ due: "2026-01-09T00:00:00Z" }) });
+  it("marks overdue groups", async () => {
+    let row = await render({ group: { due: "2026-01-09T00:00:00Z" } });
     let tag = row.shadowRoot!.querySelector("wa-tag")!;
     expect(tag.getAttribute("variant")).toBe("danger");
     expect(tag.textContent).toContain("Due");
   });
 
   it("shows upcoming due dates as neutral", async () => {
-    let row = await render({ item: makeItem({ due: "2026-01-20T00:00:00Z" }) });
+    let row = await render({ group: { due: "2026-01-20T00:00:00Z" } });
     expect(
       row.shadowRoot!.querySelector("wa-tag")!.getAttribute("variant"),
     ).toBe("neutral");
   });
 
   it("fires unsnooze in the snoozed view", async () => {
-    let item = makeItem({ snoozed_forever: true });
-    let row = await render({ item, snoozed: true });
+    let row = await render({ group: { snoozed_forever: true }, snoozed: true });
     expect(row.shadowRoot!.textContent).toContain("Snoozed forever");
 
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let actions = listen(row);
     row.shadowRoot!.querySelector<HTMLElement>(".actions wa-button")!.click();
-    expect(actions).toEqual([{ action: "unsnooze", item }]);
+    expect(actions).toEqual([{ action: "unsnooze", group: row.group }]);
   });
 
   it("fires snooze actions from the menu", async () => {
-    let item = makeItem();
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({});
+    let { group } = row;
+    let actions = listen(row);
 
     let dropdown = menu(row, "Snooze");
-    let select = (value: string) =>
-      dropdown.dispatchEvent(
-        new CustomEvent("wa-select", { detail: { item: { value } } }),
-      );
-    select("forever");
-    select("custom");
-    select("1");
+    select(dropdown, "forever");
+    select(dropdown, "custom");
+    select(dropdown, "1");
 
-    expect(actions[0]).toEqual({ action: "snooze", item, until: null });
-    expect(actions[1]).toEqual({ action: "snooze-custom", item });
-    expect(actions[2]).toMatchObject({ action: "snooze", item });
+    expect(actions[0]).toEqual({ action: "snooze", group, until: null });
+    expect(actions[1]).toEqual({ action: "snooze-custom", group });
+    expect(actions[2]).toMatchObject({ action: "snooze", group });
     expect((actions[2] as { until: Date }).until.getHours()).toBe(9);
   });
 
-  it("queues items for today and tomorrow", async () => {
+  it("queues groups for today and tomorrow", async () => {
     let local = new Date(now);
     let today = new Date(
       local.getFullYear(),
@@ -406,12 +413,12 @@ describe("item-row", () => {
       local.getMonth(),
       local.getDate() + 1,
     );
-    // Choices for an item queued for `queuedFor`.
+    // Choices for a group queued for `queuedFor`.
     let choose = async (queuedFor: Date | null) => {
-      let item = makeItem({ queued_for: queuedFor?.toISOString() ?? null });
-      let row = await render({ item });
-      let actions: ItemAction[] = [];
-      row.addEventListener("item-action", (e) => actions.push(e.detail));
+      let row = await render({
+        group: { queued_for: queuedFor?.toISOString() ?? null },
+      });
+      let actions = listen(row);
       let queue = menu(row, "Queue");
       expect(
         [...queue.querySelectorAll("wa-dropdown-item")].map((i) =>
@@ -419,22 +426,19 @@ describe("item-row", () => {
         ),
       ).toEqual(["Today", "Tomorrow"]);
       for (let value of ["today", "tomorrow"]) {
-        queue.dispatchEvent(
-          new CustomEvent("wa-select", { detail: { item: { value } } }),
-        );
+        select(queue, value);
       }
       return actions.map((a) => (a as { day: Date | null }).day);
     };
 
     expect(await choose(null)).toEqual([today, tomorrow]);
-    // Choosing the ticked one takes the item out of the queue.
+    // Choosing the ticked one takes the group out of the queue.
     expect(await choose(today)).toEqual([null, tomorrow]);
     expect(await choose(tomorrow)).toEqual([today, null]);
   });
 
-  it("shows where an item is queued", async () => {
-    let today = makeItem({ queued_for: "2026-01-01T00:00:00Z" });
-    let row = await render({ item: today });
+  it("shows where a group is queued", async () => {
+    let row = await render({ group: { queued_for: "2026-01-01T00:00:00Z" } });
     let checked = () =>
       [...menu(row, "Queue").querySelectorAll("wa-dropdown-item")]
         .filter((i) => (i as HTMLElement & { checked: boolean }).checked)
@@ -442,36 +446,30 @@ describe("item-row", () => {
     expect(checked()).toEqual(["Today"]);
     expect(row.shadowRoot!.textContent).not.toContain("Queued for tomorrow");
 
-    row = await render({
-      item: makeItem({ queued_for: "2026-01-11T00:00:00Z" }),
-    });
+    row = await render({ group: { queued_for: "2026-01-11T00:00:00Z" } });
     expect(checked()).toEqual(["Tomorrow"]);
     expect(row.shadowRoot!.textContent).toContain("Queued for tomorrow");
   });
 
-  it("doesn't keep a ticked queue choice when showing another item", async () => {
-    let row = await render({ item: makeItem({ id: "1" }) });
-    // Choosing Today ticks it, then the row is reused for an unqueued item.
+  it("doesn't keep a ticked queue choice when showing another group", async () => {
+    let row = await render({ group: { id: 1 } });
+    // Choosing Today ticks it, then the row is reused for an unqueued group.
     let today = menu(row, "Queue").querySelector(
       "wa-dropdown-item",
     )! as HTMLElement & { checked: boolean };
     today.checked = true;
-    row.item = makeItem({ id: "2" });
+    row.group = makeGroup({ id: 2 });
     await row.updateComplete;
     expect(today.checked).toBe(false);
   });
 
   it("offers snoozing until before the due date", async () => {
     // Midday UTC: the 20th in practically every time zone.
-    let item = makeItem({ due_override: "2026-01-20T12:00:00Z" });
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({ group: { due_override: "2026-01-20T12:00:00Z" } });
+    let actions = listen(row);
 
-    let menu = row.shadowRoot!.querySelector(
-      "wa-button[title='Snooze']",
-    )!.parentElement!;
-    let items = [...menu.querySelectorAll("wa-dropdown-item")];
+    let snooze = menu(row, "Snooze");
+    let items = [...snooze.querySelectorAll("wa-dropdown-item")];
     let dayBefore = items.find((i) =>
       i.textContent!.includes("One day before due"),
     )!;
@@ -479,29 +477,24 @@ describe("item-row", () => {
       items.some((i) => i.textContent!.includes("One week before due")),
     ).toBe(true);
 
-    menu.dispatchEvent(
-      new CustomEvent("wa-select", {
-        detail: { item: { value: dayBefore.getAttribute("value") } },
-      }),
-    );
+    select(snooze, dayBefore.getAttribute("value")!);
     // A fixed time: 8am local time the day before the due date.
     expect(actions).toEqual([
       {
         action: "snooze",
-        item,
+        group: row.group,
         until: new Date(2026, 0, 19, 8, 0),
       },
     ]);
   });
 
   it("fires due date actions from the menu", async () => {
-    let item = makeItem();
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({});
+    let { group } = row;
+    let actions = listen(row);
 
-    let menu = dueMenu(row);
-    let labels = [...menu.querySelectorAll("wa-dropdown-item")].map(
+    let due = dueMenu(row);
+    let labels = [...due.querySelectorAll("wa-dropdown-item")].map(
       (i) => i.textContent!.trim().split("\n")[0],
     );
     // A Saturday: tomorrow, then next week, then next weekend.
@@ -512,31 +505,25 @@ describe("item-row", () => {
       "Pick a date…",
     ]);
 
-    let select = (value: string) =>
-      menu.dispatchEvent(
-        new CustomEvent("wa-select", { detail: { item: { value } } }),
-      );
-    select("0");
-    select("custom");
-    expect(actions[0]).toMatchObject({ action: "due", item });
+    select(due, "0");
+    select(due, "custom");
+    expect(actions[0]).toMatchObject({ action: "due", group });
     expect((actions[0] as { due: Date }).due).toEqual(
       new Date(2026, 0, 11, 9, 0),
     );
-    expect(actions[1]).toEqual({ action: "due-custom", item });
+    expect(actions[1]).toEqual({ action: "due-custom", group });
   });
 
   it("opens the due date menu from the badge", async () => {
-    let item = makeItem({ due: "2026-01-20T00:00:00Z" });
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({ group: { due: "2026-01-20T00:00:00Z" } });
+    let actions = listen(row);
 
     let trigger = row.shadowRoot!.querySelector("button.due-trigger")!;
     expect(trigger.getAttribute("slot")).toBe("trigger");
     expect(trigger.querySelector("wa-tag")!.textContent).toContain("Due");
-    let menu = trigger.parentElement!;
-    expect(menu.localName).toBe("wa-dropdown");
-    let values = [...menu.querySelectorAll("wa-dropdown-item")].map((i) =>
+    let badgeMenu = trigger.parentElement!;
+    expect(badgeMenu.localName).toBe("wa-dropdown");
+    let values = [...badgeMenu.querySelectorAll("wa-dropdown-item")].map((i) =>
       i.getAttribute("value"),
     );
     expect(values).toEqual(
@@ -544,63 +531,56 @@ describe("item-row", () => {
         i.getAttribute("value"),
       ),
     );
-    menu.dispatchEvent(
-      new CustomEvent("wa-select", { detail: { item: { value: "custom" } } }),
-    );
-    expect(actions).toEqual([{ action: "due-custom", item }]);
+    select(badgeMenu, "custom");
+    expect(actions).toEqual([{ action: "due-custom", group: row.group }]);
   });
 
   it("offers clearing an overridden due date", async () => {
-    let item = makeItem({ due_override: "2026-01-20T00:00:00Z" });
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
-    let menu = dueMenu(row);
-    expect(
-      menu.querySelector("wa-dropdown-item[value='clear']"),
-    ).not.toBeNull();
-    menu.dispatchEvent(
-      new CustomEvent("wa-select", { detail: { item: { value: "clear" } } }),
-    );
-    expect(actions).toEqual([{ action: "clear-due", item }]);
+    let row = await render({ group: { due_override: "2026-01-20T00:00:00Z" } });
+    let actions = listen(row);
+    let due = dueMenu(row);
+    expect(due.querySelector("wa-dropdown-item[value='clear']")).not.toBeNull();
+    select(due, "clear");
+    expect(actions).toEqual([{ action: "clear-due", group: row.group }]);
   });
 
   it("offers removing due dates from sources that can edit them", async () => {
-    let item = makeItem({ due: "2026-01-20T12:00:00Z" });
+    let due = "2026-01-20T12:00:00Z";
     let editable = makeSource({ capabilities: ["edit_due"] });
     let remove = (row: ItemRow) =>
       dueMenu(row).querySelector("wa-dropdown-item[value='remove']");
 
-    let row = await render({ item, source: editable });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({ item: makeItem({ due }), source: editable });
+    let actions = listen(row);
     expect(remove(row)).not.toBeNull();
-    dueMenu(row).dispatchEvent(
-      new CustomEvent("wa-select", { detail: { item: { value: "remove" } } }),
-    );
-    expect(actions).toEqual([{ action: "due", item, due: null }]);
+    select(dueMenu(row), "remove");
+    expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
 
     // Not for other sources, default due dates or overrides.
-    expect(remove(await render({ item }))).toBeNull();
-    let defaulted = makeItem({ due: item.due, due_is_default: true });
+    expect(remove(await render({ item: makeItem({ due }) }))).toBeNull();
+    let defaulted = makeItem({ due, due_is_default: true });
     expect(
       remove(await render({ item: defaulted, source: editable })),
     ).toBeNull();
-    let overridden = makeItem({ due: item.due, due_override: item.due });
     expect(
-      remove(await render({ item: overridden, source: editable })),
+      remove(
+        await render({
+          item: makeItem({ due }),
+          group: { due_override: due },
+          source: editable,
+        }),
+      ),
     ).toBeNull();
   });
 
-  it("fires quick actions", async () => {
+  it("fires the lead's quick actions", async () => {
     let item = makeItem({
       actions: [
         { id: "complete", label: "Mark complete", icon: "symbol:check_circle" },
       ],
     });
-    let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let row = await render({ items: [item, makeItem({ id: "other" })] });
+    let actions = listen(row);
 
     let button = row.shadowRoot!.querySelector<HTMLElement>(
       ".actions wa-button[title='Mark complete']",
@@ -624,8 +604,7 @@ describe("item-row", () => {
       ],
     });
     let row = await render({ item });
-    let actions: ItemAction[] = [];
-    row.addEventListener("item-action", (e) => actions.push(e.detail));
+    let actions = listen(row);
 
     let button = row.shadowRoot!.querySelector<HTMLElement>(
       "wa-button[title='Open in Lando']",
@@ -635,17 +614,6 @@ describe("item-row", () => {
     expect(button.getAttribute("rel")).toBe("noopener noreferrer");
     button.click();
     expect(actions).toEqual([]);
-  });
-
-  it("reflects being nested in a group", async () => {
-    let row = await render({ item: makeItem(), nested: true });
-    expect(row.hasAttribute("nested")).toBe(true);
-    // Nested rows keep their own actions.
-    expect(
-      row.shadowRoot!.querySelector("wa-button[title='Snooze']"),
-    ).not.toBeNull();
-    row = await render({ item: makeItem() });
-    expect(row.hasAttribute("nested")).toBe(false);
   });
 
   it("shows quick actions in progress", async () => {
@@ -664,12 +632,15 @@ describe("item-row", () => {
 
   it("doesn't offer quick actions in the snoozed view", async () => {
     let item = makeItem({
-      snoozed_forever: true,
       actions: [
         { id: "complete", label: "Mark complete", icon: "symbol:check" },
       ],
     });
-    let row = await render({ item, snoozed: true });
+    let row = await render({
+      item,
+      group: { snoozed_forever: true },
+      snoozed: true,
+    });
     expect(
       row.shadowRoot!.querySelector("wa-button[title='Mark complete']"),
     ).toBeNull();

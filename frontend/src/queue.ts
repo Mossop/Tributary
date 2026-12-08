@@ -1,4 +1,4 @@
-import type { Item } from "./api.ts";
+import type { Group } from "./api.ts";
 
 /** Midnight local time, `days` days after `now`'s date. */
 export function startOfDay(now: Date, days = 0): Date {
@@ -8,23 +8,23 @@ export function startOfDay(now: Date, days = 0): Date {
   return date;
 }
 
-/** Whether an item is one of today's: queued for today or an earlier day.
+/** Whether a group is one of today's: queued for today or an earlier day.
  * It stays one until it's taken out of the queue. */
-export function isToday(item: Item, now: Date): boolean {
-  return item.queued_for != null && new Date(item.queued_for) <= now;
+export function isToday(group: Group, now: Date): boolean {
+  return group.queued_for != null && new Date(group.queued_for) <= now;
 }
 
-/** Whether an item is queued for a day that hasn't started yet. */
-export function isQueuedLater(item: Item, now: Date): boolean {
-  return item.queued_for != null && new Date(item.queued_for) > now;
+/** Whether a group is queued for a day that hasn't started yet. */
+export function isQueuedLater(group: Group, now: Date): boolean {
+  return group.queued_for != null && new Date(group.queued_for) > now;
 }
 
-/** Splits items into today's and the rest, keeping their order. */
-export function splitToday(items: Item[], now: Date): [Item[], Item[]] {
-  let today: Item[] = [];
-  let rest: Item[] = [];
-  for (let item of items) {
-    (isToday(item, now) ? today : rest).push(item);
+/** Splits groups into today's and the rest, keeping their order. */
+export function splitToday(groups: Group[], now: Date): [Group[], Group[]] {
+  let today: Group[] = [];
+  let rest: Group[] = [];
+  for (let group of groups) {
+    (isToday(group, now) ? today : rest).push(group);
   }
   return [today, rest];
 }

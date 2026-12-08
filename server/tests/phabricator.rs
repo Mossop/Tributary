@@ -160,7 +160,7 @@ fn revision(id: u64, author: &str, status: (&str, &str), reviewers: &[(&str, &st
 }
 
 async fn items(app: &TestApp) -> Vec<(String, Value)> {
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     items
         .as_array()
         .unwrap()
@@ -342,7 +342,7 @@ async fn lists_patches_waiting_for_my_review() {
     );
     // Without a default due date, histories aren't fetched.
     assert_eq!(history_calls(&conduit).await, 0);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let item = items
         .as_array()
         .unwrap()
@@ -439,7 +439,7 @@ async fn lists_my_patches_ready_to_land() {
         items(&app).await,
         [("D10".to_string(), json!("D10 · Accepted"))]
     );
-    let item = &app.get("/api/contexts/default/items").await[0];
+    let item = &app.items("default").await[0];
     assert_eq!(item["kind"], "patch");
     // Lando only knows about Mozilla's Phabricator, not this mock.
     assert_eq!(item["actions"], json!([]));
@@ -560,7 +560,7 @@ async fn reviews_are_due_after_they_were_requested() {
     .await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let dues: Vec<(&str, &str)> = items
         .as_array()
         .unwrap()
@@ -609,7 +609,7 @@ async fn landing_is_due_after_acceptance() {
     )
     .await;
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-03T09:00:00Z");
 }
 
@@ -633,7 +633,7 @@ async fn patches_can_be_due_after_they_were_created() {
     .await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-04T09:00:00Z");
     // Histories are only needed for the requested time.
     assert_eq!(history_calls(&conduit).await, 0);

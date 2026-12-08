@@ -230,7 +230,7 @@ async fn searches_and_maps_items() {
         "https://github.com/favicon.ico"
     );
 
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     // Most recently updated first.
     let (pr, issue) = (&items[0], &items[1]);
     assert_eq!(pr["id"], "owner/repo#12");
@@ -309,7 +309,7 @@ async fn fetches_a_second_page_at_most() {
         .filter(|r| r.body_json::<Value>().unwrap()["variables"]["after"] == "two")
         .count();
     assert_eq!(third, 0);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let ids: Vec<_> = items.as_array().unwrap().iter().map(|i| &i["id"]).collect();
     assert_eq!(ids, ["owner/repo#1", "owner/repo#2"]);
 }
@@ -380,7 +380,7 @@ async fn skips_results_github_withholds() {
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items.as_array().unwrap().len(), 1);
     assert_eq!(items[0]["id"], "owner/repo#12");
 }
@@ -578,7 +578,7 @@ async fn reviews_are_due_after_they_were_requested() {
     .await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let pr = items
         .as_array()
         .unwrap()
@@ -619,7 +619,7 @@ async fn items_can_be_due_after_they_were_created() {
     .await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     // Friday + 1 business day.
     assert_eq!(items[0]["due"], "2026-03-02T08:00:00Z");
 }

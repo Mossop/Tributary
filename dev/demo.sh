@@ -29,20 +29,19 @@ request() {
 }
 
 request POST /contexts '{"id": "demo", "name": "Demo", "icon": null}' >/dev/null
-source_id=$(
-  jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
-    '{type: "stub", name: "Demo", contexts: ["demo"], config: {items: $items[0]}}' |
-    curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" |
-    jq -r .id
-)
+jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
+  '{type: "stub", name: "Demo", contexts: ["demo"], config: {items: $items[0]}}' |
+  curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
-# The user's state for some items.
+# The user's state for some items' groups.
+groups=$(request GET /contexts/demo/items)
+group() { jq -r --arg id "$1" '.[] | select(any(.items[]; .id == $id)) | .id' <<<"$groups"; }
 day() { jq -n "(now | floor) + $1 * 3600 | todate"; }
-request PUT "/items/$source_id/today/queue" "{\"day\": $(day -1)}" >/dev/null
-request PUT "/items/$source_id/today-2/queue" "{\"day\": $(day -1)}" >/dev/null
-request PUT "/items/$source_id/tomorrow/queue" "{\"day\": $(day 24)}" >/dev/null
-request PUT "/items/$source_id/overridden/due" "{\"due\": $(day 30)}" >/dev/null
-request PUT "/items/$source_id/snoozed/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
+request PUT "/groups/$(group today)/queue" "{\"day\": $(day -1)}" >/dev/null
+request PUT "/groups/$(group today-2)/queue" "{\"day\": $(day -1)}" >/dev/null
+request PUT "/groups/$(group tomorrow)/queue" "{\"day\": $(day 24)}" >/dev/null
+request PUT "/groups/$(group overridden)/due" "{\"due\": $(day 30)}" >/dev/null
+request PUT "/groups/$(group snoozed)/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
 
 echo "Demo ready: browse http://localhost:8080/c/demo"
 wait $server

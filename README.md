@@ -13,9 +13,13 @@ list, so you can see everything you need to do in one place.
   modified first.
 - **Related items are grouped.** A bug, the patch fixing it and a task linking
   to either are shown together, as are a task assigned in a Google Doc and
-  an email linking to that Doc: the group sits where its highest member
-  would, led by an issue (or else a task, then a patch, then a review), with the others
-  indented beneath. Each keeps its own snooze and due date.
+  an email linking to that Doc: the group is one row, led by an issue (or
+  else a task, then a patch, then a review), with links to the other items.
+  Its "N items" badge opens a side drawer listing each item with its own
+  due date and quick actions. Snoozing, due dates and queueing apply to the
+  whole group, which is due on the earliest of its items' due dates unless
+  overridden. Setting a group's due date changes it in sources that can
+  (Google Tasks) and overrides it for the rest.
 - Every item is a **task**, an **issue**, a **patch** (a change of your own,
   e.g. your pull request) or a **review** (someone else's change, e.g. a pull
   request you didn't open or a Phabricator revision waiting for your review).
@@ -343,7 +347,7 @@ Tasks.
 
 An item's `url` identifies it, so it must be unique to that item: the
 dashboard shows items with the same URL from several sources once, and
-snoozes, due date overrides and queueing apply to them all. Use the item's
+they are always in the same group. Use the item's
 canonical URL, so that every source finds the same item at the same URL. If
 an item has no URL of its own, make one unique to it, e.g. by adding a
 fragment with its id to a generic page's URL (as Google Tasks does). To

@@ -1,4 +1,4 @@
-import type { Item, ItemKind } from "./api.ts";
+import type { Group, ItemKind } from "./api.ts";
 
 export interface KindInfo {
   kind: ItemKind;
@@ -16,9 +16,11 @@ export const ITEM_KINDS: KindInfo[] = [
   { kind: "review", label: "Reviews", icon: "rate_review" },
 ];
 
-/** The items whose kind isn't hidden. */
-export function visibleItems(items: Item[], hidden: ItemKind[]): Item[] {
-  return items.filter((item) => !hidden.includes(item.kind));
+/** The groups with an item whose kind isn't hidden. They're shown whole. */
+export function visibleGroups(groups: Group[], hidden: ItemKind[]): Group[] {
+  return groups.filter((group) =>
+    group.items.some((item) => !hidden.includes(item.kind)),
+  );
 }
 
 /** Hides a shown kind, or shows a hidden one. Kept in `ITEM_KINDS` order. */

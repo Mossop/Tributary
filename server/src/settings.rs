@@ -290,19 +290,18 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     tx.commit().await
 }
 
-/// Deletes a source along with its items, the state of items no other source
-/// has, and its status.
+/// Deletes a source along with its items and its status, then groups the
+/// remaining items again, deleting the groups (and their state) only its
+/// items were in.
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     for query in [
-        r#"DELETE FROM item_state
-           WHERE url IN (SELECT url FROM items WHERE source_id = ?1)
-             AND url NOT IN (SELECT url FROM items WHERE source_id != ?1)"#,
         "DELETE FROM items WHERE source_id = ?1",
         "DELETE FROM source_status WHERE source_id = ?1",
     ] {
         sqlx::query(query).bind(id).execute(&mut *tx).await?;
     }
+    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
     let result = sqlx::query("DELETE FROM sources WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)

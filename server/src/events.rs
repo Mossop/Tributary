@@ -8,8 +8,8 @@ use tokio::sync::broadcast;
 pub enum Event {
     /// A source finished a fetch; its items and/or status may have changed.
     SourceUpdated { source_id: String },
-    /// The user's state (snooze, due override) for an item changed.
-    ItemStateChanged { source_id: String, item_id: String },
+    /// The user's state (snooze, due override, queue) for a group changed.
+    GroupStateChanged { group_id: i64 },
     /// Contexts or sources were added, changed or removed.
     SettingsChanged,
 }

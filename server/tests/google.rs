@@ -435,7 +435,7 @@ async fn lists_task_lists_as_options() {
 }
 
 async fn item_ids(app: &TestApp) -> Vec<String> {
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     items
         .as_array()
         .unwrap()
@@ -445,7 +445,7 @@ async fn item_ids(app: &TestApp) -> Vec<String> {
 }
 
 async fn item_titles(app: &TestApp) -> Vec<(String, Value)> {
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     items
         .as_array()
         .unwrap()
@@ -471,7 +471,7 @@ async fn fetches_tasks_from_one_list() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     app.refresh("default").await;
 
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["title"], "First");
     assert_eq!(items[0]["id"], "inbox/dDE");
     assert_eq!(items[0]["actions"][0]["id"], "complete");
@@ -770,12 +770,11 @@ async fn sets_due_dates_on_tasks() {
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
     let source = source["id"].as_str().unwrap();
-    let items = app.get("/api/contexts/default/items").await;
-    let url = items[0]["url"].as_str().unwrap();
+    let group = app.group(source, "inbox/dDE").await;
     // An override from before tasks' own due dates were changed.
     db::set_due_override(
         &app.pool,
-        url,
+        group,
         Some("2026-05-01T00:00:00Z".parse().unwrap()),
     )
     .await
@@ -785,20 +784,21 @@ async fn sets_due_dates_on_tasks() {
     let (status, body) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{source}/inbox%2FdDE/due"),
+            &format!("/api/groups/{group}/due"),
             Some(json!({ "due": "2026-03-04T09:00:00Z" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     // The source was refreshed after changing the task.
     assert!(task_fetches(&google).await > fetches_before);
-    let items = app.get("/api/contexts/default/items").await;
-    let task = items
+    let groups = app.get("/api/contexts/default/items").await;
+    let task = groups
         .as_array()
         .unwrap()
         .iter()
-        .find(|i| i["id"] == "inbox/dDE")
+        .find(|g| g["items"][0]["id"] == "inbox/dDE")
         .unwrap();
+    // Nothing else in the group needs an override.
     assert_eq!(task["due_override"], Value::Null);
 }
 
@@ -819,11 +819,11 @@ async fn removes_due_dates_from_tasks() {
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     assert_eq!(source["capabilities"], json!(["edit_due", "create"]));
     app.refresh("default").await;
-    let source = source["id"].as_str().unwrap();
+    let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
     let (status, body) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{source}/inbox%2FdDE/due"),
+            &format!("/api/groups/{group}/due"),
             Some(json!({ "due": null })),
         )
         .await;
@@ -851,11 +851,11 @@ async fn set_due_on_assigned_task(due: Value, expected: Value) {
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
-    let source = source["id"].as_str().unwrap();
+    let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
     let (status, body) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{source}/inbox%2FdDE/due"),
+            &format!("/api/groups/{group}/due"),
             Some(json!({ "due": due })),
         )
         .await;
@@ -1103,7 +1103,7 @@ async fn lists_gmail_conversations_with_actions() {
     add_gmail_source(&app, &id).await;
     app.refresh("default").await;
 
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let items: Vec<(&str, &str, &str, Vec<&str>)> = items
         .as_array()
         .unwrap()
@@ -1239,7 +1239,7 @@ fn found_doc() -> ResponseTemplate {
 
 /// Each listed item's references, after its reference to itself (first).
 async fn references(app: &TestApp) -> Vec<Value> {
-    app.get("/api/contexts/default/items")
+    app.items("default")
         .await
         .as_array()
         .unwrap()

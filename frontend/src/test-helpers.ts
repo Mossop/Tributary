@@ -1,6 +1,21 @@
 import { vi } from "vitest";
 
-import type { Item, Source } from "./api.ts";
+import type { Group, Item, Source } from "./api.ts";
+
+/** A group of one `makeItem()` by default. */
+export function makeGroup(fields: Partial<Group> = {}): Group {
+  return {
+    id: 1,
+    items: [makeItem()],
+    due: null,
+    due_is_default: false,
+    due_override: null,
+    queued_for: null,
+    snoozed_until: null,
+    snoozed_forever: false,
+    ...fields,
+  };
+}
 
 export function makeItem(fields: Partial<Item> = {}): Item {
   return {
@@ -15,10 +30,6 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     modified: "2026-01-01T00:00:00Z",
     due: null,
     due_is_default: false,
-    due_override: null,
-    queued_for: null,
-    snoozed_until: null,
-    snoozed_forever: false,
     actions: [],
     references: [],
     ...fields,

@@ -27,6 +27,12 @@ fn item_path(app: &TestApp, key: &str, item: &str, action: &str) -> String {
     format!("/api/items/{}/{item}/{action}", app.id(key))
 }
 
+/// The path of a state endpoint of the group of a source's item.
+async fn group_path(app: &TestApp, key: &str, item: &str, action: &str) -> String {
+    let group = app.group(&app.id(key), item).await;
+    format!("/api/groups/{group}/{action}")
+}
+
 #[tokio::test]
 async fn lists_sources_with_status() {
     let app = setup().await;
@@ -63,28 +69,64 @@ async fn items_are_filtered_by_context_and_sorted() {
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/4", "b/3"]);
     assert!(app.ids("/api/contexts/default/items").await.is_empty());
 
-    let items = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(
-        items[0],
+        groups[0],
         json!({
-            "source_id": app.id("b"),
-            "id": "4",
-            "kind": "task",
-            "title": "Item 4",
-            "url": "https://example.com/4",
-            "link": null,
-            "icon": null,
-            "description": null,
-            "modified": "2026-01-01T00:00:00Z",
+            "id": app.group(&app.id("b"), "4").await,
+            "items": [{
+                "source_id": app.id("b"),
+                "id": "4",
+                "kind": "task",
+                "title": "Item 4",
+                "url": "https://example.com/4",
+                "link": null,
+                "icon": null,
+                "description": null,
+                "modified": "2026-01-01T00:00:00Z",
+                "due": "2026-01-10T00:00:00Z",
+                "due_is_default": false,
+                "actions": [],
+                "references": [],
+            }],
             "due": "2026-01-10T00:00:00Z",
             "due_is_default": false,
             "due_override": null,
             "queued_for": null,
             "snoozed_until": null,
             "snoozed_forever": false,
-            "actions": [],
-            "references": [],
         })
+    );
+}
+
+#[tokio::test]
+async fn items_sharing_references_are_one_group() {
+    let app = setup().await;
+    let referring = |id: &str, modified, due| tributary::sources::SourceItem {
+        references: vec![references::bugzilla(1)],
+        ..item(id, modified, due)
+    };
+    app.source("a").set_items(vec![
+        referring("patch", 1, Some(10)),
+        item("other", 1, Some(5)),
+    ]);
+    app.source("b").set_items(vec![referring("bug", 2, None)]);
+    app.refresh("work").await;
+
+    let groups = app.get("/api/contexts/work/items").await;
+    assert_eq!(groups.as_array().unwrap().len(), 2);
+    assert_eq!(groups[1]["items"].as_array().unwrap().len(), 2);
+    // Due on its earliest item's date.
+    assert_eq!(groups[1]["due"], "2026-01-10T00:00:00Z");
+
+    // Its state is the group's.
+    let path = group_path(&app, "b", "bug", "snooze").await;
+    app.request(Method::PUT, &path, Some(json!({ "until": null })))
+        .await;
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["a/other"]);
+    assert_eq!(
+        app.ids("/api/contexts/work/snoozed").await,
+        ["a/patch", "b/bug"]
     );
 }
 
@@ -147,7 +189,7 @@ async fn snooze_and_unsnooze() {
     ]);
     app.refresh("home").await;
 
-    let path = item_path(&app, "b", "owner%2Frepo%231", "snooze");
+    let path = group_path(&app, "b", "owner/repo#1", "snooze").await;
     let (status, _) = app
         .request(
             Method::PUT,
@@ -163,7 +205,7 @@ async fn snooze_and_unsnooze() {
 
     let snoozed = app.get("/api/contexts/home/snoozed").await;
     assert_eq!(snoozed.as_array().unwrap().len(), 1);
-    assert_eq!(snoozed[0]["id"], "owner/repo#1");
+    assert_eq!(snoozed[0]["items"][0]["id"], "owner/repo#1");
     assert_eq!(snoozed[0]["snoozed_until"], "2099-01-01T00:00:00Z");
 
     let (status, _) = app.request(Method::DELETE, &path, None).await;
@@ -188,7 +230,7 @@ async fn snooze_in_the_past_has_no_effect() {
     app.refresh("home").await;
     app.request(
         Method::PUT,
-        &item_path(&app, "b", "1", "snooze"),
+        &group_path(&app, "b", "1", "snooze").await,
         Some(json!({ "until": time(1) })),
     )
     .await;
@@ -196,21 +238,21 @@ async fn snooze_in_the_past_has_no_effect() {
 }
 
 #[tokio::test]
-async fn state_changes_require_known_item() {
+async fn state_changes_require_known_group() {
     let app = setup().await;
     app.refresh("home").await;
     let (status, body) = app
         .request(
             Method::PUT,
-            &item_path(&app, "b", "missing", "snooze"),
+            "/api/groups/999/snooze",
             Some(json!({ "until": null })),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body["error"], "unknown item `missing`");
+    assert_eq!(body["error"], "unknown group `999`");
 
     let (status, _) = app
-        .request(Method::DELETE, "/api/items/zzz/1/due", None)
+        .request(Method::DELETE, "/api/groups/999/due", None)
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -222,7 +264,7 @@ async fn due_override() {
         .set_items(vec![item("1", 1, Some(10)), item("2", 2, None)]);
     app.refresh("home").await;
 
-    let path = item_path(&app, "b", "2", "due");
+    let path = group_path(&app, "b", "2", "due").await;
     let (status, _) = app
         .request(
             Method::PUT,
@@ -231,9 +273,9 @@ async fn due_override() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let items = app.get("/api/contexts/home/items").await;
-    assert_eq!(items[0]["id"], "2");
-    assert_eq!(items[0]["due_override"], "2026-01-05T00:00:00Z");
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[0]["items"][0]["id"], "2");
+    assert_eq!(groups[0]["due_override"], "2026-01-05T00:00:00Z");
 
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -244,7 +286,7 @@ async fn due_override() {
         .request(Method::PUT, &path, Some(json!({ "due": null })))
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "this source can't remove due dates");
+    assert_eq!(body["error"], "nothing in this group can remove due dates");
 }
 
 #[tokio::test]
@@ -253,7 +295,7 @@ async fn queue_and_unqueue() {
     app.source("b").set_items(vec![item("1", 1, None)]);
     app.refresh("home").await;
 
-    let path = item_path(&app, "b", "1", "queue");
+    let path = group_path(&app, "b", "1", "queue").await;
     let (status, _) = app
         .request(
             Method::PUT,
@@ -262,13 +304,13 @@ async fn queue_and_unqueue() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let items = app.get("/api/contexts/home/items").await;
-    assert_eq!(items[0]["queued_for"], "2026-01-05T08:00:00Z");
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[0]["queued_for"], "2026-01-05T08:00:00Z");
 
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let items = app.get("/api/contexts/home/items").await;
-    assert!(items[0]["queued_for"].is_null());
+    let groups = app.get("/api/contexts/home/items").await;
+    assert!(groups[0]["queued_for"].is_null());
 }
 
 #[tokio::test]
@@ -306,9 +348,10 @@ async fn events_stream_reports_changes() {
     let mut body = response.into_body();
 
     let b = app.id("b");
+    let group = app.group(&b, "1").await;
     app.request(Method::POST, &format!("/api/sources/{b}/refresh"), None)
         .await;
-    app.request(Method::DELETE, &item_path(&app, "b", "1", "due"), None)
+    app.request(Method::DELETE, &format!("/api/groups/{group}/due"), None)
         .await;
     app.add_context("extra").await;
 
@@ -331,7 +374,7 @@ async fn events_stream_reports_changes() {
     );
     assert!(
         received.contains(&format!(
-            r#"data: {{"type":"item-state-changed","source_id":"{b}","item_id":"1"}}"#
+            r#"data: {{"type":"group-state-changed","group_id":{group}}}"#
         )),
         "{received}"
     );
@@ -378,7 +421,7 @@ async fn performs_quick_actions_and_refreshes() {
         .set_items(vec![item_with_action("1", 2), item("2", 1, None)]);
     app.refresh("work").await;
 
-    let items = app.get("/api/contexts/work/items").await;
+    let items = app.items("work").await;
     assert_eq!(
         items[0]["actions"],
         json!([{ "id": "done", "label": "Done", "icon": "symbol:check" }])
@@ -480,7 +523,7 @@ async fn link_actions_are_not_performed() {
     app.source("a").set_items(vec![linked]);
     app.refresh("work").await;
 
-    let items = app.get("/api/contexts/work/items").await;
+    let items = app.items("work").await;
     assert_eq!(items[0]["actions"][0]["url"], "https://example.com/land");
 
     let (status, body) = app
@@ -509,7 +552,7 @@ async fn items_carry_their_references() {
     ];
     app.source("a").set_items(vec![referencing]);
     app.refresh("work").await;
-    let items = app.get("/api/contexts/work/items").await;
+    let items = app.items("work").await;
     assert_eq!(
         items[0]["references"],
         json!([

@@ -193,7 +193,7 @@ async fn lists_to_dos_across_pages() {
     let sources = app.get("/api/sources").await;
     assert_eq!(sources[0]["status"]["last_error"], Value::Null);
 
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let items: Vec<(&str, &str, &str, &str)> = items
         .as_array()
         .unwrap()

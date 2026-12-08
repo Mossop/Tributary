@@ -534,7 +534,7 @@ async fn default_due_dates_count_from_items() {
     app.source("d").set_items(vec![counted, own, none]);
     app.refresh("default").await;
 
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let due = |id: &str| {
         items
             .as_array()
@@ -571,7 +571,7 @@ async fn default_due_dates_count_from_items() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let dues: Vec<(&str, &str)> = items
         .as_array()
         .unwrap()
@@ -594,7 +594,7 @@ async fn default_due_dates_count_from_items() {
     )
     .await;
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     assert_eq!(items[0]["due"], Value::Null);
     assert_eq!(app.get("/api/sources").await[0]["default_due"], Value::Null);
 }
@@ -617,17 +617,18 @@ async fn overrides_beat_default_due_dates() {
         .as_str()
         .unwrap()
         .to_string();
+    let group = app.group(&id, "1").await;
     let (status, _) = app
         .request(
             Method::PUT,
-            &format!("/api/items/{id}/1/due"),
+            &format!("/api/groups/{group}/due"),
             Some(json!({ "due": "2026-02-01T00:00:00Z" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let items = app.get("/api/contexts/default/items").await;
-    assert_eq!(items[0]["due"], "2026-01-08T00:00:00Z");
-    assert_eq!(items[0]["due_override"], "2026-02-01T00:00:00Z");
+    let groups = app.get("/api/contexts/default/items").await;
+    assert_eq!(groups[0]["due"], "2026-01-08T00:00:00Z");
+    assert_eq!(groups[0]["due_override"], "2026-02-01T00:00:00Z");
 }
 
 #[tokio::test]
@@ -695,7 +696,7 @@ async fn default_due_dates_are_marked() {
     app.source("d")
         .set_items(vec![item("own", 1, Some(2)), item("default", 1, None)]);
     app.refresh("default").await;
-    let items = app.get("/api/contexts/default/items").await;
+    let items = app.items("default").await;
     let marked: Vec<(&str, &Value)> = items
         .as_array()
         .unwrap()
@@ -734,7 +735,7 @@ async fn default_due_dates_count_from_the_chosen_time() {
             .collect()
     };
     assert_eq!(
-        dues(app.get("/api/contexts/default/items").await),
+        dues(app.items("default").await),
         [
             ("created".to_string(), json!("2026-01-05T00:00:00Z")),
             ("unknown".to_string(), Value::Null),
@@ -756,7 +757,7 @@ async fn default_due_dates_count_from_the_chosen_time() {
     assert_eq!(status, StatusCode::OK, "{body}");
     app.refresh("default").await;
     assert_eq!(
-        dues(app.get("/api/contexts/default/items").await),
+        dues(app.items("default").await),
         [
             ("unknown".to_string(), json!("2026-01-10T00:00:00Z")),
             ("created".to_string(), json!("2026-01-11T00:00:00Z")),

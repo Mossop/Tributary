@@ -8,7 +8,7 @@ import "@awesome.me/webawesome/dist/components/divider/divider.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
-import type { Item, QuickAction, Reference, Source } from "../api.ts";
+import type { Group, Item, QuickAction, Reference, Source } from "../api.ts";
 import {
   absoluteTime,
   effectiveDue,
@@ -20,19 +20,23 @@ import {
 } from "../format.ts";
 import { groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
+import { ITEM_KINDS } from "../kinds.ts";
 import { isQueuedLater, isToday, startOfDay } from "../queue.ts";
 
 export type ItemAction =
-  | { action: "snooze"; item: Item; until: Date | null }
-  | { action: "snooze-custom"; item: Item }
-  | { action: "unsnooze"; item: Item }
-  /** A null `due` removes the item's own due date. */
-  | { action: "due"; item: Item; due: Date | null }
-  | { action: "due-custom"; item: Item }
-  | { action: "clear-due"; item: Item }
+  | { action: "snooze"; group: Group; until: Date | null }
+  | { action: "snooze-custom"; group: Group }
+  | { action: "unsnooze"; group: Group }
+  /** A null `due` removes the due dates of the group's items whose sources
+   * can edit them. */
+  | { action: "due"; group: Group; due: Date | null }
+  | { action: "due-custom"; group: Group }
+  | { action: "clear-due"; group: Group }
   /** Queue for the day starting at `day`, or with null take out of the
    * queue. */
-  | { action: "queue"; item: Item; day: Date | null }
+  | { action: "queue"; group: Group; day: Date | null }
+  /** Show the group's items. */
+  | { action: "open-group"; group: Group }
   | { action: "quick"; item: Item; id: string };
 
 /** More references than this are shown as a menu behind a "Links" badge. */
@@ -44,6 +48,72 @@ const FALLBACK_REFERENCE_ICON = "language";
 
 /** Reference icon URLs that failed to load, so they aren't tried again. */
 let failedIcons = new Set<string>();
+
+/** An item's icon, or its source's, in an element with `className`. */
+export function renderItemIcon(
+  item: Item,
+  source: Source | undefined,
+  className: string,
+) {
+  let icon = item.icon ?? source?.icon;
+  if (!icon) {
+    return html`<span class=${className}></span>`;
+  }
+  let parsed = parseIcon(icon);
+  if ("symbol" in parsed) {
+    return html`<wa-icon class=${className} name=${parsed.symbol}></wa-icon>`;
+  }
+  return html`<img class=${className} src=${parsed.url} alt="" />`;
+}
+
+/** A button for a quick action: a link, or one that fires `onPerform`. */
+export function renderQuickAction(
+  action: QuickAction,
+  busy: boolean,
+  onPerform: () => void,
+) {
+  let icon = parseIcon(action.icon);
+  let content =
+    "symbol" in icon
+      ? html`<wa-icon name=${icon.symbol} label=${action.label}></wa-icon>`
+      : html`<img class="icon" src=${icon.url} alt=${action.label} />`;
+  if (action.url) {
+    // A link: opened by the browser, nothing for the server to do.
+    return html`<wa-button
+      appearance="plain"
+      title=${action.label}
+      href=${action.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      >${content}</wa-button
+    >`;
+  }
+  return html`<wa-button
+    appearance="plain"
+    title=${action.label}
+    ?loading=${busy}
+    ?disabled=${busy}
+    @click=${onPerform}
+  >
+    ${content}
+  </wa-button>`;
+}
+
+/** An item's description, with its links linked. */
+export function renderDescription(item: Item) {
+  if (!item.description) {
+    return nothing;
+  }
+  return html`<div class="description">
+    ${linkify(item.description).map((part) =>
+      "url" in part
+        ? html`<a href=${part.url} target="_blank" rel="noopener noreferrer"
+            >${part.url}</a
+          >`
+        : part.text,
+    )}
+  </div>`;
+}
 
 /** A reference's service icon, if it has one, optionally in a slot.
  * `onFailed` is called if it fails to load, to render it again with the
@@ -85,24 +155,21 @@ export class ItemActionEvent extends Event {
   }
 }
 
+/**
+ * A row for a group of items, which are mostly different views of the same
+ * thing (a bug, its patches, a conversation about it). It shows the group's
+ * lead, links to the rest among its references, and a badge opening all of
+ * them. Snoozing, due dates and queueing apply to the whole group.
+ */
 @customElement("item-row")
 export class ItemRow extends LitElement {
-  @property({ attribute: false }) item!: Item;
-  @property({ attribute: false }) source?: Source;
+  @property({ attribute: false }) group!: Group;
+  /** Every source, by id. */
+  @property({ attribute: false }) sources = new Map<string, Source>();
   /** Shown in the snoozed view. */
   @property({ type: Boolean }) snoozed = false;
-  /** A quick action is in progress. */
+  /** A quick action of the lead is in progress. */
   @property({ type: Boolean }) busy = false;
-  /** Shown under a related item, as part of its group. */
-  @property({ type: Boolean, reflect: true }) nested = false;
-  /** The URLs of the other items in its group, which its references to
-   * aren't shown. */
-  @property({ attribute: false }) groupUrls: string[] = [];
-  /** The references to show instead of the item's own: a group's lead
-   * shows the whole group's, and the others in it none. Like the item's
-   * own, they leave out the items' references to themselves (see
-   * `groupReferences`). */
-  @property({ attribute: false }) references?: Reference[];
   @property({ attribute: false }) now = new Date();
 
   static styles = css`
@@ -111,23 +178,6 @@ export class ItemRow extends LitElement {
       align-items: center;
       gap: var(--wa-space-m);
       padding: var(--wa-space-xs) var(--wa-space-s);
-    }
-
-    /* A related item, shown under its group's lead, indented to line up
-       with the lead's title: the padding, icon and gap. */
-    :host([nested]) {
-      position: relative;
-      padding-left: calc(var(--wa-space-s) + 24px + var(--wa-space-m));
-    }
-
-    /* A divider above it, starting at its indent. */
-    :host([nested])::before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: calc(var(--wa-space-s) + 24px + var(--wa-space-m));
-      right: 0;
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
     }
 
     .icon {
@@ -205,18 +255,22 @@ export class ItemRow extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    /* The "Links" badge opening a menu of the references. */
-    .links {
+    /* The "Links" badge opening a menu of the references, and the badge
+       showing the group's items. */
+    .links,
+    .members {
       all: unset;
       cursor: pointer;
       border-radius: var(--wa-border-radius-m);
     }
 
-    .links:hover wa-tag {
+    .links:hover wa-tag,
+    .members:hover wa-tag {
       text-decoration: underline;
     }
 
-    .links:focus-visible {
+    .links:focus-visible,
+    .members:focus-visible {
       outline: var(--wa-focus-ring);
       outline-offset: var(--wa-focus-ring-offset);
     }
@@ -291,24 +345,17 @@ export class ItemRow extends LitElement {
     this.dispatchEvent(new ItemActionEvent(action));
   }
 
-  private renderIcon() {
-    let icon = this.item.icon ?? this.source?.icon;
-    if (!icon) {
-      return html`<span class="icon"></span>`;
-    }
-    let parsed = parseIcon(icon);
-    if ("symbol" in parsed) {
-      return html`<wa-icon class="icon" name=${parsed.symbol}></wa-icon>`;
-    }
-    return html`<img class="icon" src=${parsed.url} alt="" />`;
+  /** The item leading the group. */
+  private get lead(): Item {
+    return this.group.items[0];
   }
 
   private renderDue() {
-    let due = effectiveDue(this.item);
+    let due = effectiveDue(this.group);
     if (!due) {
       return nothing;
     }
-    let overdue = isOverdue(this.item, this.now);
+    let overdue = isOverdue(this.group, this.now);
     // Clicking the badge opens the due date menu.
     return this.renderDueMenu(
       html`<button
@@ -319,7 +366,7 @@ export class ItemRow extends LitElement {
         <wa-tag size="s" variant=${overdue ? "danger" : "neutral"}>
           <span class="tag-content">
             <wa-icon
-              name=${this.item.due_override ? "edit_calendar" : "event"}
+              name=${this.group.due_override ? "edit_calendar" : "event"}
             ></wa-icon>
             Due ${relativeTime(due, this.now)}
           </span>
@@ -335,15 +382,15 @@ export class ItemRow extends LitElement {
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
       if (value == "clear") {
-        this.fire({ action: "clear-due", item: this.item });
+        this.fire({ action: "clear-due", group: this.group });
       } else if (value == "remove") {
-        this.fire({ action: "due", item: this.item, due: null });
+        this.fire({ action: "due", group: this.group, due: null });
       } else if (value == "custom") {
-        this.fire({ action: "due-custom", item: this.item });
+        this.fire({ action: "due-custom", group: this.group });
       } else {
         this.fire({
           action: "due",
-          item: this.item,
+          group: this.group,
           due: presets[Number(value)].date,
         });
       }
@@ -362,21 +409,22 @@ export class ItemRow extends LitElement {
     </wa-dropdown>`;
   }
 
-  /** Clears the override if there is one, otherwise removes the item's own
-   * due date from sources that can edit due dates. */
+  /** Clears the override if there is one, otherwise removes the due dates
+   * of the items whose sources can edit them, if any have their own. */
   private renderClearDue() {
-    let { item, source } = this;
-    if (item.due_override) {
+    if (this.group.due_override) {
       return html`<wa-divider></wa-divider>
         <wa-dropdown-item value="clear"
           >Clear due date override</wa-dropdown-item
         >`;
     }
-    if (
-      item.due &&
-      !item.due_is_default &&
-      source?.capabilities.includes("edit_due")
-    ) {
+    let removable = this.group.items.some(
+      (item) =>
+        item.due &&
+        !item.due_is_default &&
+        this.sources.get(item.source_id)?.capabilities.includes("edit_due"),
+    );
+    if (removable) {
       return html`<wa-divider></wa-divider>
         <wa-dropdown-item value="remove">Clear due date</wa-dropdown-item>`;
     }
@@ -384,11 +432,11 @@ export class ItemRow extends LitElement {
   }
 
   private renderSnoozedUntil() {
-    if (this.item.snoozed_forever) {
+    if (this.group.snoozed_forever) {
       return html`<span>Snoozed forever</span>`;
     }
-    if (this.item.snoozed_until) {
-      let until = new Date(this.item.snoozed_until);
+    if (this.group.snoozed_until) {
+      let until = new Date(this.group.snoozed_until);
       return html`<span title=${absoluteTime(until)}
         >Snoozed until ${absoluteTime(until)}</span
       >`;
@@ -396,46 +444,17 @@ export class ItemRow extends LitElement {
     return nothing;
   }
 
-  private renderQuickAction(action: QuickAction) {
-    let icon = parseIcon(action.icon);
-    let content =
-      "symbol" in icon
-        ? html`<wa-icon name=${icon.symbol} label=${action.label}></wa-icon>`
-        : html`<img class="icon" src=${icon.url} alt=${action.label} />`;
-    if (action.url) {
-      // A link: opened by the browser, nothing for the server to do.
-      return html`<wa-button
-        appearance="plain"
-        title=${action.label}
-        href=${action.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        >${content}</wa-button
-      >`;
-    }
-    return html`<wa-button
-      appearance="plain"
-      title=${action.label}
-      ?loading=${this.busy}
-      ?disabled=${this.busy}
-      @click=${() =>
-        this.fire({ action: "quick", item: this.item, id: action.id })}
-    >
-      ${content}
-    </wa-button>`;
-  }
-
-  /** The menu queueing the item for today or tomorrow. Choosing the one
+  /** The menu queueing the group for today or tomorrow. Choosing the one
    * it's queued for takes it out of the queue. */
   private renderQueueMenu() {
-    let today = isToday(this.item, this.now);
-    let later = isQueuedLater(this.item, this.now);
+    let today = isToday(this.group, this.now);
+    let later = isQueuedLater(this.group, this.now);
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let tomorrow = event.detail.item.value == "tomorrow";
       let queued = tomorrow ? later : today;
       this.fire({
         action: "queue",
-        item: this.item,
+        group: this.group,
         day: queued ? null : startOfDay(this.now, tomorrow ? 1 : 0),
       });
     };
@@ -444,7 +463,7 @@ export class ItemRow extends LitElement {
         <wa-icon name="today" label="Queue"></wa-icon>
       </wa-button>
       <!-- Choosing a checkbox item ticks it, and rows are reused for other
-        items, so always set the live state. -->
+        groups, so always set the live state. -->
       <wa-dropdown-item value="today" type="checkbox" .checked=${live(today)}
         >Today</wa-dropdown-item
       >
@@ -458,31 +477,36 @@ export class ItemRow extends LitElement {
     if (this.snoozed) {
       return html`<wa-button
         appearance="plain"
-        @click=${() => this.fire({ action: "unsnooze", item: this.item })}
+        @click=${() => this.fire({ action: "unsnooze", group: this.group })}
       >
         <wa-icon slot="start" name="notifications_active"></wa-icon>
         Unsnooze
       </wa-button>`;
     }
 
-    let presets = snoozePresets(this.now, effectiveDue(this.item));
+    let presets = snoozePresets(this.now, effectiveDue(this.group));
     let onSnooze = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
       if (value == "custom") {
-        this.fire({ action: "snooze-custom", item: this.item });
+        this.fire({ action: "snooze-custom", group: this.group });
       } else if (value == "forever") {
-        this.fire({ action: "snooze", item: this.item, until: null });
+        this.fire({ action: "snooze", group: this.group, until: null });
       } else {
         this.fire({
           action: "snooze",
-          item: this.item,
+          group: this.group,
           until: presets[Number(value)].date,
         });
       }
     };
 
+    let lead = this.lead;
     return html`
-      ${this.item.actions.map((action) => this.renderQuickAction(action))}
+      ${lead.actions.map((action) =>
+        renderQuickAction(action, this.busy, () =>
+          this.fire({ action: "quick", item: lead, id: action.id }),
+        ),
+      )}
       ${this.renderQueueMenu()}
       <wa-dropdown placement="bottom-end" @wa-select=${onSnooze}>
         <wa-button slot="trigger" appearance="plain" title="Snooze">
@@ -508,16 +532,37 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The references with a name (see `references`) to show. References to
-   * the item itself (its first, or any with its own URL), and to the other
-   * items in its group, aren't shown. */
+  /** The group's references with a name to show: its other items first,
+   * then everything they're about. References to the lead (its first, or
+   * any with its URL) aren't shown. */
   private shownReferences(): Reference[] {
-    return (this.references ?? groupReferences([this.item])).filter(
-      (reference) =>
-        reference.name &&
-        reference.url != this.item.url &&
-        !(reference.url && this.groupUrls.includes(reference.url)),
+    return groupReferences(this.group).filter(
+      (reference) => reference.name && reference.url != this.lead.url,
     );
+  }
+
+  /** A badge showing how many items the group has, with their kinds'
+   * icons, opening them all. Nothing for a group of one. */
+  private renderMembers() {
+    let { items } = this.group;
+    if (items.length < 2) {
+      return nothing;
+    }
+    let kinds = ITEM_KINDS.filter(({ kind }) =>
+      items.some((item) => item.kind == kind),
+    );
+    return html`<button
+      class="members"
+      title="Show all ${items.length} items"
+      @click=${() => this.fire({ action: "open-group", group: this.group })}
+    >
+      <wa-tag size="s" variant="neutral">
+        <span class="tag-content">
+          ${kinds.map(({ icon }) => html`<wa-icon name=${icon}></wa-icon>`)}
+          ${items.length} items
+        </span>
+      </wa-tag>
+    </button>`;
   }
 
   /** Renders the references again once an icon failed, with the fallback. */
@@ -584,35 +629,21 @@ export class ItemRow extends LitElement {
   }
 
   render() {
+    let lead = this.lead;
     return html`
-      ${this.renderIcon()}
+      ${renderItemIcon(lead, this.sources.get(lead.source_id), "icon")}
       <div class="main">
         <div class="top">
           <div class="text">
             <a
               class="title"
-              title=${this.item.title}
-              href=${this.item.link ?? this.item.url}
+              title=${lead.title}
+              href=${lead.link ?? lead.url}
               target="_blank"
               rel="noopener noreferrer"
-              >${this.item.title}</a
+              >${lead.title}</a
             >
-            ${
-              this.item.description
-                ? html`<div class="description">
-                    ${linkify(this.item.description).map((part) =>
-                      "url" in part
-                        ? html`<a
-                            href=${part.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            >${part.url}</a
-                          >`
-                        : part.text,
-                    )}
-                  </div>`
-                : nothing
-            }
+            ${renderDescription(lead)}
           </div>
           <div class="actions">${this.renderActions()}</div>
         </div>
@@ -621,13 +652,15 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The references beside the due date and queue or snooze state, if
-   * there are any. */
+  /** The group's items and references beside the due date and queue or
+   * snooze state, if there are any. */
   private renderBottom() {
-    let references = this.renderReferences();
+    let references = [this.renderMembers(), ...this.renderReferences()].filter(
+      (part) => part != nothing,
+    );
     let meta = [
       this.renderDue(),
-      isQueuedLater(this.item, this.now)
+      isQueuedLater(this.group, this.now)
         ? html`<span>Queued for tomorrow</span>`
         : nothing,
       this.snoozed ? this.renderSnoozedUntil() : nothing,

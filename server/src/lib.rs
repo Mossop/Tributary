@@ -27,6 +27,7 @@ pub mod drive;
 pub mod due;
 pub mod events;
 pub mod google;
+pub mod groups;
 pub mod mcp;
 pub mod scheduler;
 pub mod settings;
@@ -69,6 +70,9 @@ impl Workspace {
         registry: Registry,
     ) -> anyhow::Result<Arc<Self>> {
         settings::ensure_default_context(&pool).await?;
+        // Items stored before groups were don't have one until their next
+        // fetch.
+        db::regroup(&pool, Utc::now()).await?;
         let activity = Arc::new(Activity::new(config.polling.active_timeout));
         let google = config
             .google

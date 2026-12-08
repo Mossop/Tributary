@@ -9,7 +9,7 @@ import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 
-import type { Item, Section, Source } from "../api.ts";
+import type { Group, Section, Source } from "../api.ts";
 import {
   type Route,
   hidesSwitcher,
@@ -17,15 +17,15 @@ import {
   routeUrl,
   takeHideSwitcher,
 } from "../route.ts";
-import { groupItems, groupReferences } from "../groups.ts";
 import { splitToday } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
-import { ITEM_KINDS, visibleItems } from "../kinds.ts";
+import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
 import type { CreateItemDialog } from "./create-item-dialog.ts";
 import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
+import "./group-drawer.ts";
 import type { ItemActionEvent } from "./item-row.ts";
 import "./item-row.ts";
 import "./settings-page.ts";
@@ -34,6 +34,9 @@ import "./settings-page.ts";
 export class AppShell extends LitElement {
   store = new Store();
   @state() private state: State = this.store.state;
+  /** The group whose items the drawer shows, by id, so it's found again
+   * when the items are reloaded. */
+  @state() private openGroup: number | null = null;
   @query("date-dialog") private dateDialog!: DateDialog;
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
 
@@ -314,42 +317,45 @@ export class AppShell extends LitElement {
 
   private async onItemAction(event: ItemActionEvent) {
     let detail = event.detail;
-    let { item } = detail;
     switch (detail.action) {
       case "snooze":
-        await this.store.snooze(item, detail.until);
+        await this.store.snooze(detail.group, detail.until);
         break;
       case "unsnooze":
-        await this.store.unsnooze(item);
+        await this.store.unsnooze(detail.group);
         break;
       case "due":
-        await this.store.setDue(item, detail.due);
+        await this.store.setDue(detail.group, detail.due);
         break;
       case "clear-due":
-        await this.store.clearDue(item);
+        await this.store.clearDue(detail.group);
         break;
       case "queue":
-        await this.store.queue(item, detail.day);
+        await this.store.queue(detail.group, detail.day);
+        break;
+      case "open-group":
+        this.openGroup = detail.group.id;
         break;
       case "quick":
-        await this.store.performAction(item, detail.id);
+        await this.store.performAction(detail.item, detail.id);
         break;
       case "snooze-custom": {
         let tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
         let until = await this.dateDialog.pick("Snooze until", tomorrow);
         if (until) {
-          await this.store.snooze(item, until);
+          await this.store.snooze(detail.group, until);
         }
         break;
       }
       case "due-custom": {
-        let current = item.due_override ?? item.due;
+        let { group } = detail;
+        let current = group.due_override ?? group.due;
         let initial = current
           ? new Date(current)
           : new Date(Date.now() + 24 * 60 * 60 * 1000);
         let due = await this.dateDialog.pick("Due date", initial);
         if (due) {
-          await this.store.setDue(item, due);
+          await this.store.setDue(group, due);
         }
         break;
       }
@@ -592,7 +598,7 @@ export class AppShell extends LitElement {
   }
 
   private renderItems() {
-    let { items, sources, route, loaded, itemsLoaded } = this.state;
+    let { items, route, loaded, itemsLoaded } = this.state;
     let snoozed = route.view == "snoozed";
     if (!loaded) {
       return html`<div class="empty"><wa-spinner></wa-spinner></div>`;
@@ -602,7 +608,7 @@ export class AppShell extends LitElement {
     if (!itemsLoaded) {
       return nothing;
     }
-    let shown = visibleItems(items, this.store.hiddenKinds());
+    let shown = visibleGroups(items, this.store.hiddenKinds());
     if (items.length > 0 && shown.length == 0) {
       return html`<div class="card empty">
         Everything here is hidden by the filters above.
@@ -627,41 +633,31 @@ export class AppShell extends LitElement {
       </div>`;
     }
     let now = new Date();
-    let sourcesById = new Map(sources.map((s) => [s.id, s]));
-    // The lead shows the whole group's references, once each.
-    let row = (item: Item, nested: boolean, group: Item[]) =>
-      html`<item-row
-        .item=${item}
-        .source=${sourcesById.get(item.source_id)}
-        .now=${now}
-        .groupUrls=${group.filter((other) => other != item).map((other) => other.url)}
-        .references=${nested ? [] : groupReferences(group)}
-        ?snoozed=${snoozed}
-        ?nested=${nested}
-        ?busy=${this.state.busy.includes(itemKey(item))}
-      ></item-row>`;
-    // Related items are shown under the group's lead.
-    // Keyed so each item keeps its own row (and its open menus and other
+    let sourcesById = this.sourcesById();
+    // Keyed so each group keeps its own row (and its open menus and other
     // state) when the list changes.
-    let groups = (items: Item[]) =>
+    let groups = (groups: Group[]) =>
       repeat(
-        groupItems(items),
-        ([lead]) => itemKey(lead),
-        (group) => {
-          let [lead, ...related] = group;
-          return html`<div class="group">
-            ${row(lead, false, group)}
-            ${repeat(related, itemKey, (item) => row(item, true, group))}
-          </div>`;
-        },
+        groups,
+        (group) => group.id,
+        (group) =>
+          html`<div class="group">
+            <item-row
+              .group=${group}
+              .sources=${sourcesById}
+              .now=${now}
+              ?snoozed=${snoozed}
+              ?busy=${this.state.busy.includes(itemKey(group.items[0]))}
+            ></item-row>
+          </div>`,
       );
-    let card = (items: Item[]) =>
+    let card = (items: Group[]) =>
       html`<div class="card">${groups(items)}</div>`;
     // A titled list, collapsed or expanded by clicking its title. A list
     // that's the only one can't be collapsed.
     let collapsed = this.store.collapsedSections();
     let section = (
-      items: Item[],
+      items: Group[],
       title: string,
       section: Section,
       only = false,
@@ -711,6 +707,27 @@ export class AppShell extends LitElement {
     `;
   }
 
+  private sourcesById() {
+    return new Map(this.state.sources.map((s) => [s.id, s]));
+  }
+
+  /** The drawer showing the open group's items. It closes if the group is
+   * no longer listed. */
+  private renderDrawer() {
+    let group =
+      this.state.route.view == "settings"
+        ? undefined
+        : this.state.items.find((g) => g.id == this.openGroup);
+    return html`<group-drawer
+      .group=${group ?? null}
+      .sources=${this.sourcesById()}
+      .busy=${this.state.busy}
+      .now=${new Date()}
+      @item-action=${this.onItemAction}
+      @group-drawer-close=${() => (this.openGroup = null)}
+    ></group-drawer>`;
+  }
+
   private renderBody() {
     let { route } = this.state;
     if (route.view == "settings") {
@@ -738,7 +755,7 @@ export class AppShell extends LitElement {
       <div class="top">
         ${this.renderHeader()} ${settings ? nothing : this.renderKinds()}
       </div>
-      ${this.renderErrors()} ${this.renderBody()}
+      ${this.renderErrors()} ${this.renderBody()} ${this.renderDrawer()}
       <date-dialog></date-dialog>
       <create-item-dialog></create-item-dialog>
     `;

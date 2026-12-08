@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "./api.ts";
-import { makeItem, mockFetch } from "./test-helpers.ts";
+import { makeGroup, makeItem, mockFetch } from "./test-helpers.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -47,26 +47,26 @@ describe("settings api", () => {
 });
 
 describe("api", () => {
-  it("fetches items for a context", async () => {
-    let items = [makeItem()];
-    let calls = mockFetch({ "GET /api/contexts/work/items": items });
-    expect(await api.getItems("work")).toEqual(items);
+  it("fetches groups of items for a context", async () => {
+    let groups = [makeGroup()];
+    let calls = mockFetch({ "GET /api/contexts/work/items": groups });
+    expect(await api.getItems("work")).toEqual(groups);
     expect(calls).toEqual([
       { method: "GET", url: "/api/contexts/work/items", body: undefined },
     ]);
   });
 
-  it("encodes item ids in paths", async () => {
+  it("changes groups' state by id", async () => {
     let calls = mockFetch();
-    await api.unsnooze(makeItem({ source_id: "gh", id: "owner/repo#1" }));
-    expect(calls[0].url).toBe("/api/items/gh/owner%2Frepo%231/snooze");
+    await api.unsnooze(makeGroup({ id: 7 }));
+    expect(calls[0].url).toBe("/api/groups/7/snooze");
     expect(calls[0].method).toBe("DELETE");
   });
 
   it("sends snooze times", async () => {
     let calls = mockFetch();
-    await api.snooze(makeItem(), new Date("2026-02-01T09:00:00Z"));
-    await api.snooze(makeItem(), null);
+    await api.snooze(makeGroup(), new Date("2026-02-01T09:00:00Z"));
+    await api.snooze(makeGroup(), null);
     expect(calls.map((c) => c.body)).toEqual([
       { until: "2026-02-01T09:00:00.000Z" },
       { until: null },
@@ -115,8 +115,8 @@ describe("api", () => {
 
   it("sends due overrides", async () => {
     let calls = mockFetch();
-    await api.setDue(makeItem(), new Date("2026-02-01T09:00:00Z"));
-    await api.clearDue(makeItem());
+    await api.setDue(makeGroup(), new Date("2026-02-01T09:00:00Z"));
+    await api.clearDue(makeGroup());
     expect(calls.map((c) => [c.method, c.body])).toEqual([
       ["PUT", { due: "2026-02-01T09:00:00.000Z" }],
       ["DELETE", undefined],

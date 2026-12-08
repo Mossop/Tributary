@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Item } from "./api.ts";
+import type { Group } from "./api.ts";
 import {
   effectiveDue,
   fromDateInput,
@@ -14,36 +14,27 @@ import {
 } from "./format.ts";
 import type { DatePreset } from "./format.ts";
 
-function item(fields: Partial<Item> = {}): Item {
+function group(fields: Partial<Group> = {}): Group {
   return {
-    source_id: "s",
-    id: "1",
-    kind: "task",
-    title: "Item",
-    url: "https://example.com",
-    link: null,
-    icon: null,
-    description: null,
-    modified: "2026-01-01T00:00:00Z",
+    id: 1,
+    items: [],
     due: null,
     due_is_default: false,
     due_override: null,
     queued_for: null,
     snoozed_until: null,
     snoozed_forever: false,
-    actions: [],
-    references: [],
     ...fields,
   };
 }
 
 describe("effectiveDue", () => {
   it("is null without a due date", () => {
-    expect(effectiveDue(item())).toBeNull();
+    expect(effectiveDue(group())).toBeNull();
   });
 
   it("uses the source's due date", () => {
-    expect(effectiveDue(item({ due: "2026-01-05T00:00:00Z" }))).toEqual(
+    expect(effectiveDue(group({ due: "2026-01-05T00:00:00Z" }))).toEqual(
       new Date("2026-01-05T00:00:00Z"),
     );
   });
@@ -51,7 +42,7 @@ describe("effectiveDue", () => {
   it("prefers the override", () => {
     expect(
       effectiveDue(
-        item({
+        group({
           due: "2026-01-05T00:00:00Z",
           due_override: "2026-02-01T00:00:00Z",
         }),
@@ -64,14 +55,14 @@ describe("isOverdue", () => {
   let now = new Date("2026-01-10T00:00:00Z");
 
   it("is false without a due date", () => {
-    expect(isOverdue(item(), now)).toBe(false);
+    expect(isOverdue(group(), now)).toBe(false);
   });
 
   it("compares the effective due date", () => {
-    expect(isOverdue(item({ due: "2026-01-05T00:00:00Z" }), now)).toBe(true);
+    expect(isOverdue(group({ due: "2026-01-05T00:00:00Z" }), now)).toBe(true);
     expect(
       isOverdue(
-        item({
+        group({
           due: "2026-01-05T00:00:00Z",
           due_override: "2026-01-11T00:00:00Z",
         }),

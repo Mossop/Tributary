@@ -308,7 +308,38 @@ impl TestApp {
         assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
-    /// Ids (`source key/item`) of the items returned by a list endpoint.
+    /// The items of the groups returned by a list endpoint, in order.
+    pub async fn items_at(&self, uri: &str) -> Value {
+        self.get(uri)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["items"].as_array().unwrap().clone())
+            .collect()
+    }
+
+    /// The items of a context's (unsnoozed) groups, in order.
+    pub async fn items(&self, context: &str) -> Value {
+        self.items_at(&format!("/api/contexts/{context}/items"))
+            .await
+    }
+
+    /// The id of the group of a source's item.
+    pub async fn group(&self, source_id: &str, item_id: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT m.group_id FROM group_members m JOIN items i ON i.url = m.url
+             WHERE i.source_id = ?1 AND i.item_id = ?2",
+        )
+        .bind(source_id)
+        .bind(item_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Ids (`source key/item`) of the items of the groups returned by a list
+    /// endpoint.
     pub async fn ids(&self, uri: &str) -> Vec<String> {
         let keys: HashMap<String, String> = self
             .ids
@@ -317,7 +348,7 @@ impl TestApp {
             .iter()
             .map(|(key, id)| (id.clone(), key.clone()))
             .collect();
-        self.get(uri)
+        self.items_at(uri)
             .await
             .as_array()
             .unwrap()

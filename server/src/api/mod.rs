@@ -70,16 +70,16 @@ pub fn router(workspace: AppState) -> Router {
         .route("/sources/{source}/refresh", post(items::refresh_source))
         .route("/sources/{source}/items", post(items::create_item))
         .route(
-            "/items/{source}/{item}/snooze",
-            put(items::snooze_item).delete(items::unsnooze_item),
+            "/groups/{group}/snooze",
+            put(items::snooze_group).delete(items::unsnooze_group),
         )
         .route(
-            "/items/{source}/{item}/due",
+            "/groups/{group}/due",
             put(items::set_due).delete(items::clear_due),
         )
         .route(
-            "/items/{source}/{item}/queue",
-            put(items::queue_item).delete(items::unqueue_item),
+            "/groups/{group}/queue",
+            put(items::queue_group).delete(items::unqueue_group),
         )
         .route(
             "/items/{source}/{item}/actions/{action}",
