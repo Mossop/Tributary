@@ -11,6 +11,7 @@ import type WaInput from "@awesome.me/webawesome/dist/components/input/input.js"
 export class TitleDialog extends LitElement {
   @state() private value = "";
   @state() private placeholder = "";
+  @state() private hint = "";
   @state() private open = false;
   @query("wa-input") private input!: WaInput;
 
@@ -20,10 +21,15 @@ export class TitleDialog extends LitElement {
    * own), resolving with the trimmed title (empty to use the lead's, shown
    * as `placeholder`) or null if cancelled. Text left from an earlier
    * opening is replaced. */
-  pick(current: string, placeholder: string): Promise<string | null> {
+  pick(
+    current: string,
+    placeholder: string,
+    hint: string,
+  ): Promise<string | null> {
     this.resolve?.(null);
     this.value = current;
     this.placeholder = placeholder;
+    this.hint = hint;
     this.open = true;
     return new Promise((resolve) => (this.resolve = resolve));
   }
@@ -49,7 +55,7 @@ export class TitleDialog extends LitElement {
         <form @submit=${this.submit}>
           <wa-input
             label="Title"
-            hint="Leave empty to use the item's own title."
+            hint=${this.hint}
             placeholder=${this.placeholder}
             autofocus
             .value=${live(this.value)}

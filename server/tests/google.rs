@@ -803,6 +803,91 @@ async fn sets_due_dates_on_tasks() {
 }
 
 #[tokio::test]
+async fn renames_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(json!({ "title": "Renamed" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "dDE" })))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let group = app.group(source, "inbox/dDE").await;
+    // A title from before the task itself was renamed.
+    db::set_title(&app.pool, group, Some("Old")).await.unwrap();
+    let fetches_before = task_fetches(&google).await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/title"),
+            Some(json!({ "title": " Renamed " })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The source was refreshed after renaming the task.
+    assert!(task_fetches(&google).await > fetches_before);
+    let groups = app.get("/api/contexts/default/items").await;
+    let task = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["items"][0]["id"] == "inbox/dDE")
+        .unwrap();
+    // The task's own title is shown.
+    assert_eq!(task["title"], Value::Null);
+}
+
+#[tokio::test]
+async fn retitles_groups_of_tasks_without_renaming_them() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(0)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let first = app.group(source, "inbox/dDE").await;
+    let second = app.group(source, "inbox/t2").await;
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{first}/join"),
+            Some(json!({ "group": second })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let group = app.group(source, "inbox/dDE").await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/title"),
+            Some(json!({ "title": "Both" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let groups = app.get("/api/contexts/default/items").await;
+    assert_eq!(groups[0]["title"], "Both");
+}
+
+#[tokio::test]
 async fn removes_due_dates_from_tasks() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;
@@ -817,7 +902,10 @@ async fn removes_due_dates_from_tasks() {
     .await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
-    assert_eq!(source["capabilities"], json!(["edit_due", "create"]));
+    assert_eq!(
+        source["capabilities"],
+        json!(["edit_due", "create", "rename"])
+    );
     app.refresh("default").await;
     let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
     let (status, body) = app

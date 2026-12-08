@@ -364,7 +364,20 @@ export class AppShell extends LitElement {
       case "rename": {
         let { group } = detail;
         let lead = group.items[0].title;
-        let title = await this.titleDialog.pick(group.title ?? "", lead);
+        // The server renames an item alone in its group in its source, if
+        // the source can.
+        let inSource =
+          group.items.length == 1 &&
+          this.state.sources
+            .find((s) => s.id == group.items[0].source_id)
+            ?.capabilities.includes("rename");
+        let title = await this.titleDialog.pick(
+          group.title ?? (inSource ? lead : ""),
+          lead,
+          inSource
+            ? "Renames the item in its source."
+            : "Leave empty to use the item's own title.",
+        );
         if (title == null) {
           break;
         }

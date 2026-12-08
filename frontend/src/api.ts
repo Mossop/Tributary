@@ -43,7 +43,8 @@ export interface Source {
   status: SourceStatus;
   /** What the source's type can do: `edit_due` if items' due dates are
    * changed and removed in the source rather than overridden, `create` if
-   * items can be created with `createItem`. */
+   * items can be created with `createItem`, `rename` if an item alone in
+   * its group is renamed in the source by `setTitle`. */
   capabilities: string[];
 }
 

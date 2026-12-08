@@ -66,7 +66,7 @@ pub fn source_type() -> SourceType {
     .with_icon(ICON)
     .with_scope(GOOGLE, SCOPE)
     .without_created()
-    .with_capabilities(Capabilities::EDIT_DUE | Capabilities::CREATE)
+    .with_capabilities(Capabilities::EDIT_DUE | Capabilities::CREATE | Capabilities::RENAME)
     .with_options(|_, config, context| {
         Box::pin(async move {
             let Some(account) = config.get("account").and_then(Value::as_str) else {
@@ -596,6 +596,12 @@ impl Source for GoogleTasksSource {
 
     async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
         self.set_date(item_id, due.map(|due| due.date_naive()))
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    async fn rename(&self, item_id: &str, title: &str) -> Result<(), SourceError> {
+        self.patch(item_id, serde_json::json!({ "title": title }))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }

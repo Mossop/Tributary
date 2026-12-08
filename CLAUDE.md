@@ -149,6 +149,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   an issue, else a task, patch, review (`lead_rank`). `set_due` on a group
   (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
   Google Tasks) and sets the override only if some member's source can't.
+  `set_title` renames a group of one item in its source if it can
+  (`RENAME`: Google Tasks), clearing the group's title; other groups,
+  including any of several items, get the title instead.
   Items grouped by hand are pairs of URLs in `manual_links` (`a` < `b`),
   connected as if they shared a reference. `join` stores a pair for every
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)

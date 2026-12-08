@@ -256,7 +256,8 @@ pub struct TitleBody {
     title: String,
 }
 
-/// Gives a group a title, shown instead of its lead's.
+/// Gives a group a title, shown instead of its lead's. A group of one item
+/// whose source can rename it is renamed in the source instead.
 pub async fn set_title(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
@@ -266,6 +267,27 @@ pub async fn set_title(
     let title = body.title.trim();
     if title.is_empty() {
         return Err(ApiError::BadRequest("a title is required".to_string()));
+    }
+    if let [(source, item)] = db::group_items(&ws.pool, group).await?.as_slice() {
+        let record = find_source(&ws, source).await?;
+        let renames = ws
+            .registry
+            .get(&record.kind)
+            .is_some_and(|t| t.capabilities.contains(Capabilities::RENAME));
+        if renames {
+            let running = ws
+                .running(source)
+                .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+            running
+                .source
+                .rename(item, title)
+                .await
+                .map_err(|error| ApiError::Upstream(error.to_string()))?;
+            // A title of the group's own would hide the new one.
+            db::set_title(&ws.pool, group, None).await?;
+            running.handle.refresh().await;
+            return Ok(state_changed(&ws, group));
+        }
     }
     db::set_title(&ws.pool, group, Some(title)).await?;
     Ok(state_changed(&ws, group))

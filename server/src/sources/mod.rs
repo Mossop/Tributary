@@ -181,6 +181,15 @@ pub trait Source: Send + Sync {
         ))
     }
 
+    /// Changes an item's title in the source itself. Only called for types
+    /// with [`Capabilities::RENAME`], for items alone in their group; others
+    /// get the group's title instead. The source is refreshed afterwards.
+    async fn rename(&self, _item_id: &str, _title: &str) -> Result<(), SourceError> {
+        Err(SourceError::Message(
+            "this source can't rename items".to_string(),
+        ))
+    }
+
     /// Creates an item titled `title`, due on `due` if given. Only called for
     /// types with [`Capabilities::CREATE`]. The source is refreshed
     /// afterwards.
@@ -201,9 +210,15 @@ impl Capabilities {
     pub const EDIT_DUE: Self = Self(1);
     /// Items can be created from the dashboard ([`Source::create`]).
     pub const CREATE: Self = Self(2);
+    /// Items can be renamed in the source ([`Source::rename`]).
+    pub const RENAME: Self = Self(4);
 
     /// Each capability with the name the API gives it.
-    const NAMES: &[(Self, &str)] = &[(Self::EDIT_DUE, "edit_due"), (Self::CREATE, "create")];
+    const NAMES: &[(Self, &str)] = &[
+        (Self::EDIT_DUE, "edit_due"),
+        (Self::CREATE, "create"),
+        (Self::RENAME, "rename"),
+    ];
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
