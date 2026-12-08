@@ -83,6 +83,16 @@ describe("api", () => {
     expect(calls[0].url).toBe("/api/items/gh/inbox%2Ft1/actions/complete");
   });
 
+  it("groups items by hand", async () => {
+    let calls = mockFetch();
+    await api.joinGroups(makeGroup({ id: 2 }), makeGroup({ id: 5 }));
+    await api.removeFromGroup(makeItem({ source_id: "gh", id: "inbox/t1" }));
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "/api/groups/2/join", { group: 5 }],
+      ["DELETE", "/api/items/gh/inbox%2Ft1/group", undefined],
+    ]);
+  });
+
   it("adds token accounts", async () => {
     let calls = mockFetch();
     await api.addTokenAccount("github", { token: "t", api_url: null });

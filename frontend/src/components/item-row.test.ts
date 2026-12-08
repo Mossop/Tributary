@@ -645,4 +645,71 @@ describe("item-row", () => {
       row.shadowRoot!.querySelector("wa-button[title='Mark complete']"),
     ).toBeNull();
   });
+
+  describe("dragging", () => {
+    /** A drag event carrying `data`, as happy-dom's lack a DataTransfer. */
+    function drag(type: string, data: Map<string, string>) {
+      let event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, {
+        dataTransfer: {
+          get types() {
+            return [...data.keys()];
+          },
+          setData: (key: string, value: string) => data.set(key, value),
+          effectAllowed: "none",
+          dropEffect: "none",
+        },
+      });
+      return event;
+    }
+
+    it("joins the dragged group onto the row it's dropped on", async () => {
+      let from = await render({ group: { id: 1 } });
+      let to = await render({ group: { id: 2 } });
+      let actions = listen(to);
+      let handle = from.shadowRoot!.querySelector<HTMLElement>(".handle")!;
+      expect(handle.getAttribute("draggable")).toBe("true");
+      // Only the handle drags the row.
+      expect(from.hasAttribute("draggable")).toBe(false);
+
+      let data = new Map<string, string>();
+      handle.dispatchEvent(drag("dragstart", data));
+      expect(data.get("application/x-tributary-group")).toBe("1");
+      let over = drag("dragover", data);
+      to.dispatchEvent(over);
+      expect(over.defaultPrevented).toBe(true);
+      await to.updateComplete;
+      expect(to.hasAttribute("drop-target")).toBe(true);
+
+      to.dispatchEvent(drag("drop", data));
+      await to.updateComplete;
+      expect(to.hasAttribute("drop-target")).toBe(false);
+      expect(actions).toEqual([
+        { action: "join", group: to.group, other: from.group },
+      ]);
+    });
+
+    it("doesn't accept a row dropped on itself", async () => {
+      let row = await render({ group: { id: 1 } });
+      let actions = listen(row);
+      let data = new Map<string, string>();
+      row
+        .shadowRoot!.querySelector(".handle")!
+        .dispatchEvent(drag("dragstart", data));
+      let over = drag("dragover", data);
+      row.dispatchEvent(over);
+      expect(over.defaultPrevented).toBe(false);
+      row.dispatchEvent(drag("drop", data));
+      row.dispatchEvent(drag("dragend", data));
+      expect(actions).toEqual([]);
+    });
+
+    it("has no drag handle in the snoozed view", async () => {
+      let row = await render({
+        group: { snoozed_forever: true },
+        snoozed: true,
+      });
+      expect(row.shadowRoot!.querySelector(".handle")).toBeNull();
+    });
+  });
 });

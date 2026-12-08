@@ -108,6 +108,25 @@ describe("group-drawer", () => {
     expect(button.hasAttribute("loading")).toBe(true);
   });
 
+  it("removes items grouped by hand from the group", async () => {
+    let manual = makeGroup({
+      items: [
+        makeItem({ id: "task", kind: "task", manually_grouped: true }),
+        makeItem({ id: "patch" }),
+      ],
+    });
+    let drawer = await render({ group: manual });
+    let actions: ItemAction[] = [];
+    drawer.addEventListener("item-action", (e) => actions.push(e.detail));
+    let buttons = [
+      ...drawer.shadowRoot!.querySelectorAll<HTMLElement>("wa-button.ungroup"),
+    ];
+    // Only the one grouped by hand.
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    expect(actions).toEqual([{ action: "ungroup", item: manual.items[0] }]);
+  });
+
   it("reports when it has closed", async () => {
     let drawer = await render({ group });
     let closed = vi.fn();

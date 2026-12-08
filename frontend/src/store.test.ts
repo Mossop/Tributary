@@ -343,6 +343,53 @@ describe("Store", () => {
     ]);
   });
 
+  it("joins groups and reloads", async () => {
+    let calls = routes();
+    await store.start(work);
+    calls.length = 0;
+
+    await store.joinGroups(makeGroup({ id: 1 }), makeGroup({ id: 2 }));
+    await store.removeFromGroup(makeItem());
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/groups/1/join",
+      "GET /api/contexts/work/items",
+      "GET /api/contexts/work/snoozed",
+      "DELETE /api/items/gh/owner%2Frepo%231/group",
+      "GET /api/contexts/work/items",
+      "GET /api/contexts/work/snoozed",
+    ]);
+  });
+
+  it("resolves changes once a reload overtaking theirs has finished", async () => {
+    routes();
+    await store.start(work);
+    // Each items request waits to be released, then returns its group.
+    let pending: (() => void)[] = [];
+    let mocked = fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url == "/api/contexts/work/items") {
+        let id = pending.length + 10;
+        await new Promise<void>((resolve) => pending.push(resolve));
+        return new Response(JSON.stringify([makeGroup({ id })]));
+      }
+      return mocked(url, init);
+    });
+
+    let done = false;
+    let snoozed = store.snooze(makeGroup(), null).then(() => (done = true));
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    // The server's event reloads again before the change's reload is back.
+    events.emit({ type: "group-state-changed", group_id: 1 });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[0]();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(done).toBe(false);
+
+    pending[1]();
+    await snoozed;
+    expect(store.state.items.map((g) => g.id)).toEqual([11]);
+  });
+
   it("keeps the error when a change fails", async () => {
     routes();
     await store.start(work);

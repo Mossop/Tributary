@@ -88,6 +88,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "due_is_default": false,
                 "actions": [],
                 "references": [],
+                "manually_grouped": false,
             }],
             "due": "2026-01-10T00:00:00Z",
             "due_is_default": false,
@@ -128,6 +129,72 @@ async fn items_sharing_references_are_one_group() {
         app.ids("/api/contexts/work/snoozed").await,
         ["a/patch", "b/bug"]
     );
+}
+
+#[tokio::test]
+async fn items_are_grouped_by_hand() {
+    let app = setup().await;
+    app.source("a")
+        .set_items(vec![item("task", 1, Some(10)), item("other", 1, None)]);
+    app.source("b").set_items(vec![item("thread", 2, None)]);
+    app.refresh("work").await;
+    let (task, thread) = (
+        app.group(&app.id("a"), "task").await,
+        app.group(&app.id("b"), "thread").await,
+    );
+    app.request(
+        Method::PUT,
+        &format!("/api/groups/{thread}/snooze"),
+        Some(json!({ "until": "2100-01-01T00:00:00Z" })),
+    )
+    .await;
+
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{task}/join"),
+            Some(json!({ "group": thread })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let joined = app.group(&app.id("a"), "task").await;
+    assert_eq!(app.group(&app.id("b"), "thread").await, joined);
+    // Only one was snoozed, so the merged group isn't.
+    let groups = app.get("/api/contexts/work/items").await;
+    assert_eq!(groups[0]["id"], joined);
+    assert_eq!(groups[0]["items"][1]["manually_grouped"], true);
+
+    // It survives a refresh.
+    app.refresh("work").await;
+    assert_eq!(app.group(&app.id("b"), "thread").await, joined);
+
+    // Removing an item splits them again.
+    let (status, _) = app
+        .request(
+            Method::DELETE,
+            &item_path(&app, "b", "thread", "group"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(app.group(&app.id("b"), "thread").await != app.group(&app.id("a"), "task").await);
+
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{joined}/join"),
+            Some(json!({ "group": joined })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = app
+        .request(
+            Method::POST,
+            "/api/groups/9999/join",
+            Some(json!({ "group": joined })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

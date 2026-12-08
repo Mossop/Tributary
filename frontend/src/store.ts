@@ -80,6 +80,8 @@ export class Store extends EventTarget {
   private events: EventSourceLike | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private loadSequence = 0;
+  /** The most recent item load (see `loadItems`). */
+  private latestLoad: Promise<void> = Promise.resolve();
   /** The most recently viewed context, to return to from settings. */
   private lastContext: string | null = null;
   private onVisibilityChange = () => {
@@ -296,7 +298,19 @@ export class Store extends EventTarget {
     await this.loadItems();
   }
 
+  /** Loads the items, resolving once they're shown: if a later load
+   * overtakes this one, once that has finished too. */
   async loadItems() {
+    let load = this.fetchItems();
+    this.latestLoad = load;
+    await load;
+    while (load != this.latestLoad) {
+      load = this.latestLoad;
+      await load;
+    }
+  }
+
+  private async fetchItems() {
     let { context, view } = this.state.route;
     if (context == null || view == "settings") {
       return;
@@ -371,6 +385,14 @@ export class Store extends EventTarget {
    * out of the queue. */
   queue(group: Group, day: Date | null) {
     return this.mutate(day ? api.queue(group, day) : api.unqueue(group));
+  }
+
+  joinGroups(group: Group, other: Group) {
+    return this.mutate(api.joinGroups(group, other));
+  }
+
+  removeFromGroup(item: Item) {
+    return this.mutate(api.removeFromGroup(item));
   }
 
   async performAction(item: Item, action: string) {

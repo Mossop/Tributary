@@ -155,6 +155,8 @@ export interface Item {
   /** What the item is about, including itself (first). Items sharing one
    * are grouped. */
   references: Reference[];
+  /** Whether the user grouped it with others by hand. */
+  manually_grouped: boolean;
 }
 
 /** Items that share references, shown as one row, along with the user's
@@ -297,6 +299,18 @@ export function queue(group: Group, day: Date) {
 
 export function unqueue(group: Group) {
   return request<void>("DELETE", `${groupPath(group)}/queue`);
+}
+
+/** Groups another group's items with a group's by hand. */
+export function joinGroups(group: Group, other: Group) {
+  return request<void>("POST", `${groupPath(group)}/join`, {
+    group: other.id,
+  });
+}
+
+/** Takes an item out of the group it was put in by hand. */
+export function removeFromGroup(item: Item) {
+  return request<void>("DELETE", `${itemPath(item)}/group`);
 }
 
 /** Performs a quick action, resolving once the item's source has been

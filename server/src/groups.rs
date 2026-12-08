@@ -189,6 +189,27 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
             .expect("pushed above")
             .extend(references.iter().map(|r| format!("{}:{}", r.source, r.id)));
     }
+
+    // Items grouped by hand are connected as if they shared a reference.
+    sqlx::query(
+        "DELETE FROM manual_links
+         WHERE a NOT IN (SELECT url FROM items) OR b NOT IN (SELECT url FROM items)",
+    )
+    .execute(&mut *conn)
+    .await?;
+    let links: Vec<(String, String)> = sqlx::query_as("SELECT a, b FROM manual_links")
+        .fetch_all(&mut *conn)
+        .await?;
+    let indexes: HashMap<&str, usize> = urls.iter().enumerate().map(|(i, url)| (*url, i)).collect();
+    for (a, b) in &links {
+        let key = format!("manual:{a} {b}");
+        for url in [a, b] {
+            if let Some(&index) = indexes.get(url.as_str()) {
+                keys[index].push(key.clone());
+            }
+        }
+    }
+
     let groups: Vec<Vec<&str>> = connect(&keys)
         .into_iter()
         .map(|group| group.into_iter().map(|index| urls[index]).collect())
@@ -246,6 +267,42 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
         .execute(&mut *conn)
         .await?;
     Ok(())
+}
+
+/// Groups two groups' items together by hand, linking every item of one
+/// to every item of the other, then regroups. The merged group is new, with
+/// their state combined.
+pub async fn join(
+    conn: &mut SqliteConnection,
+    group: i64,
+    other: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO manual_links (a, b)
+         SELECT MIN(x.url, y.url), MAX(x.url, y.url)
+         FROM group_members x, group_members y
+         WHERE x.group_id = ?1 AND y.group_id = ?2",
+    )
+    .bind(group)
+    .bind(other)
+    .execute(&mut *conn)
+    .await?;
+    regroup(conn, now).await
+}
+
+/// Removes the links grouping an item by hand, then regroups. It stays in
+/// its group if it shares references with the rest.
+pub async fn ungroup(
+    conn: &mut SqliteConnection,
+    url: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM manual_links WHERE a = ?1 OR b = ?1")
+        .bind(url)
+        .execute(&mut *conn)
+        .await?;
+    regroup(conn, now).await
 }
 
 #[cfg(test)]

@@ -146,6 +146,11 @@ frontend in `frontend/`. See README.md for features and configuration.
   an issue, else a task, patch, review (`lead_rank`). `set_due` on a group
   (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
   Google Tasks) and sets the override only if some member's source can't.
+  Items grouped by hand are pairs of URLs in `manual_links` (`a` < `b`),
+  connected as if they shared a reference. `join` stores a pair for every
+  combination of two groups' items, so `ungroup` (deleting one URL's pairs)
+  leaves the rest together; it can't split items sharing references.
+  Pairs with URLs no longer stored are deleted when regrouping.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items
   without `due` one counted from their `due_from` (requested), `created` or
@@ -200,7 +205,11 @@ frontend in `frontend/`. See README.md for features and configuration.
   showing its lead and the lead's quick actions; snooze, due and queue
   act on the group. A group with several items has an "N items" badge
   that opens `group-drawer`, a side drawer listing each item with its own
-  due date and quick actions. `app-shell` keeps the open group's id and
+  due date and quick actions (and "Remove from group" for items with
+  `manually_grouped`). Rows are `draggable` outside the Snoozed view:
+  dropping one on another fires `join`. The dragged group is kept in a
+  module variable, because drag data can't be read before the drop.
+  `app-shell` keeps the open group's id and
   looks it up again after each reload. Rows are keyed by group id with
   `repeat`, so state like an open menu stays with its group. Checkbox
   dropdown items (the queue menu) bind `.checked=${live(..)}`, because

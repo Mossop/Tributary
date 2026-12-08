@@ -336,6 +336,12 @@ export class AppShell extends LitElement {
       case "open-group":
         this.openGroup = detail.group.id;
         break;
+      case "join":
+        await this.store.joinGroups(detail.group, detail.other);
+        break;
+      case "ungroup":
+        await this.store.removeFromGroup(detail.item);
+        break;
       case "quick":
         await this.store.performAction(detail.item, detail.id);
         break;

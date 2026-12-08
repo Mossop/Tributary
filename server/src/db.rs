@@ -65,6 +65,8 @@ pub struct Item {
     pub due_is_default: bool,
     pub actions: Vec<QuickAction>,
     pub references: Vec<Described>,
+    /// Whether the user grouped the item with others by hand.
+    pub manually_grouped: bool,
 }
 
 /// Items that share references (see [`groups`]), along with the user's state
@@ -105,6 +107,7 @@ struct ItemRow {
     due_is_default: bool,
     actions: String,
     refs: String,
+    manually_grouped: bool,
     group_id: i64,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
@@ -154,6 +157,7 @@ impl ItemRow {
                     described
                 })
                 .collect(),
+            manually_grouped: row.manually_grouped,
         }
     }
 }
@@ -260,7 +264,11 @@ pub async fn list_groups(
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
-               i.modified, i.due, i.due_is_default, i.actions, i.refs, m.group_id,
+               i.modified, i.due, i.due_is_default, i.actions, i.refs,
+               EXISTS (
+                   SELECT 1 FROM manual_links l WHERE l.a = i.url OR l.b = i.url
+               ) AS manually_grouped,
+               m.group_id,
                g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for
         FROM (
             SELECT *, ROW_NUMBER() OVER (
@@ -342,6 +350,46 @@ pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> 
     let mut tx = pool.begin().await?;
     groups::regroup(&mut tx, now).await?;
     tx.commit().await
+}
+
+/// Groups two groups' items together by hand (see [`groups::join`]).
+pub async fn join_groups(
+    pool: &SqlitePool,
+    group: i64,
+    other: i64,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
+    groups::join(&mut tx, group, other, now).await?;
+    tx.commit().await
+}
+
+/// Takes an item out of the group it was put in by hand (see
+/// [`groups::ungroup`]). Returns its group afterwards, or None if there is
+/// no such item.
+pub async fn remove_from_group(
+    pool: &SqlitePool,
+    source_id: &str,
+    item_id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<i64>> {
+    let mut tx = pool.begin().await?;
+    let url: Option<String> =
+        sqlx::query_scalar("SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2")
+            .bind(source_id)
+            .bind(item_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(url) = url else {
+        return Ok(None);
+    };
+    groups::ungroup(&mut tx, &url, now).await?;
+    let group = sqlx::query_scalar("SELECT group_id FROM group_members WHERE url = ?1")
+        .bind(&url)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(group))
 }
 
 /// Whether there's a group with the id.
@@ -1132,6 +1180,81 @@ mod tests {
         assert_eq!(group(&pool, "patch").await, split);
         // Both are still snoozed.
         assert!(ids(&pool, &["a"], Filter::Active, 2).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn groups_items_by_hand() {
+        let pool = connect_in_memory().await.unwrap();
+        let items = [
+            item("one", 1, None),
+            item("two", 2, None),
+            item("three", 3, None),
+        ];
+        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        let (one, two, three) = (
+            group(&pool, "one").await,
+            group(&pool, "two").await,
+            group(&pool, "three").await,
+        );
+        join_groups(&pool, one, two, time(1)).await.unwrap();
+        let joined = group(&pool, "one").await;
+        join_groups(&pool, joined, three, time(1)).await.unwrap();
+        let joined = group(&pool, "one").await;
+        assert_eq!(group(&pool, "two").await, joined);
+        assert_eq!(group(&pool, "three").await, joined);
+        assert!(
+            items_flagged(&pool).await.iter().all(|(_, manual)| *manual),
+            "every item is grouped by hand"
+        );
+
+        // A refetch keeps them together.
+        replace_items(&pool, "a", &items, &HashSet::new(), time(2))
+            .await
+            .unwrap();
+        assert_eq!(group(&pool, "three").await, joined);
+
+        // Removing one leaves the others together.
+        let removed = remove_from_group(&pool, "a", "one", time(2)).await.unwrap();
+        assert_eq!(removed, Some(group(&pool, "one").await));
+        assert!(group(&pool, "one").await != joined);
+        assert_eq!(group(&pool, "two").await, group(&pool, "three").await);
+        assert_eq!(
+            items_flagged(&pool).await,
+            [
+                ("one".to_string(), false),
+                ("three".to_string(), true),
+                ("two".to_string(), true)
+            ]
+        );
+        assert_eq!(
+            remove_from_group(&pool, "a", "missing", time(2))
+                .await
+                .unwrap(),
+            None
+        );
+
+        // An item that's no longer fetched loses its links.
+        replace_items(&pool, "a", &items[..2], &HashSet::new(), time(3))
+            .await
+            .unwrap();
+        assert!(group(&pool, "one").await != group(&pool, "two").await);
+        assert_eq!(
+            items_flagged(&pool).await,
+            [("one".to_string(), false), ("two".to_string(), false)]
+        );
+    }
+
+    /// Every item's id and whether it's grouped by hand, by id.
+    async fn items_flagged(pool: &SqlitePool) -> Vec<(String, bool)> {
+        let mut flagged: Vec<(String, bool)> = items(pool, &["a"], Filter::Active, 1)
+            .await
+            .into_iter()
+            .map(|item| (item.id, item.manually_grouped))
+            .collect();
+        flagged.sort();
+        flagged
     }
 
     #[tokio::test]

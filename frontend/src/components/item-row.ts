@@ -1,5 +1,5 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
-import { customElement, property } from "lit/decorators.js";
+import { customElement, property, state } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
@@ -37,7 +37,18 @@ export type ItemAction =
   | { action: "queue"; group: Group; day: Date | null }
   /** Show the group's items. */
   | { action: "open-group"; group: Group }
+  /** Group `other`'s items with `group`'s by hand. */
+  | { action: "join"; group: Group; other: Group }
+  /** Take an item out of the group it was put in by hand. */
+  | { action: "ungroup"; item: Item }
   | { action: "quick"; item: Item; id: string };
+
+/** The type of the group id a dragged row carries. */
+const DRAG_TYPE = "application/x-tributary-group";
+
+/** The group whose row is being dragged. Drag data can't be read until the
+ * drop, and rows only accept other groups. */
+let dragging: Group | null = null;
 
 /** More references than this are shown as a menu behind a "Links" badge. */
 const MAX_REFERENCES = 3;
@@ -171,6 +182,8 @@ export class ItemRow extends LitElement {
   /** A quick action of the lead is in progress. */
   @property({ type: Boolean }) busy = false;
   @property({ attribute: false }) now = new Date();
+  /** Another group's row is dragged over this one. */
+  @state() private dropTarget = false;
 
   static styles = css`
     :host {
@@ -178,6 +191,27 @@ export class ItemRow extends LitElement {
       align-items: center;
       gap: var(--wa-space-m);
       padding: var(--wa-space-xs) var(--wa-space-s);
+    }
+
+    /* Quiet until the row is hovered, and close to the item's icon. */
+    .handle {
+      flex: none;
+      display: flex;
+      margin-right: calc(-1 * var(--wa-space-s));
+      font-size: 20px;
+      color: var(--wa-color-text-quiet);
+      opacity: 0.4;
+      cursor: grab;
+    }
+
+    :host(:hover) .handle {
+      opacity: 1;
+    }
+
+    :host([drop-target]) {
+      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
+      outline-offset: calc(-1 * var(--wa-border-width-m));
+      background: var(--wa-color-brand-fill-quiet);
     }
 
     .icon {
@@ -341,8 +375,93 @@ export class ItemRow extends LitElement {
     }
   `;
 
+  constructor() {
+    super();
+    this.addEventListener("dragend", () => (dragging = null));
+    this.addEventListener("dragover", this.onDragOver);
+    this.addEventListener("dragleave", this.onDragLeave);
+    this.addEventListener("drop", this.onDrop);
+  }
+
   private fire(action: ItemAction) {
     this.dispatchEvent(new ItemActionEvent(action));
+  }
+
+  /** Dragging starts from the handle, but shows the whole row. */
+  private onDragStart = (event: DragEvent) => {
+    if (!event.dataTransfer) {
+      return;
+    }
+    dragging = this.group;
+    event.dataTransfer.setData(DRAG_TYPE, String(this.group.id));
+    event.dataTransfer.effectAllowed = "link";
+    let handle = event.currentTarget as HTMLElement;
+    let row = this.getBoundingClientRect();
+    let at = handle.getBoundingClientRect();
+    event.dataTransfer.setDragImage?.(
+      this,
+      at.left - row.left + at.width / 2,
+      at.top - row.top + at.height / 2,
+    );
+  };
+
+  /** Whether the row being dragged can be dropped here. */
+  private accepts(event: DragEvent) {
+    return (
+      !this.snoozed &&
+      dragging != null &&
+      dragging.id != this.group.id &&
+      (event.dataTransfer?.types.includes(DRAG_TYPE) ?? false)
+    );
+  }
+
+  private onDragOver = (event: DragEvent) => {
+    if (!this.accepts(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = "link";
+    this.dropTarget = true;
+  };
+
+  private onDragLeave = (event: DragEvent) => {
+    // Moving onto something inside the row isn't leaving it.
+    let to = event.relatedTarget;
+    if (to instanceof Node && (to == this || this.contains(to))) {
+      return;
+    }
+    this.dropTarget = false;
+  };
+
+  private onDrop = (event: DragEvent) => {
+    this.dropTarget = false;
+    if (!this.accepts(event)) {
+      return;
+    }
+    event.preventDefault();
+    let other = dragging!;
+    dragging = null;
+    this.fire({ action: "join", group: this.group, other });
+  };
+
+  protected updated() {
+    this.toggleAttribute("drop-target", this.dropTarget);
+  }
+
+  /** The handle for dragging the row onto another to group them, except
+   * in the snoozed view. */
+  private renderHandle() {
+    if (this.snoozed) {
+      return nothing;
+    }
+    return html`<span
+      class="handle"
+      draggable="true"
+      title="Drag onto another item to group them"
+      @dragstart=${this.onDragStart}
+    >
+      <wa-icon name="drag_indicator" label="Drag to group"></wa-icon>
+    </span>`;
   }
 
   /** The item leading the group. */
@@ -631,6 +750,7 @@ export class ItemRow extends LitElement {
   render() {
     let lead = this.lead;
     return html`
+      ${this.renderHandle()}
       ${renderItemIcon(lead, this.sources.get(lead.source_id), "icon")}
       <div class="main">
         <div class="top">

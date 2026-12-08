@@ -163,6 +163,22 @@ export class GroupDrawer extends LitElement {
             ),
           ),
         )}
+        ${
+          item.manually_grouped
+            ? html`<wa-button
+                class="ungroup"
+                appearance="plain"
+                size="small"
+                title="Remove from group"
+                @click=${() =>
+                  this.dispatchEvent(
+                    new ItemActionEvent({ action: "ungroup", item }),
+                  )}
+              >
+                <wa-icon name="link_off" label="Remove from group"></wa-icon>
+              </wa-button>`
+            : nothing
+        }
       </div>
     </div>`;
   }

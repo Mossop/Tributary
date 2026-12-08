@@ -32,6 +32,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     due_is_default: false,
     actions: [],
     references: [],
+    manually_grouped: false,
     ...fields,
   };
 }

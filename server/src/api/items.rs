@@ -98,6 +98,41 @@ fn state_changed(ws: &Workspace, group_id: i64) -> StatusCode {
 }
 
 #[derive(Deserialize)]
+pub struct JoinBody {
+    /// The group to join with.
+    group: i64,
+}
+
+/// Groups another group's items with this one's by hand.
+pub async fn join_groups(
+    State(ws): State<AppState>,
+    Path(group): Path<i64>,
+    Json(body): Json<JoinBody>,
+) -> ApiResult<StatusCode> {
+    if body.group == group {
+        return Err(ApiError::BadRequest(
+            "a group can't be joined with itself".to_string(),
+        ));
+    }
+    find_group(&ws, group).await?;
+    find_group(&ws, body.group).await?;
+    db::join_groups(&ws.pool, group, body.group, Utc::now()).await?;
+    Ok(state_changed(&ws, group))
+}
+
+/// Takes an item out of the group it was put in by hand.
+pub async fn remove_from_group(
+    State(ws): State<AppState>,
+    Path((source, item)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    find_source(&ws, &source).await?;
+    let group = db::remove_from_group(&ws.pool, &source, &item, Utc::now())
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item}`")))?;
+    Ok(state_changed(&ws, group))
+}
+
+#[derive(Deserialize)]
 pub struct SnoozeBody {
     /// Snooze until this time, or forever if null.
     until: Option<DateTime<Utc>>,
