@@ -252,6 +252,36 @@ pub async fn unqueue_group(
 }
 
 #[derive(Deserialize)]
+pub struct TitleBody {
+    title: String,
+}
+
+/// Gives a group a title, shown instead of its lead's.
+pub async fn set_title(
+    State(ws): State<AppState>,
+    Path(group): Path<i64>,
+    Json(body): Json<TitleBody>,
+) -> ApiResult<StatusCode> {
+    find_group(&ws, group).await?;
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(ApiError::BadRequest("a title is required".to_string()));
+    }
+    db::set_title(&ws.pool, group, Some(title)).await?;
+    Ok(state_changed(&ws, group))
+}
+
+/// Clears a group's title, so it shows its lead's again.
+pub async fn clear_title(
+    State(ws): State<AppState>,
+    Path(group): Path<i64>,
+) -> ApiResult<StatusCode> {
+    find_group(&ws, group).await?;
+    db::set_title(&ws.pool, group, None).await?;
+    Ok(state_changed(&ws, group))
+}
+
+#[derive(Deserialize)]
 pub struct CreateBody {
     title: String,
     due: Option<DateTime<Utc>>,

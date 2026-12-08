@@ -387,6 +387,11 @@ export class Store extends EventTarget {
     return this.mutate(day ? api.queue(group, day) : api.unqueue(group));
   }
 
+  /** Gives a group a title, or with null clears it. */
+  setTitle(group: Group, title: string | null) {
+    return this.mutate(api.setTitle(group, title));
+  }
+
   joinGroups(group: Group, other: Group) {
     return this.mutate(api.joinGroups(group, other));
   }

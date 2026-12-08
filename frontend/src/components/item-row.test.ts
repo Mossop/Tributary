@@ -246,6 +246,35 @@ describe("item-row", () => {
     // A badge for the group's items, then the patch, then what it's about,
     // but not the lead.
     expect(tags(row)).toEqual(["2 items", "owner/repo#1", "Bug 2"]);
+    // Its description isn't shown, as it's only the lead's.
+    expect(root.querySelector(".description")).toBeNull();
+  });
+
+  it("shows the group's title instead of the lead's", async () => {
+    let row = await render({ group: { title: "Renamed" } });
+    let link = row.shadowRoot!.querySelector<HTMLAnchorElement>("a.title")!;
+    expect(link.textContent).toBe("Renamed");
+    expect(link.title).toBe("Renamed");
+  });
+
+  it("shows a renamed item's original in the drawer, not its description", async () => {
+    let row = await render({ group: { title: "Renamed" } });
+    let actions = listen(row);
+    expect(row.shadowRoot!.querySelector(".description")).toBeNull();
+    let badge = row.shadowRoot!.querySelector<HTMLElement>("button.members")!;
+    expect(badge.title).toBe("Show the item");
+    expect(badge.textContent!.trim()).toBe("1 item");
+    badge.click();
+    expect(actions).toEqual([{ action: "open-group", group: row.group }]);
+  });
+
+  it("fires rename from the title's button", async () => {
+    let row = await render({ item: makeItem() });
+    let actions = listen(row);
+    row
+      .shadowRoot!.querySelector<HTMLElement>("wa-button[title='Rename']")!
+      .click();
+    expect(actions).toEqual([{ action: "rename", group: row.group }]);
   });
 
   it("opens the group's items from a badge showing their kinds", async () => {

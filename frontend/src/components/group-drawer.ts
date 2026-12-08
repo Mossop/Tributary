@@ -190,7 +190,11 @@ export class GroupDrawer extends LitElement {
     this.shown = this.group ?? this.shown;
     let shown = this.shown;
     return html`<wa-drawer
-      label=${shown ? `${shown.items.length} items` : ""}
+      label=${
+        shown
+          ? `${shown.items.length} ${shown.items.length == 1 ? "item" : "items"}`
+          : ""
+      }
       ?open=${this.group != null}
       light-dismiss
       @wa-after-hide=${this.onAfterHide}

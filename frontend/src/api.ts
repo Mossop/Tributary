@@ -173,6 +173,8 @@ export interface Group {
   /** The start of the day the group is queued for. From then on it's one of
    * today's until the queue is cleared. */
   queued_for: string | null;
+  /** The title the user gave the group, shown instead of its lead's. */
+  title: string | null;
   snoozed_until: string | null;
   snoozed_forever: boolean;
 }
@@ -299,6 +301,14 @@ export function queue(group: Group, day: Date) {
 
 export function unqueue(group: Group) {
   return request<void>("DELETE", `${groupPath(group)}/queue`);
+}
+
+/** Gives a group a title, or with null clears it so it shows its lead's. */
+export function setTitle(group: Group, title: string | null) {
+  if (title == null) {
+    return request<void>("DELETE", `${groupPath(group)}/title`);
+  }
+  return request<void>("PUT", `${groupPath(group)}/title`, { title });
 }
 
 /** Groups another group's items with a group's by hand. */

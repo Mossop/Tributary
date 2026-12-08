@@ -25,6 +25,8 @@ pub struct GroupState {
     /// The start of the day the group is queued for. From then on it's one
     /// of today's until the queue is cleared.
     pub queued_for: Option<DateTime<Utc>>,
+    /// The title the user gave the group, shown instead of its lead's.
+    pub title: Option<String>,
 }
 
 impl GroupState {
@@ -34,7 +36,7 @@ impl GroupState {
 
     /// The state of a group made by merging groups with `states`: the
     /// earliest due override and queue, and the earliest end of a snooze, so
-    /// it's only snoozed if all of them were.
+    /// it's only snoozed if all of them were. It keeps the first title.
     fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
         let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
         let snoozed_until = if snoozed {
@@ -47,6 +49,7 @@ impl GroupState {
             snoozed_forever: snoozed && snoozed_until.is_none(),
             due_override: states.iter().filter_map(|s| s.due_override).min(),
             queued_for: states.iter().filter_map(|s| s.queued_for).min(),
+            title: states.iter().find_map(|s| s.title.clone()),
         }
     }
 }
@@ -154,6 +157,7 @@ struct StateRow {
     snoozed_forever: bool,
     due_override: Option<i64>,
     queued_for: Option<i64>,
+    title: Option<String>,
 }
 
 impl From<StateRow> for GroupState {
@@ -164,6 +168,7 @@ impl From<StateRow> for GroupState {
             snoozed_forever: row.snoozed_forever,
             due_override: row.due_override.map(time),
             queued_for: row.queued_for.map(time),
+            title: row.title,
         }
     }
 }
@@ -221,7 +226,7 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
         .into_iter()
         .collect();
     let states: HashMap<i64, GroupState> = sqlx::query_as::<_, StateRow>(
-        "SELECT id, snoozed_until, snoozed_forever, due_override, queued_for FROM groups",
+        "SELECT id, snoozed_until, snoozed_forever, due_override, queued_for, title FROM groups",
     )
     .fetch_all(&mut *conn)
     .await?
@@ -239,13 +244,15 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 let state = GroupState::merge(&previous, now);
                 let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
                 sqlx::query_scalar(
-                    "INSERT INTO groups (snoozed_until, snoozed_forever, due_override, queued_for)
-                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
+                    "INSERT INTO groups
+                         (snoozed_until, snoozed_forever, due_override, queued_for, title)
+                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
                 )
                 .bind(ms(state.snoozed_until))
                 .bind(state.snoozed_forever)
                 .bind(ms(state.due_override))
                 .bind(ms(state.queued_for))
+                .bind(state.title)
                 .fetch_one(&mut *conn)
                 .await?
             }
@@ -272,15 +279,17 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
 /// Groups `other`'s items with `group`'s by hand, linking every item of one
 /// to every item of the other, then regroups. The merged group is new, with
 /// their state combined, except that it's queued as `group` was: an item
-/// dragged onto another joins it where it is, today or not.
+/// dragged onto another joins it where it is, today or not. It keeps
+/// `group`'s title if it has one.
 pub async fn join(
     conn: &mut SqliteConnection,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let (url, queued_for): (String, Option<i64>) = sqlx::query_as(
-        "SELECT m.url, g.queued_for FROM group_members m JOIN groups g ON g.id = m.group_id
+    let (url, queued_for, title): (String, Option<i64>, Option<String>) = sqlx::query_as(
+        "SELECT m.url, g.queued_for, g.title
+         FROM group_members m JOIN groups g ON g.id = m.group_id
          WHERE m.group_id = ?1 LIMIT 1",
     )
     .bind(group)
@@ -298,11 +307,12 @@ pub async fn join(
     .await?;
     regroup(conn, now).await?;
     sqlx::query(
-        "UPDATE groups SET queued_for = ?2
+        "UPDATE groups SET queued_for = ?2, title = COALESCE(?3, title)
          WHERE id = (SELECT group_id FROM group_members WHERE url = ?1)",
     )
     .bind(url)
     .bind(queued_for)
+    .bind(title)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -410,6 +420,7 @@ mod tests {
                 snoozed_forever: forever,
                 due_override: due.map(time),
                 queued_for: queued.map(time),
+                title: None,
             };
         let merged = GroupState::merge(
             &[
@@ -442,5 +453,18 @@ mod tests {
             state(None, true, None, None)
         );
         assert_eq!(GroupState::merge(&[], now), GroupState::default());
+
+        // The first title is kept.
+        let titled = |title: Option<&str>| GroupState {
+            title: title.map(str::to_string),
+            ..GroupState::default()
+        };
+        assert_eq!(
+            GroupState::merge(
+                &[&titled(None), &titled(Some("a")), &titled(Some("b"))],
+                now
+            ),
+            titled(Some("a"))
+        );
     }
 }

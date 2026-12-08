@@ -25,6 +25,8 @@ import type { CreateItemDialog } from "./create-item-dialog.ts";
 import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
+import type { TitleDialog } from "./title-dialog.ts";
+import "./title-dialog.ts";
 import "./group-drawer.ts";
 import { type ItemActionEvent, draggedGroup } from "./item-row.ts";
 import "./settings-page.ts";
@@ -39,6 +41,7 @@ export class AppShell extends LitElement {
   /** The section whose title a row is dragged over, to move it there. */
   @state() private dropTarget: Section | null = null;
   @query("date-dialog") private dateDialog!: DateDialog;
+  @query("title-dialog") private titleDialog!: TitleDialog;
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
 
   static styles = css`
@@ -358,6 +361,20 @@ export class AppShell extends LitElement {
       case "open-group":
         this.openGroup = detail.group.id;
         break;
+      case "rename": {
+        let { group } = detail;
+        let lead = group.items[0].title;
+        let title = await this.titleDialog.pick(group.title ?? "", lead);
+        if (title == null) {
+          break;
+        }
+        // Empty, or the lead's own, follows the lead's title again.
+        await this.store.setTitle(
+          group,
+          title == "" || title == lead ? null : title,
+        );
+        break;
+      }
       case "join":
         await this.store.joinGroups(detail.group, detail.other);
         break;
@@ -834,6 +851,7 @@ export class AppShell extends LitElement {
       </div>
       ${this.renderErrors()} ${this.renderBody()} ${this.renderDrawer()}
       <date-dialog></date-dialog>
+      <title-dialog></title-dialog>
       <create-item-dialog></create-item-dialog>
     `;
   }

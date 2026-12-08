@@ -37,6 +37,8 @@ export type ItemAction =
   | { action: "queue"; group: Group; day: Date | null }
   /** Show the group's items. */
   | { action: "open-group"; group: Group }
+  /** Ask for a new title for the group. */
+  | { action: "rename"; group: Group }
   /** Group `other`'s items with `group`'s by hand. */
   | { action: "join"; group: Group; other: Group }
   /** Take an item out of the group it was put in by hand. */
@@ -263,8 +265,32 @@ export class ItemRow extends LitElement {
       margin-top: var(--wa-space-xs);
     }
 
+    /* The title, with a button renaming the group that shows on hover. */
+    .heading {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-2xs);
+    }
+
+    .rename {
+      flex: none;
+      font-size: var(--wa-font-size-s);
+    }
+
+    .rename::part(base) {
+      opacity: 0;
+    }
+
+    /* Only keyboard focus keeps it visible: the dialog it opens gives it
+       focus back when it closes. */
+    :host(:hover) .rename::part(base),
+    .rename::part(base):focus-visible {
+      opacity: 1;
+    }
+
     .title {
       display: block;
+      min-width: 0;
       color: var(--wa-color-text-normal);
       font-weight: var(--wa-font-weight-semibold);
       text-decoration: none;
@@ -678,25 +704,32 @@ export class ItemRow extends LitElement {
     );
   }
 
+  /** Whether the row opens the group's items in the drawer, rather than
+   * being the lead itself: when it has several, or has been renamed. */
+  private get showsDrawer() {
+    return this.group.items.length > 1 || this.group.title != null;
+  }
+
   /** A badge showing how many items the group has, with their kinds'
-   * icons, opening them all. Nothing for a group of one. */
+   * icons, opening them all. Nothing for an unrenamed group of one. */
   private renderMembers() {
     let { items } = this.group;
-    if (items.length < 2) {
+    if (!this.showsDrawer) {
       return nothing;
     }
     let kinds = ITEM_KINDS.filter(({ kind }) =>
       items.some((item) => item.kind == kind),
     );
+    let one = items.length == 1;
     return html`<button
       class="members"
-      title="Show all ${items.length} items"
+      title=${one ? "Show the item" : `Show all ${items.length} items`}
       @click=${() => this.fire({ action: "open-group", group: this.group })}
     >
       <wa-tag size="s" variant="neutral">
         <span class="tag-content">
           ${kinds.map(({ icon }) => html`<wa-icon name=${icon}></wa-icon>`)}
-          ${items.length} items
+          ${items.length} ${one ? "item" : "items"}
         </span>
       </wa-tag>
     </button>`;
@@ -767,21 +800,37 @@ export class ItemRow extends LitElement {
 
   render() {
     let lead = this.lead;
+    let title = this.group.title ?? lead.title;
     return html`
       ${this.renderHandle()}
       ${renderItemIcon(lead, this.sources.get(lead.source_id), "icon")}
       <div class="main">
         <div class="top">
           <div class="text">
-            <a
-              class="title"
-              title=${lead.title}
-              href=${lead.link ?? lead.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              >${lead.title}</a
-            >
-            ${renderDescription(lead)}
+            <div class="heading">
+              <a
+                class="title"
+                title=${title}
+                href=${lead.link ?? lead.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                >${title}</a
+              >
+              <wa-button
+                class="rename"
+                appearance="plain"
+                size="small"
+                title="Rename"
+                @click=${() => this.fire({ action: "rename", group: this.group })}
+              >
+                <wa-icon name="edit" label="Rename"></wa-icon>
+              </wa-button>
+            </div>
+            ${
+              // Only an item shown as itself has its description; a group's
+              // items, or a renamed one, show theirs in the drawer.
+              this.showsDrawer ? nothing : renderDescription(lead)
+            }
           </div>
           <div class="actions">${this.renderActions()}</div>
         </div>

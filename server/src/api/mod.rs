@@ -81,6 +81,10 @@ pub fn router(workspace: AppState) -> Router {
             "/groups/{group}/queue",
             put(items::queue_group).delete(items::unqueue_group),
         )
+        .route(
+            "/groups/{group}/title",
+            put(items::set_title).delete(items::clear_title),
+        )
         .route("/groups/{group}/join", post(items::join_groups))
         .route(
             "/items/{source}/{item}/group",

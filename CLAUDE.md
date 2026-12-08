@@ -130,7 +130,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   shows only the copy that sorts first. Items sharing references form a
   group, and the API lists groups (`Group`: its items, lead first, and the
   user's state). `groups` holds the state per group (snooze, due override,
-  `queued_for` for today/tomorrow), `group_members` maps item URLs to
+  `queued_for` for today/tomorrow, a `title` the user gave it), `group_members` maps item URLs to
   groups, and groups of one item are stored too. Snoozing clears
   `queued_for`, and unsnoozing doesn't restore it. A group is due on its
   override, else the earliest member due date. Sorting lives in
@@ -144,7 +144,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   old group splits, the part with the most items keeps it and the others
   get new ids with a copy of its state. A group whose items came from
   several old groups is a new group with their state merged: the earliest
-  override, queue and snooze end (snoozed only if all were). The lead is
+  override, queue and snooze end (snoozed only if all were), and the
+  first title (the oldest group's). The lead is
   an issue, else a task, patch, review (`lead_rank`). `set_due` on a group
   (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
   Google Tasks) and sets the override only if some member's source can't.
@@ -153,7 +154,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)
   leaves the rest together; it can't split items sharing references.
   A joined group's state is merged, except that it keeps the queue of the
-  group dropped on, so it stays in that group's section.
+  group dropped on, so it stays in that group's section, and its title if
+  it has one.
   Pairs with URLs no longer stored are deleted when regrouping.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items

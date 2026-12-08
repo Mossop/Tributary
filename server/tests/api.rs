@@ -94,6 +94,7 @@ async fn items_are_filtered_by_context_and_sorted() {
             "due_is_default": false,
             "due_override": null,
             "queued_for": null,
+            "title": null,
             "snoozed_until": null,
             "snoozed_forever": false,
         })
@@ -378,6 +379,32 @@ async fn queue_and_unqueue() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
     assert!(groups[0]["queued_for"].is_null());
+}
+
+#[tokio::test]
+async fn retitle_groups() {
+    let app = setup().await;
+    app.source("b").set_items(vec![item("1", 1, None)]);
+    app.refresh("home").await;
+
+    let path = group_path(&app, "b", "1", "title").await;
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "title": "  Renamed " })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[0]["title"], "Renamed");
+
+    let (status, body) = app
+        .request(Method::PUT, &path, Some(json!({ "title": " " })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "a title is required");
+
+    let (status, _) = app.request(Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let groups = app.get("/api/contexts/home/items").await;
+    assert!(groups[0]["title"].is_null());
 }
 
 #[tokio::test]

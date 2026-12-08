@@ -113,6 +113,7 @@ struct ItemRow {
     snoozed_forever: bool,
     due_override: Option<i64>,
     queued_for: Option<i64>,
+    group_title: Option<String>,
 }
 
 impl ItemRow {
@@ -122,6 +123,7 @@ impl ItemRow {
             snoozed_forever: self.snoozed_forever,
             due_override: self.due_override.map(from_ms),
             queued_for: self.queued_for.map(from_ms),
+            title: self.group_title.clone(),
         }
     }
 
@@ -269,7 +271,8 @@ pub async fn list_groups(
                    SELECT 1 FROM manual_links l WHERE l.a = i.url OR l.b = i.url
                ) AS manually_grouped,
                m.group_id,
-               g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for
+               g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for,
+               g.title AS group_title
         FROM (
             SELECT *, ROW_NUMBER() OVER (
                 PARTITION BY url
@@ -599,6 +602,16 @@ pub async fn set_queued_for(
     sqlx::query("UPDATE groups SET queued_for = ?2 WHERE id = ?1")
         .bind(group)
         .bind(day.map(to_ms))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Sets (or with `None` clears) the title the user gave a group.
+pub async fn set_title(pool: &SqlitePool, group: i64, title: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE groups SET title = ?2 WHERE id = ?1")
+        .bind(group)
+        .bind(title)
         .execute(pool)
         .await?;
     Ok(())
@@ -1283,6 +1296,61 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Some(time(1))]
         );
+    }
+
+    #[tokio::test]
+    async fn joined_groups_keep_a_title() {
+        let pool = connect_in_memory().await.unwrap();
+        let items = [
+            item("one", 1, None),
+            item("two", 1, None),
+            item("three", 1, None),
+        ];
+        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        let title = async |id: &str| {
+            states(&pool, 1)
+                .await
+                .into_iter()
+                .find(|(lead, _)| lead == id)
+                .unwrap()
+                .1
+                .title
+        };
+        set_title(&pool, group(&pool, "two").await, Some("Two"))
+            .await
+            .unwrap();
+        set_title(&pool, group(&pool, "three").await, Some("Three"))
+            .await
+            .unwrap();
+
+        // Dropped on a group without a title: the other's is kept.
+        join_groups(
+            &pool,
+            group(&pool, "one").await,
+            group(&pool, "two").await,
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(title("one").await.as_deref(), Some("Two"));
+
+        // Dropped on a group with one: it keeps its own.
+        join_groups(
+            &pool,
+            group(&pool, "three").await,
+            group(&pool, "one").await,
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(title("one").await.as_deref(), Some("Three"));
+
+        set_title(&pool, group(&pool, "one").await, None)
+            .await
+            .unwrap();
+        assert_eq!(title("one").await, None);
     }
 
     /// Every item's id and whether it's grouped by hand, by id.
