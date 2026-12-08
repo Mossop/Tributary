@@ -50,6 +50,11 @@ const DRAG_TYPE = "application/x-tributary-group";
  * drop, and rows only accept other groups. */
 let dragging: Group | null = null;
 
+/** The group whose row a drag event is carrying, if any. */
+export function draggedGroup(event: DragEvent): Group | null {
+  return event.dataTransfer?.types.includes(DRAG_TYPE) ? dragging : null;
+}
+
 /** More references than this are shown as a menu behind a "Links" badge. */
 const MAX_REFERENCES = 3;
 
@@ -208,6 +213,13 @@ export class ItemRow extends LitElement {
       opacity: 1;
     }
 
+    /* The row being dragged. */
+    :host([dragging]) {
+      opacity: 0.4;
+      filter: grayscale(1);
+    }
+
+    /* The list rounds the corners that meet its card's. */
     :host([drop-target]) {
       outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
       outline-offset: calc(-1 * var(--wa-border-width-m));
@@ -377,7 +389,10 @@ export class ItemRow extends LitElement {
 
   constructor() {
     super();
-    this.addEventListener("dragend", () => (dragging = null));
+    this.addEventListener("dragend", () => {
+      dragging = null;
+      this.removeAttribute("dragging");
+    });
     this.addEventListener("dragover", this.onDragOver);
     this.addEventListener("dragleave", this.onDragLeave);
     this.addEventListener("drop", this.onDrop);
@@ -403,16 +418,19 @@ export class ItemRow extends LitElement {
       at.left - row.left + at.width / 2,
       at.top - row.top + at.height / 2,
     );
+    // Greyed out while it's dragged, but only after the browser has taken
+    // the drag image from it.
+    requestAnimationFrame(() => {
+      if (dragging == this.group) {
+        this.setAttribute("dragging", "");
+      }
+    });
   };
 
   /** Whether the row being dragged can be dropped here. */
   private accepts(event: DragEvent) {
-    return (
-      !this.snoozed &&
-      dragging != null &&
-      dragging.id != this.group.id &&
-      (event.dataTransfer?.types.includes(DRAG_TYPE) ?? false)
-    );
+    let group = draggedGroup(event);
+    return !this.snoozed && group != null && group.id != this.group.id;
   }
 
   private onDragOver = (event: DragEvent) => {

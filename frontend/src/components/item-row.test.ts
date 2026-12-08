@@ -689,6 +689,21 @@ describe("item-row", () => {
       ]);
     });
 
+    it("greys the row out while it's dragged", async () => {
+      let row = await render({ group: { id: 1 } });
+      let data = new Map<string, string>();
+      row
+        .shadowRoot!.querySelector(".handle")!
+        .dispatchEvent(drag("dragstart", data));
+      // Not until the browser has taken the drag image.
+      expect(row.hasAttribute("dragging")).toBe(false);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(row.hasAttribute("dragging")).toBe(true);
+
+      row.dispatchEvent(drag("dragend", data));
+      expect(row.hasAttribute("dragging")).toBe(false);
+    });
+
     it("doesn't accept a row dropped on itself", async () => {
       let row = await render({ group: { id: 1 } });
       let actions = listen(row);

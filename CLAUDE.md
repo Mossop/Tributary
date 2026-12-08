@@ -193,12 +193,14 @@ frontend in `frontend/`. See README.md for features and configuration.
   settings forms.
 - `app-shell` lays the items view out as cards: the kind filter bar (shift
   or middle click shows only that kind), then a "Today" card and an
-  "Everything else" card. Each card is titled only when Today has items;
-  otherwise there's a single untitled list. Titles show the item count
-  and collapse or expand the card; the collapsed ones are saved per
-  context in `contexts.collapsed_sections` (`today`, `rest`), like
-  `hidden_kinds`. A card shown alone (Today with nothing else) is never
-  collapsed and its title isn't a toggle. Collapsed items stay rendered
+  "Everything else" card. Both titles are shown even when their card is
+  empty, so rows can be dragged onto them (`draggedGroup`): onto Today's
+  to queue them for today, onto Everything else's to take them out of
+  Today. Titles show the item count and collapse or expand the
+  card; the collapsed ones are saved per context in
+  `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
+  When only one card has items, neither collapses and their titles
+  aren't toggles. Collapsed items stay rendered
   (`inert`) so the height change animates (a grid row from `1fr` to
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
   installed Material Symbols). There is one `item-row` per group,

@@ -17,7 +17,7 @@ import {
   routeUrl,
   takeHideSwitcher,
 } from "../route.ts";
-import { splitToday } from "../queue.ts";
+import { isToday, splitToday, startOfDay } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
@@ -26,8 +26,7 @@ import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
 import "./group-drawer.ts";
-import type { ItemActionEvent } from "./item-row.ts";
-import "./item-row.ts";
+import { type ItemActionEvent, draggedGroup } from "./item-row.ts";
 import "./settings-page.ts";
 
 @customElement("app-shell")
@@ -37,6 +36,8 @@ export class AppShell extends LitElement {
   /** The group whose items the drawer shows, by id, so it's found again
    * when the items are reloaded. */
   @state() private openGroup: number | null = null;
+  /** The section whose title a row is dragged over, to move it there. */
+  @state() private dropTarget: Section | null = null;
   @query("date-dialog") private dateDialog!: DateDialog;
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
 
@@ -158,12 +159,33 @@ export class AppShell extends LitElement {
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
     }
 
-    /* A list's title, when there's more than one list. Clicking it
-       collapses or expands the list. */
+    /* A list's title. Clicking it collapses or expands the list, unless
+       it's the only one with items. */
     .card > h3 {
       margin: 0;
       font-size: var(--wa-font-size-m);
       font-weight: var(--wa-font-weight-semibold);
+    }
+
+    /* A list's title while a row that can move there is dragged over it. */
+    /* Drop targets are rounded where they meet the card's corners, so the
+       card doesn't cut their outline off: a title at the top, and at the
+       bottom too when its list is empty or collapsed; the last row at the
+       bottom. */
+    .card > h3.drop-target {
+      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
+      outline-offset: calc(-1 * var(--wa-border-width-m));
+      border-radius: var(--wa-border-radius-l) var(--wa-border-radius-l) 0 0;
+      background: var(--wa-color-brand-fill-quiet);
+    }
+
+    .card > h3.drop-target:last-child,
+    .card > h3.drop-target:has(+ .items.collapsed) {
+      border-radius: var(--wa-border-radius-l);
+    }
+
+    .group:last-child > item-row[drop-target] {
+      border-radius: 0 0 var(--wa-border-radius-l) var(--wa-border-radius-l);
     }
 
     .card > h3 > .title {
@@ -672,25 +694,35 @@ export class AppShell extends LitElement {
         <wa-badge class="count" pill variant="neutral"
           ><span>${items.length}</span></wa-badge
         >`;
+      // Rows dropped on a title move to its list (see `onSectionDrop`).
+      let heading = (content: unknown) =>
+        html`<h3
+          class=${this.dropTarget == section ? "drop-target" : ""}
+          @dragover=${(event: DragEvent) =>
+            this.onSectionDragOver(event, section, now)}
+          @dragleave=${this.onSectionDragLeave}
+          @drop=${(event: DragEvent) => this.onSectionDrop(event, section, now)}
+        >
+          ${content}
+        </h3>`;
       if (only) {
         return html`<div class="card">
-          <h3><span class="title">${label}</span></h3>
-          ${groups(items)}
+          ${heading(html`<span class="title">${label}</span>`)} ${groups(items)}
         </div>`;
       }
       let isCollapsed = collapsed.includes(section);
       // The items stay rendered while collapsed so the change animates.
       return html`<div class="card">
-        <h3>
-          <button
+        ${heading(
+          html`<button
             class="title"
             aria-expanded=${isCollapsed ? "false" : "true"}
             @click=${() => this.store.toggleSection(section)}
           >
             <wa-icon name="chevron_right"></wa-icon>
             ${label}
-          </button>
-        </h3>
+          </button>`,
+        )}
         <div class="items ${isCollapsed ? "collapsed" : ""}">
           <div ?inert=${isCollapsed}>${groups(items)}</div>
         </div>
@@ -699,18 +731,57 @@ export class AppShell extends LitElement {
     if (snoozed) {
       return card(shown);
     }
-    // Today's items come first, in a list of their own.
+    // Today's items come first, in a list of their own. Both titles are
+    // shown even when their list is empty, for dropping rows on. When only
+    // one has items, neither collapses.
     let [today, rest] = splitToday(shown, now);
-    if (today.length == 0) {
-      return card(rest);
-    }
-    if (rest.length == 0) {
-      return section(today, "Today", "today", true);
-    }
+    let only = today.length == 0 || rest.length == 0;
     return html`
-      ${section(today, "Today", "today")}
-      ${section(rest, "Everything else", "rest")}
+      ${section(today, "Today", "today", only)}
+      ${section(rest, "Everything else", "rest", only)}
     `;
+  }
+
+  /** The group a drag over a section's title would move into it: one not
+   * already in that section. */
+  private droppable(event: DragEvent, section: Section, now: Date) {
+    let group = draggedGroup(event);
+    if (group == null || isToday(group, now) == (section == "today")) {
+      return null;
+    }
+    return group;
+  }
+
+  private onSectionDragOver(event: DragEvent, section: Section, now: Date) {
+    if (this.droppable(event, section, now) == null) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = "link";
+    this.dropTarget = section;
+  }
+
+  private onSectionDragLeave = (event: DragEvent) => {
+    // Moving onto something inside the title isn't leaving it.
+    let heading = event.currentTarget as HTMLElement;
+    let to = event.relatedTarget;
+    if (to instanceof Node && heading.contains(to)) {
+      return;
+    }
+    this.dropTarget = null;
+  };
+
+  /** Queues a group dropped on Today's title for today, or takes one
+   * dropped on Everything else's out of the queue. */
+  private async onSectionDrop(event: DragEvent, section: Section, now: Date) {
+    this.dropTarget = null;
+    let group = this.droppable(event, section, now);
+    if (group == null) {
+      return;
+    }
+    event.preventDefault();
+    let day = section == "today" ? startOfDay(new Date()) : null;
+    await this.store.queue(group, day);
   }
 
   private sourcesById() {
