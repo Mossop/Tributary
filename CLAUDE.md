@@ -9,8 +9,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   dev servers under `mise watch`), `dev:server`, `dev:frontend`,
   `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
   `demo` (the dev servers against a fresh `data/demo` database of stub items
-  from `dev/demo-items.jq`, seeded through the API by `dev/demo.sh`; for
-  trying out layouts).
+  from `dev/demo-items.jq`, seeded through the API by `dev/demo.sh` once
+  the server is up; for trying out layouts. Both servers run under `mise
+  watch`; the database is only reset and seeded when `demo` starts, so
+  server restarts keep it).
   Keep task `sources` up to date when adding files the tasks depend on. Pass `-C <repo root>` rather
   than changing directory.
 - Version control is jujutsu (`jj`), colocated with git.
@@ -150,6 +152,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   connected as if they shared a reference. `join` stores a pair for every
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)
   leaves the rest together; it can't split items sharing references.
+  A joined group's state is merged, except that it keeps the queue of the
+  group dropped on, so it stays in that group's section.
   Pairs with URLs no longer stored are deleted when regrouping.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items

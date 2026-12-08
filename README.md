@@ -21,7 +21,8 @@ list, so you can see everything you need to do in one place.
   overridden. Setting a group's due date changes it in sources that can
   (Google Tasks) and overrides it for the rest. Items that are related but
   don't refer to each other can be **grouped by hand** by dragging one row
-  onto another; the drawer's "Remove from group" button takes them out
+  onto another, and the group stays where the row dropped on was (in
+  Today or not); the drawer's "Remove from group" button takes them out
   again.
 - Every item is a **task**, an **issue**, a **patch** (a change of your own,
   e.g. your pull request) or a **review** (someone else's change, e.g. a pull

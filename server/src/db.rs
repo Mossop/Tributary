@@ -1246,6 +1246,45 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn joined_groups_are_queued_as_the_one_joined() {
+        let pool = connect_in_memory().await.unwrap();
+        let items = [
+            item("today", 1, None),
+            item("rest", 1, None),
+            item("other", 1, None),
+        ];
+        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        let today = group(&pool, "today").await;
+        set_queued_for(&pool, today, Some(time(1))).await.unwrap();
+        let queued = |state: &GroupState| state.queued_for;
+
+        // Today's item dropped on one that isn't: the group isn't queued.
+        join_groups(&pool, group(&pool, "rest").await, today, time(1))
+            .await
+            .unwrap();
+        let joined = states(&pool, 1).await;
+        let joined = joined.iter().find(|(id, _)| id == "rest").unwrap();
+        assert_eq!(queued(&joined.1), None);
+
+        // Dropped on today's group: it's queued for today.
+        let today = group(&pool, "today").await;
+        set_queued_for(&pool, today, Some(time(1))).await.unwrap();
+        join_groups(&pool, today, group(&pool, "other").await, time(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            states(&pool, 1)
+                .await
+                .into_iter()
+                .map(|(_, state)| state.queued_for)
+                .collect::<Vec<_>>(),
+            [Some(time(1))]
+        );
+    }
+
     /// Every item's id and whether it's grouped by hand, by id.
     async fn items_flagged(pool: &SqlitePool) -> Vec<(String, bool)> {
         let mut flagged: Vec<(String, bool)> = items(pool, &["a"], Filter::Active, 1)

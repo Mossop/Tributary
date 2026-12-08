@@ -269,15 +269,23 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     Ok(())
 }
 
-/// Groups two groups' items together by hand, linking every item of one
+/// Groups `other`'s items with `group`'s by hand, linking every item of one
 /// to every item of the other, then regroups. The merged group is new, with
-/// their state combined.
+/// their state combined, except that it's queued as `group` was: an item
+/// dragged onto another joins it where it is, today or not.
 pub async fn join(
     conn: &mut SqliteConnection,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    let (url, queued_for): (String, Option<i64>) = sqlx::query_as(
+        "SELECT m.url, g.queued_for FROM group_members m JOIN groups g ON g.id = m.group_id
+         WHERE m.group_id = ?1 LIMIT 1",
+    )
+    .bind(group)
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO manual_links (a, b)
          SELECT MIN(x.url, y.url), MAX(x.url, y.url)
@@ -288,7 +296,16 @@ pub async fn join(
     .bind(other)
     .execute(&mut *conn)
     .await?;
-    regroup(conn, now).await
+    regroup(conn, now).await?;
+    sqlx::query(
+        "UPDATE groups SET queued_for = ?2
+         WHERE id = (SELECT group_id FROM group_members WHERE url = ?1)",
+    )
+    .bind(url)
+    .bind(queued_for)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Removes the links grouping an item by hand, then regroups. It stays in

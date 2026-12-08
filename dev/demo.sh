@@ -1,26 +1,14 @@
 #!/usr/bin/env bash
-# Runs the API server on :8081, for the Vite dev server, against a fresh
-# database holding a "Demo" context with one stub source of the items in
-# demo-items.jq. Run from the repository root (as `mise run demo:server` does).
+# Seeds the demo server (`mise run demo:server`, on :8081) with a "Demo"
+# context holding one stub source of the items in demo-items.jq, once the
+# server is up. Run from the repository root against a fresh database, as
+# `mise run demo` does.
 set -euo pipefail
 
-dir=data/demo
 api=http://127.0.0.1:8081/api
-rm -rf "$dir"
-mkdir -p "$dir"
 
-TRIBUTARY_SERVER__DATABASE="$dir/tributary.sqlite" \
-  TRIBUTARY_SERVER__LISTEN=127.0.0.1:8081 \
-  TRIBUTARY_SERVER__STATIC_DIR="" \
-  cargo run --manifest-path server/Cargo.toml -- --config "$dir/none.toml" &
-server=$!
-trap 'kill $server 2>/dev/null' EXIT
-
+# The server may still be building.
 until curl -sf "$api/contexts" >/dev/null; do
-  if ! kill -0 $server 2>/dev/null; then
-    echo "The server exited" >&2
-    exit 1
-  fi
   sleep 0.5
 done
 
@@ -44,4 +32,3 @@ request PUT "/groups/$(group overridden)/due" "{\"due\": $(day 30)}" >/dev/null
 request PUT "/groups/$(group snoozed)/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
 
 echo "Demo ready: browse http://localhost:8080/c/demo"
-wait $server

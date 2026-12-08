@@ -69,12 +69,38 @@ depends = ["install"]
 run = "mise watch --restart --skip-deps dev:frontend"
 
 [tasks.demo]
-description = "Run the dev servers against a fresh demo database of stub items, for trying out layouts"
-depends = ["demo:server", "watch:frontend"]
+description = "Run the dev servers against a fresh demo database of stub items, for trying out layouts, restarting them when their sources change"
+depends = ["watch:demo-server", "watch:frontend", "demo:seed"]
 
 [tasks."demo:server"]
-description = "Run the API server on :8081 against a fresh demo database of stub items"
+description = "Run the API server on :8081 against the demo database"
+# A config file that doesn't exist, so tributary.toml isn't read.
+run = "cargo run --manifest-path server/Cargo.toml -- --config data/demo/none.toml"
+env = { TRIBUTARY_SERVER__DATABASE = "data/demo/tributary.sqlite", TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "" }
+# For `mise watch`. A restart keeps the demo database. `outputs = []` stops
+# `mise run` skipping the task when its sources are unchanged.
+sources = [
+  "server/Cargo.toml",
+  "server/Cargo.lock",
+  "server/src/**/*",
+  "server/migrations/**/*",
+]
+outputs = []
+
+# The demo starts from a fresh database, seeded once the server is up.
+[tasks."demo:reset"]
+hide = true
+run = "rm -rf data/demo && mkdir -p data/demo"
+
+[tasks."demo:seed"]
+hide = true
+depends = ["demo:reset"]
 run = "bash dev/demo.sh"
+
+[tasks."watch:demo-server"]
+hide = true
+depends = ["install", "demo:reset"]
+run = "mise watch --restart demo:server"
 
 [tasks."test:server"]
 description = "Run server tests"
