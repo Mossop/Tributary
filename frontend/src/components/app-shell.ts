@@ -83,6 +83,12 @@ export class AppShell extends LitElement {
       margin: 0;
     }
 
+    header h1.context {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-xs);
+    }
+
     .spacer {
       flex: 1;
     }
@@ -457,6 +463,16 @@ export class AppShell extends LitElement {
     </wa-dropdown>`;
   }
 
+  /** The current context, shown in place of the switcher when it's hidden. */
+  private renderContextName() {
+    let { contexts, route } = this.state;
+    let current = contexts.find((c) => c.id == route.context);
+    return html`<h1 class="context">
+      ${current?.icon ? html`<wa-icon name=${current.icon}></wa-icon>` : nothing}
+      ${current?.name ?? "Tributary"}
+    </h1>`;
+  }
+
   private renderHeader() {
     let { route, refreshing } = this.state;
     if (route.view == "settings") {
@@ -474,7 +490,7 @@ export class AppShell extends LitElement {
     }
     return html`<header>
       <img class="logo" src="/tributary.svg" alt="" />
-      ${this.hideSwitcher ? nothing : this.renderContextSwitcher()}
+      ${this.hideSwitcher ? this.renderContextName() : this.renderContextSwitcher()}
       <span class="spacer"></span>
       ${
         route.view == "snoozed"

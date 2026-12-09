@@ -188,7 +188,8 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 - `api.ts` — typed API client; `store.ts` — state, SSE subscription, activity
   pings; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs
-  (`?switcher=hide` hides the context switcher; `app-shell` reads it on
+  (`?switcher=hide` shows the context's name and icon instead of the
+  context switcher; `app-shell` reads it on
   load and keeps it in the URLs it writes. Connecting a Google account
   returns to a plain `/settings`, so `settings-page` saves it in
   `sessionStorage` first and `app-shell` takes it back);
