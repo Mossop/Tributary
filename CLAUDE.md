@@ -147,7 +147,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   several old groups is a new group with their state merged: the earliest
   override, queue and snooze end (snoozed only if all were), and the
   first title (the oldest group's). The lead is
-  an issue, else a task, patch, review (`lead_rank`). `set_due` on a group
+  a task, else an issue, patch, review (`lead_rank`). `set_due` on a group
   (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
   Google Tasks) and sets the override only if some member's source can't.
   `set_title` renames a group of one item in its source if it can

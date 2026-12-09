@@ -64,12 +64,12 @@ impl GroupState {
     }
 }
 
-/// Which kind of item leads a group, lowest first: issues, then tasks, then
+/// Which kind of item leads a group, lowest first: tasks, then issues, then
 /// patches, then reviews.
 pub fn lead_rank(kind: ItemKind) -> usize {
     match kind {
-        ItemKind::Issue => 0,
-        ItemKind::Task => 1,
+        ItemKind::Task => 0,
+        ItemKind::Issue => 1,
         ItemKind::Patch => 2,
         ItemKind::Review => 3,
     }

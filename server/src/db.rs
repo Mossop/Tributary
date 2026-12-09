@@ -1043,7 +1043,10 @@ mod tests {
             &pool,
             "a",
             &[
-                referring("patch", 5, Some(10), &[1]),
+                SourceItem {
+                    kind: ItemKind::Patch,
+                    ..referring("patch", 5, Some(10), &[1])
+                },
                 referring("alone", 3, Some(15), &[]),
                 bug,
             ],
@@ -1070,8 +1073,8 @@ mod tests {
             .iter()
             .map(|g| g.items.iter().map(|i| i.id.as_str()).collect())
             .collect();
-        // Due on the earliest item's date; the issue leads.
-        assert_eq!(members, [vec!["bug", "patch", "task"], vec!["alone"]]);
+        // Due on the earliest item's date; the task leads.
+        assert_eq!(members, [vec!["task", "patch", "bug"], vec!["alone"]]);
         assert_eq!(groups[0].due, Some(time(10)));
 
         // An override applies to the group.
@@ -1080,7 +1083,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ids(&pool, &["a", "b"], Filter::Active, 1).await,
-            ["a/alone", "a/bug", "a/patch", "b/task"]
+            ["a/alone", "b/task", "a/patch", "a/bug"]
         );
 
         // Only the listed sources' items are shown.
