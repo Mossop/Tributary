@@ -17,6 +17,7 @@ import {
   routeUrl,
   takeHideSwitcher,
 } from "../route.ts";
+import { effectiveDue } from "../format.ts";
 import { isToday, splitToday, startOfDay } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
@@ -407,10 +408,8 @@ export class AppShell extends LitElement {
       }
       case "due-custom": {
         let { group } = detail;
-        let current = group.due_override ?? group.due;
-        let initial = current
-          ? new Date(current)
-          : new Date(Date.now() + 24 * 60 * 60 * 1000);
+        let initial =
+          effectiveDue(group) ?? new Date(Date.now() + 24 * 60 * 60 * 1000);
         let due = await this.dateDialog.pick("Due date", initial);
         if (due) {
           await this.store.setDue(group, due);

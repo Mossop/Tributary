@@ -15,6 +15,7 @@ use super::{ApiError, ApiResult, AppState, find_context, find_source};
 use crate::Workspace;
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
+use crate::groups;
 use crate::settings;
 use crate::sources::Capabilities;
 
@@ -163,9 +164,9 @@ pub struct DueBody {
     due: Option<DateTime<Utc>>,
 }
 
-/// Sets a group's due date. Items whose sources can edit due dates are
-/// changed themselves, and if the group has any other items it gets an
-/// override.
+/// Sets a group's due date, or with none removes it. Items whose sources can
+/// edit due dates are changed themselves, and if the group has any other
+/// items it gets an override.
 pub async fn set_due(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
@@ -186,11 +187,6 @@ pub async fn set_due(
             others = true;
         }
     }
-    if body.due.is_none() && editable.is_empty() {
-        return Err(ApiError::BadRequest(
-            "nothing in this group can remove due dates".to_string(),
-        ));
-    }
     let mut refresh = Vec::new();
     for (source, item) in &editable {
         let running = ws
@@ -206,7 +202,7 @@ pub async fn set_due(
         }
     }
     // Without other items an override would only hide the change.
-    let due_override = if others { body.due } else { None };
+    let due_override = others.then(|| body.due.unwrap_or(groups::NO_DUE));
     db::set_due_override(&ws.pool, group, due_override).await?;
     for source in refresh {
         if let Some(running) = ws.running(&source) {

@@ -27,8 +27,7 @@ export type ItemAction =
   | { action: "snooze"; group: Group; until: Date | null }
   | { action: "snooze-custom"; group: Group }
   | { action: "unsnooze"; group: Group }
-  /** A null `due` removes the due dates of the group's items whose sources
-   * can edit them. */
+  /** A null `due` removes the group's due date. */
   | { action: "due"; group: Group; due: Date | null }
   | { action: "due-custom"; group: Group }
   | { action: "clear-due"; group: Group }
@@ -572,26 +571,28 @@ export class ItemRow extends LitElement {
     </wa-dropdown>`;
   }
 
-  /** Clears the override if there is one, otherwise removes the due dates
-   * of the items whose sources can edit them, if any have their own. */
+  /** Removes the group's due date if it has one, and clears the override if
+   * there is one. */
   private renderClearDue() {
-    if (this.group.due_override) {
-      return html`<wa-divider></wa-divider>
-        <wa-dropdown-item value="clear"
-          >Clear due date override</wa-dropdown-item
-        >`;
+    let removable = effectiveDue(this.group) != null;
+    let overridden = this.group.due_override != null;
+    if (!removable && !overridden) {
+      return nothing;
     }
-    let removable = this.group.items.some(
-      (item) =>
-        item.due &&
-        !item.due_is_default &&
-        this.sources.get(item.source_id)?.capabilities.includes("edit_due"),
-    );
-    if (removable) {
-      return html`<wa-divider></wa-divider>
-        <wa-dropdown-item value="remove">Clear due date</wa-dropdown-item>`;
-    }
-    return nothing;
+    return html`<wa-divider></wa-divider> ${
+        removable
+          ? html`<wa-dropdown-item value="remove"
+              >Clear due date</wa-dropdown-item
+            >`
+          : nothing
+      }
+      ${
+        overridden
+          ? html`<wa-dropdown-item value="clear"
+              >Clear due date override</wa-dropdown-item
+            >`
+          : nothing
+      }`;
   }
 
   private renderSnoozedUntil() {

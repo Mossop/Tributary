@@ -281,7 +281,7 @@ export function unsnooze(group: Group) {
 
 /** Sets a group's due date: its items from sources that can edit due dates
  * are changed, and the group gets an override if it has any others. With
- * null, removes the due dates of the items that can. */
+ * null, removes the due date. */
 export function setDue(group: Group, due: Date | null) {
   return request<void>("PUT", `${groupPath(group)}/due`, {
     due: due?.toISOString() ?? null,

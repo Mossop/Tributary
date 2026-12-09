@@ -4,9 +4,20 @@ interface Dated {
   due_override?: string | null;
 }
 
+/** The due override of a group the user said has no due date. */
+const NO_DUE = 0;
+
+/** Whether a group's due override says it has no due date. */
+export function overriddenToNoDue(dated: Dated): boolean {
+  return dated.due_override != null && Date.parse(dated.due_override) == NO_DUE;
+}
+
 /** The due date to use for a group: the user's override, else its items'
  * earliest. For an item, its source's. */
 export function effectiveDue(dated: Dated): Date | null {
+  if (overriddenToNoDue(dated)) {
+    return null;
+  }
   let due = dated.due_override ?? dated.due;
   return due ? new Date(due) : null;
 }

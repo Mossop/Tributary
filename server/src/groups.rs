@@ -16,11 +16,15 @@ use sqlx::{FromRow, SqliteConnection};
 use crate::sources::ItemKind;
 use crate::sources::references::Reference;
 
+/// The due override of a group the user said has no due date.
+pub const NO_DUE: DateTime<Utc> = DateTime::UNIX_EPOCH;
+
 /// The user's state for a group.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GroupState {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
+    /// The due date the user gave the group, or [`NO_DUE`] for none.
     pub due_override: Option<DateTime<Utc>>,
     /// The start of the day the group is queued for. From then on it's one
     /// of today's until the queue is cleared.
@@ -35,8 +39,9 @@ impl GroupState {
     }
 
     /// The state of a group made by merging groups with `states`: the
-    /// earliest due override and queue, and the earliest end of a snooze, so
-    /// it's only snoozed if all of them were. It keeps the first title.
+    /// earliest due override (no due date only if none gave one) and queue,
+    /// and the earliest end of a snooze, so it's only snoozed if all of them
+    /// were. It keeps the first title.
     fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
         let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
         let snoozed_until = if snoozed {
@@ -44,10 +49,15 @@ impl GroupState {
         } else {
             None
         };
+        let overrides = || states.iter().filter_map(|s| s.due_override);
+        let due_override = overrides()
+            .filter(|&due| due != NO_DUE)
+            .min()
+            .or_else(|| overrides().next());
         GroupState {
             snoozed_until,
             snoozed_forever: snoozed && snoozed_until.is_none(),
-            due_override: states.iter().filter_map(|s| s.due_override).min(),
+            due_override,
             queued_for: states.iter().filter_map(|s| s.queued_for).min(),
             title: states.iter().find_map(|s| s.title.clone()),
         }
@@ -453,6 +463,20 @@ mod tests {
             state(None, true, None, None)
         );
         assert_eq!(GroupState::merge(&[], now), GroupState::default());
+
+        // No due date only wins over no override.
+        let due = |due_override| GroupState {
+            due_override,
+            ..GroupState::default()
+        };
+        assert_eq!(
+            GroupState::merge(&[&due(Some(NO_DUE)), &due(Some(time(15)))], now),
+            due(Some(time(15)))
+        );
+        assert_eq!(
+            GroupState::merge(&[&due(None), &due(Some(NO_DUE))], now),
+            due(Some(NO_DUE))
+        );
 
         // The first title is kept.
         let titled = |title: Option<&str>| GroupState {

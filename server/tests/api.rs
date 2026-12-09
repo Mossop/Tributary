@@ -349,12 +349,20 @@ async fn due_override() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
 
-    // Without an override there's no due date to remove.
-    let (status, body) = app
+    // Removing a due date the source can't edit overrides it with none.
+    let path = group_path(&app, "b", "1", "due").await;
+    let (status, _) = app
         .request(Method::PUT, &path, Some(json!({ "due": null })))
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "nothing in this group can remove due dates");
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[1]["items"][0]["id"], "1");
+    assert_eq!(groups[1]["due_override"], "1970-01-01T00:00:00Z");
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/2", "b/1"]);
+
+    let (status, _) = app.request(Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
 }
 
 #[tokio::test]

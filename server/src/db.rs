@@ -88,7 +88,11 @@ pub struct Group {
 impl Group {
     /// The override if there is one, otherwise the earliest of its items'.
     fn effective_due(&self) -> Option<DateTime<Utc>> {
-        self.state.due_override.or(self.due)
+        match self.state.due_override {
+            Some(due) if due == groups::NO_DUE => None,
+            Some(due) => Some(due),
+            None => self.due,
+        }
     }
 }
 
@@ -578,7 +582,8 @@ pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Sets (or with `None` clears) the user's override of a group's due date.
+/// Sets (or with `None` clears) the user's override of a group's due date
+/// ([`groups::NO_DUE`] for none).
 pub async fn set_due_override(
     pool: &SqlitePool,
     group: i64,

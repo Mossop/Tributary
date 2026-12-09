@@ -573,33 +573,35 @@ describe("item-row", () => {
     expect(actions).toEqual([{ action: "clear-due", group: row.group }]);
   });
 
-  it("offers removing due dates from sources that can edit them", async () => {
+  it("offers removing the due date of groups with one", async () => {
     let due = "2026-01-20T12:00:00Z";
-    let editable = makeSource({ capabilities: ["edit_due"] });
     let remove = (row: ItemRow) =>
       dueMenu(row).querySelector("wa-dropdown-item[value='remove']");
+    let clear = (row: ItemRow) =>
+      dueMenu(row).querySelector("wa-dropdown-item[value='clear']");
 
-    let row = await render({ item: makeItem({ due }), source: editable });
+    let row = await render({ group: { due } });
     let actions = listen(row);
     expect(remove(row)).not.toBeNull();
+    expect(clear(row)).toBeNull();
     select(dueMenu(row), "remove");
     expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
 
-    // Not for other sources, default due dates or overrides.
-    expect(remove(await render({ item: makeItem({ due }) }))).toBeNull();
-    let defaulted = makeItem({ due, due_is_default: true });
-    expect(
-      remove(await render({ item: defaulted, source: editable })),
-    ).toBeNull();
-    expect(
-      remove(
-        await render({
-          item: makeItem({ due }),
-          group: { due_override: due },
-          source: editable,
-        }),
-      ),
-    ).toBeNull();
+    // Overridden dates too, and the override can be cleared.
+    row = await render({ group: { due_override: due } });
+    expect(remove(row)).not.toBeNull();
+    expect(clear(row)).not.toBeNull();
+
+    // Not without a due date.
+    expect(remove(await render({}))).toBeNull();
+
+    // Overridden to none, only the override can be cleared.
+    row = await render({
+      group: { due, due_override: "1970-01-01T00:00:00Z" },
+    });
+    expect(remove(row)).toBeNull();
+    expect(clear(row)).not.toBeNull();
+    expect(row.shadowRoot!.querySelector(".due-trigger")).toBeNull();
   });
 
   it("fires the lead's quick actions", async () => {

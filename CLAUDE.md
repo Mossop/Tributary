@@ -133,7 +133,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   `queued_for` for today/tomorrow, a `title` the user gave it), `group_members` maps item URLs to
   groups, and groups of one item are stored too. Snoozing clears
   `queued_for`, and unsnoozing doesn't restore it. A group is due on its
-  override, else the earliest member due date. Sorting lives in
+  override (0, `groups::NO_DUE`, means no due date), else the earliest
+  member due date. Sorting lives in
   `list_groups`: by due date ascending, so overdue groups (longest overdue
   first) come before upcoming ones, then undated ones by their newest
   member's `modified` descending.
