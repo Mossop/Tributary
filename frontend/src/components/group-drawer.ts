@@ -18,6 +18,7 @@ import {
   ItemActionEvent,
   renderDescription,
   renderItemIcon,
+  renderKindIcon,
   renderQuickAction,
 } from "./item-row.ts";
 
@@ -66,6 +67,16 @@ export class GroupDrawer extends LitElement {
     .main {
       flex: 1;
       min-width: 0;
+    }
+
+    /* Inline with the title, which can wrap. */
+    .title-icon {
+      width: 16px;
+      height: 16px;
+      font-size: 16px;
+      margin-right: var(--wa-space-2xs);
+      vertical-align: -2px;
+      color: var(--wa-color-text-quiet);
     }
 
     .title {
@@ -139,9 +150,13 @@ export class GroupDrawer extends LitElement {
   private renderItem(item: Item) {
     let source = this.sources.get(item.source_id);
     let busy = this.busy.includes(itemKey(item));
+    let hasSourceIcon = (item.icon ?? source?.icon) != null;
+    // As in rows: the kind's icon, and the item's own or its source's icon
+    // starting the title.
     return html`<div class="item">
-      ${renderItemIcon(item, source, "icon")}
+      ${renderKindIcon(item.kind, "icon")}
       <div class="main">
+        ${hasSourceIcon ? renderItemIcon(item, source, "title-icon") : nothing}
         <a
           class="title"
           href=${item.link ?? item.url}

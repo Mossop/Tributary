@@ -604,7 +604,11 @@ export class AppShell extends LitElement {
             }
           }}
         >
-          <wa-icon name=${icon} label=${title}></wa-icon>
+          <wa-icon
+            name=${icon}
+            label=${title}
+            style=${shown ? `color: var(--kind-${kind})` : ""}
+          ></wa-icon>
         </wa-button>`;
       })}
       <span class="spacer"></span>

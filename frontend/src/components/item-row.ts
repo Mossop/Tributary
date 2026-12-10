@@ -8,7 +8,14 @@ import "@awesome.me/webawesome/dist/components/divider/divider.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
-import type { Group, Item, QuickAction, Reference, Source } from "../api.ts";
+import type {
+  Group,
+  Item,
+  ItemKind,
+  QuickAction,
+  Reference,
+  Source,
+} from "../api.ts";
 import {
   absoluteTime,
   effectiveDue,
@@ -84,6 +91,16 @@ export function renderItemIcon(
     return html`<wa-icon class=${className} name=${parsed.symbol}></wa-icon>`;
   }
   return html`<img class=${className} src=${parsed.url} alt="" />`;
+}
+
+/** An item kind's icon in its colour, in an element with `className`. */
+export function renderKindIcon(kind: ItemKind, className: string) {
+  let icon = ITEM_KINDS.find((k) => k.kind == kind)?.icon ?? "";
+  return html`<wa-icon
+    class=${className}
+    name=${icon}
+    style="color: var(--kind-${kind})"
+  ></wa-icon>`;
 }
 
 /** A button for a quick action: a link, or one that fires `onPerform`. */
@@ -745,7 +762,13 @@ export class ItemRow extends LitElement {
     >
       <wa-tag size="s" variant="neutral">
         <span class="tag-content">
-          ${kinds.map(({ icon }) => html`<wa-icon name=${icon}></wa-icon>`)}
+          ${kinds.map(
+            ({ kind, icon }) =>
+              html`<wa-icon
+                name=${icon}
+                style="color: var(--kind-${kind})"
+              ></wa-icon>`,
+          )}
           ${items.length} ${one ? "item" : "items"}
         </span>
       </wa-tag>
@@ -823,13 +846,18 @@ export class ItemRow extends LitElement {
     // look different, and its own or its source's icon starts the title.
     // A group has a group icon.
     let single = !this.showsDrawer;
-    let icon = single
-      ? ITEM_KINDS.find(({ kind }) => kind == lead.kind)?.icon
-      : GROUP_ICON;
     let hasSourceIcon = (lead.icon ?? source?.icon) != null;
     return html`
       ${this.renderHandle()}
-      <wa-icon class="icon" name=${icon ?? ""}></wa-icon>
+      ${
+        single
+          ? renderKindIcon(lead.kind, "icon")
+          : html`<wa-icon
+              class="icon"
+              name=${GROUP_ICON}
+              style="color: var(--group-icon)"
+            ></wa-icon>`
+      }
       <div class="main">
         <div class="top">
           <div class="text">

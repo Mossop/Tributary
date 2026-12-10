@@ -34,6 +34,25 @@
   --wa-color-neutral-on: white;
 }
 
+/* Item kinds' icons: blue tasks, red issues, purple patches and green
+ * reviews, lighter in the dark theme. */
+:root {
+  --kind-task: oklch(55% 0.14 250);
+  --kind-issue: oklch(55% 0.18 30);
+  --kind-patch: oklch(56% 0.22 305);
+  --kind-review: oklch(56% 0.14 150);
+  /* Groups' icon: copper, a brighter take on the logo's brown. */
+  --group-icon: oklch(60% 0.13 57);
+}
+
+.wa-dark {
+  --kind-task: oklch(76% 0.12 250);
+  --kind-issue: oklch(73% 0.15 30);
+  --kind-patch: oklch(77% 0.16 305);
+  --kind-review: oklch(77% 0.13 150);
+  --group-icon: oklch(76% 0.11 57);
+}
+
 :root {
   --wa-font-family-body: Roboto, system-ui, sans-serif;
   --wa-font-family-heading: Roboto, system-ui, sans-serif;

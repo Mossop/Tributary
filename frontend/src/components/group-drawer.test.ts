@@ -80,6 +80,16 @@ describe("group-drawer", () => {
       "Fix the bug",
     ]);
     let [bug, patch] = items;
+    // Their kinds' icons, with their sources' before their titles.
+    expect(bug.querySelector("wa-icon.icon")!.getAttribute("name")).toBe(
+      "bug_report",
+    );
+    expect(patch.querySelector("wa-icon.icon")!.getAttribute("name")).toBe(
+      "merge",
+    );
+    expect(bug.querySelector("img.title-icon")!.getAttribute("src")).toBe(
+      "https://github.com/favicon.ico",
+    );
     expect(bug.querySelector(".meta")!.textContent!.trim()).toBe("GitHub");
     expect(bug.querySelector("wa-tag")).toBeNull();
     // Its own due date, from its source.
