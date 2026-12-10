@@ -104,6 +104,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: Some(GITHUB),
+                shown_when: None,
             },
             Field {
                 key: "query",
@@ -113,6 +114,7 @@ pub fn source_type() -> SourceType {
                 placeholder: Some("is:open is:pr author:@me"),
                 help: Some("A GitHub issue and pull request search."),
                 provider: None,
+                shown_when: None,
             },
         ],
         |config, context| {

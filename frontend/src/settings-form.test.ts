@@ -26,6 +26,7 @@ let github: SourceType = {
       placeholder: null,
       help: null,
       provider: null,
+      shown_when: null,
     },
     {
       key: "token",
@@ -35,6 +36,7 @@ let github: SourceType = {
       placeholder: null,
       help: null,
       provider: null,
+      shown_when: null,
     },
     {
       key: "api_url",
@@ -44,6 +46,7 @@ let github: SourceType = {
       placeholder: null,
       help: null,
       provider: null,
+      shown_when: null,
     },
   ],
 };
@@ -139,6 +142,7 @@ let tasks: SourceType = {
       placeholder: null,
       help: null,
       provider: "google",
+      shown_when: null,
     },
     {
       key: "list",
@@ -148,6 +152,7 @@ let tasks: SourceType = {
       placeholder: null,
       help: null,
       provider: null,
+      shown_when: null,
     },
   ],
 };

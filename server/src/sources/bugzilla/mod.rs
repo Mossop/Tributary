@@ -1,18 +1,20 @@
 //! Lists Bugzilla bugs: open bugs assigned to me, or bugs with a flag
 //! requested of me.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use super::phabricator::conduit::{self, Conduit, ConduitError, Revision};
 use super::{
-    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, Source, SourceContext, SourceError,
-    SourceItem, SourceType, references,
+    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, ShownWhen, Source, SourceContext,
+    SourceError, SourceItem, SourceType, references,
 };
-use crate::accounts::{Accounts, BUGZILLA};
+use crate::accounts::{Accounts, BUGZILLA, PHABRICATOR};
 
 pub mod client;
 
@@ -66,6 +68,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: Some(BUGZILLA),
+                shown_when: None,
             },
             Field {
                 key: "show",
@@ -75,6 +78,20 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: Some("Requests list bugs with that flag requested of you."),
                 provider: None,
+                shown_when: None,
+            },
+            Field {
+                key: "patches_account",
+                label: "Leave out bugs with my patches",
+                kind: FieldKind::Account,
+                required: false,
+                placeholder: None,
+                help: Some("The Phabricator account whose patches leave bugs out."),
+                provider: Some(PHABRICATOR),
+                shown_when: Some(ShownWhen {
+                    field: "show",
+                    value: "assigned",
+                }),
             },
         ],
         |config, context| {
@@ -83,7 +100,19 @@ pub fn source_type() -> SourceType {
                 .as_str()
                 .and_then(Show::parse)
                 .ok_or_else(|| anyhow!("Choose what to show"))?;
-            Ok(Arc::new(BugzillaSource::new(context, account, show)?))
+            let patches_account = match show {
+                Show::Assigned => config["patches_account"]
+                    .as_str()
+                    .filter(|a| !a.is_empty())
+                    .map(str::to_string),
+                Show::Requests(_) => None,
+            };
+            Ok(Arc::new(BugzillaSource::new(
+                context,
+                account,
+                show,
+                patches_account,
+            )?))
         },
     )
     .with_icon(ICON)
@@ -131,34 +160,91 @@ pub struct BugzillaSource {
     accounts: Arc<Accounts>,
     account: String,
     show: Show,
+    /// The Phabricator account whose revisions leave assigned bugs out.
+    patches_account: Option<String>,
 }
 
 impl BugzillaSource {
-    pub fn new(context: &SourceContext, account: String, show: Show) -> anyhow::Result<Self> {
+    pub fn new(
+        context: &SourceContext,
+        account: String,
+        show: Show,
+        patches_account: Option<String>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             accounts: context.accounts.clone(),
             account,
             show,
+            patches_account,
         })
     }
 
     async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
         let (client, name) = client(&self.accounts, &self.account).await?;
-        let result = async {
-            let me = client.whoami().await?.name;
-            match &self.show {
-                Show::Assigned => assigned(&client, &me).await,
-                Show::Requests(flag) => requests(&client, &me, flag.as_deref()).await,
+        let failed = |error| match error {
+            BugzillaError::Rejected => {
+                self.accounts.mark_revoked(&self.account);
+                anyhow!("Bugzilla account {name} needs reconnecting in settings")
             }
+            error => error.into(),
+        };
+        let me = client.whoami().await.map_err(failed)?.name;
+        match &self.show {
+            Show::Assigned => {
+                let items = assigned(&client, &me).await.map_err(failed)?;
+                match &self.patches_account {
+                    Some(account) => self.without_my_patches(account, items).await,
+                    None => Ok(items.into_iter().map(|(_, item)| item).collect()),
+                }
+            }
+            Show::Requests(flag) => Ok(requests(&client, &me, flag.as_deref())
+                .await
+                .map_err(failed)?),
+        }
+    }
+
+    /// Leaves out the items whose bugs have revisions by the Phabricator
+    /// `account`.
+    async fn without_my_patches(
+        &self,
+        account: &str,
+        items: Vec<(Vec<u64>, SourceItem)>,
+    ) -> anyhow::Result<Vec<SourceItem>> {
+        let ids: Vec<u64> = items.iter().flat_map(|(ids, _)| ids).copied().collect();
+        if ids.is_empty() {
+            return Ok(items.into_iter().map(|(_, item)| item).collect());
+        }
+        let (account, token) = self
+            .accounts
+            .token(account, PHABRICATOR, "Phabricator")
+            .await?;
+        let api_url = conduit::api_url(account.api_url.as_deref());
+        let conduit = Conduit::new(http()?, &api_url, &token);
+        let result = async {
+            let me = conduit.whoami().await?.phid;
+            conduit
+                .search::<Revision>(
+                    "differential.revision.search",
+                    json!({ "constraints": { "ids": ids, "authorPHIDs": [me] } }),
+                )
+                .await
         }
         .await;
-        match result {
-            Err(BugzillaError::Rejected) => {
-                self.accounts.mark_revoked(&self.account);
-                bail!("Bugzilla account {name} needs reconnecting in settings")
+        let mine: HashSet<u64> = match result {
+            Err(ConduitError::Rejected) => {
+                self.accounts.mark_revoked(&account.id);
+                bail!(
+                    "Phabricator account {} needs reconnecting in settings",
+                    account.name
+                )
             }
-            result => Ok(result?),
-        }
+            result => result?.iter().map(|r| r.id).collect(),
+        };
+        Ok(items
+            .into_iter()
+            .filter(|(ids, _)| !ids.iter().any(|id| mine.contains(id)))
+            .map(|(_, item)| item)
+            .collect())
     }
 }
 
@@ -180,9 +266,12 @@ fn item(client: &Bugzilla, bug: &Bug, description: String) -> SourceItem {
     }
 }
 
-/// Open bugs assigned to me, leaving out those with a Phabricator patch of
-/// mine that isn't obsolete.
-async fn assigned(client: &Bugzilla, me: &str) -> Result<Vec<SourceItem>, BugzillaError> {
+/// Open bugs assigned to me, with the ids of their Phabricator revisions that
+/// aren't obsolete.
+async fn assigned(
+    client: &Bugzilla,
+    me: &str,
+) -> Result<Vec<(Vec<u64>, SourceItem)>, BugzillaError> {
     let bugs = client
         .search(&[
             ("f1", "assigned_to".to_string()),
@@ -200,13 +289,12 @@ async fn assigned(client: &Bugzilla, me: &str) -> Result<Vec<SourceItem>, Bugzil
         .await?;
     Ok(bugs
         .iter()
-        .filter(|bug| !bug.has_revision_by(me))
         .map(|bug| {
             let description = format!(
                 "Bug {} · {} :: {} · {}",
                 bug.id, bug.product, bug.component, bug.status
             );
-            item(client, bug, description)
+            (bug.revisions(), item(client, bug, description))
         })
         .collect())
 }

@@ -1,4 +1,10 @@
-import type { Account, Source, SourceSettings, SourceType } from "./api.ts";
+import type {
+  Account,
+  Field,
+  Source,
+  SourceSettings,
+  SourceType,
+} from "./api.ts";
 
 /** Derives a URL name from a context name, e.g. "Side Projects" → "side-projects". */
 export function slugify(name: string): string {
@@ -53,9 +59,16 @@ export function initialValues(
   };
 }
 
+/** Whether `field` is shown given the values entered. */
+export function isShown(field: Field, values: SourceFormValues): boolean {
+  let when = field.shown_when;
+  return when == null || values.fields[when.field] == when.value;
+}
+
 /**
- * Builds the settings to send to the server. Empty optional fields are
- * omitted, and so are empty secrets so that the saved value is kept.
+ * Builds the settings to send to the server. Empty optional fields and
+ * fields that aren't shown are omitted, and so are empty secrets so that
+ * the saved value is kept.
  */
 export function sourceSettings(
   type: SourceType,
@@ -63,7 +76,7 @@ export function sourceSettings(
   creating: boolean,
 ): SourceSettings {
   let config: Record<string, unknown> = {};
-  for (let field of type.fields) {
+  for (let field of type.fields.filter((f) => isShown(f, values))) {
     let value = (values.fields[field.key] ?? "").trim();
     if (value != "") {
       config[field.key] = value;
@@ -123,6 +136,7 @@ export function missingAccount(
   for (let field of type.fields) {
     if (
       field.kind == "account" &&
+      field.required &&
       field.provider &&
       accountsFor(field.provider, accounts).length == 0
     ) {
@@ -132,8 +146,8 @@ export function missingAccount(
   return null;
 }
 
-/** Chooses the account for empty account fields when there is only one
- * to choose from. */
+/** Chooses the account for empty required account fields when there is
+ * only one to choose from. */
 export function defaultAccounts(
   type: SourceType,
   values: SourceFormValues,
@@ -142,7 +156,12 @@ export function defaultAccounts(
   let fields = { ...values.fields };
   for (let field of type.fields) {
     let choices = accountsFor(field.provider, accounts);
-    if (field.kind == "account" && !fields[field.key] && choices.length == 1) {
+    if (
+      field.kind == "account" &&
+      field.required &&
+      !fields[field.key] &&
+      choices.length == 1
+    ) {
       fields[field.key] = choices[0].id;
     }
   }

@@ -24,6 +24,7 @@ import {
   accountsFor,
   defaultAccounts,
   initialValues,
+  isShown,
   sourceSettings,
 } from "../settings-form.ts";
 
@@ -45,6 +46,8 @@ export type AddAccount = (
 
 /** The value of the account select's "Add an account…" option. */
 const ADD_ACCOUNT = "+add";
+/** The value of an optional account select's "No account" option. */
+const NO_ACCOUNT = "+none";
 /** The value of the automatic due date select's "No" option. */
 const NO_DUE = "+none";
 
@@ -227,24 +230,33 @@ export class SourceDialog extends LitElement {
         ? "Connect an account in the Accounts section of settings first."
         : (field.help ?? "");
     let value = this.values.fields[field.key] ?? "";
+    let selected = !field.required && value == "" ? NO_ACCOUNT : value;
     let onChange = (e: Event) => {
       let select = e.target as HTMLInputElement;
       if (select.value == ADD_ACCOUNT) {
         // Not a choice: keep the current one until the account is added.
-        select.value = value;
+        select.value = selected;
         this.startAddingAccount(field);
       } else {
-        this.setAccount(field.key, select.value);
+        this.setAccount(
+          field.key,
+          select.value == NO_ACCOUNT ? "" : select.value,
+        );
       }
     };
     return html`<wa-select
       label=${field.label}
       hint=${hint}
       ?required=${field.required}
-      ?disabled=${accounts.length == 0 && !canAdd}
-      .value=${value}
+      ?disabled=${field.required && accounts.length == 0 && !canAdd}
+      .value=${selected}
       @change=${onChange}
     >
+      ${
+        field.required
+          ? nothing
+          : html`<wa-option value=${NO_ACCOUNT}>No account</wa-option>`
+      }
       ${accounts.map(
         (account) =>
           html`<wa-option value=${account.id}>${account.name}</wa-option>`,
@@ -407,7 +419,9 @@ export class SourceDialog extends LitElement {
                 >`,
             )}
           </fieldset>
-          ${this.type?.fields.map((field) => this.renderField(field))}
+          ${this.type?.fields
+            .filter((field) => isShown(field, this.values))
+            .map((field) => this.renderField(field))}
           ${this.renderDefaultDue()}
           <button type="submit" hidden></button>
         </form>

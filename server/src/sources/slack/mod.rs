@@ -49,6 +49,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: Some(SLACK),
+                shown_when: None,
             },
             Field {
                 key: "show",
@@ -58,6 +59,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: None,
+                shown_when: None,
             },
         ],
         |config, context| {

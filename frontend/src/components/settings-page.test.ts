@@ -53,6 +53,7 @@ let tasks: SourceType = {
       placeholder: null,
       help: null,
       provider: "google",
+      shown_when: null,
     },
   ],
 };

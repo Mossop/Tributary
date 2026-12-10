@@ -47,6 +47,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: Some(GOOGLE),
+                shown_when: None,
             },
             Field {
                 key: "query",
@@ -56,6 +57,7 @@ pub fn source_type() -> SourceType {
                 placeholder: Some("is:unread in:inbox"),
                 help: Some("Any Gmail search. Shows up to 100 conversations, most recent first."),
                 provider: None,
+                shown_when: None,
             },
         ],
         |config, context| {

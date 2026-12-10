@@ -47,6 +47,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: Some(GOOGLE),
+                shown_when: None,
             },
             Field {
                 key: "list",
@@ -56,6 +57,7 @@ pub fn source_type() -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: None,
+                shown_when: None,
             },
         ],
         |config, context| {

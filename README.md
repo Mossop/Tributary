@@ -279,7 +279,10 @@ Drive files show as "Google Drive file".
 
 **Bugzilla**: a Bugzilla account and what to show:
 
-- **Bugs assigned to me**: your open bugs.
+- **Bugs assigned to me**: your open bugs. Choosing a Phabricator account
+  under "Leave out bugs with my patches" leaves out bugs with a revision by
+  that account that isn't abandoned (who wrote it is checked in
+  Phabricator, since a Bugzilla attachment keeps its original creator).
 - **Requests: _flag_**: bugs with that flag (e.g. needinfo) requested of you,
   whether on the bug or on one of its attachments (except obsolete ones),
   including closed bugs. Each item says who asked and is dated by when you
@@ -406,14 +409,16 @@ other. Currently:
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct
    and the `Source` implementation.
 2. Describe the type with a `SourceType`: an id, a display name, its settings
-   as a list of `Field`s (key, label, kind, required, placeholder, help), and
+   as a list of `Field`s (key, label, kind, required, placeholder, help, and
+   `shown_when` to show one only while another field has a given value), and
    a function building the source from its JSON config. The settings page
    builds its form from the fields, so no frontend changes are needed. See
    `github::source_type()`. Field kinds are:
    - `text`, `url` and `secret` (write-only) inputs.
    - `account`: a connected account of the field's `provider`. Declare the
      OAuth scopes the source needs with `with_scope`, and get access tokens
-     at fetch time from the `SourceContext`'s `accounts`.
+     at fetch time from the `SourceContext`'s `accounts`. Optional ones
+     offer "No account".
    - `select`: a dropdown whose options come from the function given to
      `with_options`, which gets the rest of the config (e.g. the chosen
      account). See `google_tasks::source_type()`.

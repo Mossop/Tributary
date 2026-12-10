@@ -38,6 +38,7 @@ let tasks: SourceType = {
       placeholder: null,
       help: null,
       provider: "google",
+      shown_when: null,
     },
     {
       key: "list",
@@ -47,6 +48,7 @@ let tasks: SourceType = {
       placeholder: null,
       help: null,
       provider: null,
+      shown_when: null,
     },
   ],
 };

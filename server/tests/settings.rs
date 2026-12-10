@@ -297,6 +297,7 @@ async fn lists_offered_source_types() {
             "label": "GitHub account",
             "kind": "account",
             "required": true,
+            "shown_when": null,
             "placeholder": null,
             "help": null,
             "provider": "github",

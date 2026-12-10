@@ -145,6 +145,7 @@ fn test_source_type(sources: TestSources) -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: None,
+                shown_when: None,
             },
             Field {
                 key: "password",
@@ -154,6 +155,7 @@ fn test_source_type(sources: TestSources) -> SourceType {
                 placeholder: None,
                 help: None,
                 provider: None,
+                shown_when: None,
             },
         ],
         move |config, _| {

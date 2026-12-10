@@ -269,6 +269,15 @@ pub struct Field {
     pub help: Option<&'static str>,
     /// For account fields, the account provider (e.g. `google`).
     pub provider: Option<&'static str>,
+    /// Only shown, and only used, while another field has a value.
+    pub shown_when: Option<ShownWhen>,
+}
+
+/// The value another field must have for a field to be shown.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShownWhen {
+    pub field: &'static str,
+    pub value: &'static str,
 }
 
 /// A choice for a select field.
@@ -560,6 +569,7 @@ mod tests {
                     placeholder: None,
                     help: None,
                     provider: None,
+                    shown_when: None,
                 },
                 Field {
                     key: "token",
@@ -569,6 +579,7 @@ mod tests {
                     placeholder: None,
                     help: None,
                     provider: None,
+                    shown_when: None,
                 },
             ],
             |_, _| Ok(Arc::new(stub::StubSource::new(Vec::new()))),
@@ -608,6 +619,7 @@ mod tests {
             placeholder: None,
             help: None,
             provider: None,
+            shown_when: None,
         });
         let t = t.with_options(|key, config, _| {
             Box::pin(async move {

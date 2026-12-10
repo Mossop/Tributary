@@ -58,6 +58,8 @@ export interface Field {
   placeholder: string | null;
   help: string | null;
   provider: string | null;
+  /** Only shown, and only used, while another field has this value. */
+  shown_when: { field: string; value: string } | null;
 }
 
 export interface FieldOption {

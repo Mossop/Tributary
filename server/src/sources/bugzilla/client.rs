@@ -190,19 +190,23 @@ pub struct Bug {
 const PHABRICATOR_REQUEST: &str = "text/x-phabricator-request";
 
 /// Fields for a search's `include_fields`, to know a bug's revisions with
-/// [`Bug::has_revision_by`].
+/// [`Bug::revisions`].
 pub const REVISION_FIELDS: &str =
-    "attachments.content_type,attachments.creator,attachments.is_obsolete";
+    "attachments.content_type,attachments.file_name,attachments.is_obsolete";
 
 impl Bug {
-    /// Whether the bug has a Phabricator revision by `login` that isn't
-    /// obsolete (abandoned revisions' attachments are made obsolete).
-    pub fn has_revision_by(&self, login: &str) -> bool {
-        self.attachments.iter().any(|a| {
-            a.content_type == PHABRICATOR_REQUEST
-                && !a.is_obsolete
-                && a.creator.eq_ignore_ascii_case(login)
-        })
+    /// The ids of the bug's Phabricator revisions that aren't obsolete
+    /// (abandoned revisions' attachments are made obsolete). The attachments
+    /// are named `phabricator-D<id>-url.txt`.
+    pub fn revisions(&self) -> Vec<u64> {
+        self.attachments
+            .iter()
+            .filter(|a| a.content_type == PHABRICATOR_REQUEST && !a.is_obsolete)
+            .filter_map(|a| {
+                let id = a.file_name.strip_prefix("phabricator-D")?;
+                id.strip_suffix("-url.txt")?.parse().ok()
+            })
+            .collect()
     }
 }
 
@@ -211,7 +215,7 @@ struct BugAttachment {
     #[serde(default)]
     content_type: String,
     #[serde(default)]
-    creator: String,
+    file_name: String,
     #[serde(default, deserialize_with = "truthy")]
     is_obsolete: bool,
 }

@@ -197,49 +197,158 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
     );
 }
 
-#[tokio::test]
-async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
-    let bugzilla = MockServer::start().await;
-    let app = start().await;
+/// Mocks assigned bugs with Phabricator revisions: 1 has D11; 2 has D21,
+/// abandoned; 3 has D31; 4 has a plain attachment; 5 has none; 6 has D60,
+/// abandoned, and D61.
+async fn mock_bugs_with_revisions(bugzilla: &MockServer) {
     let with = |id, attachments: Value| {
         let mut bug = bug(id, json!([]));
         bug["attachments"] = attachments;
         bug
     };
-    let revision = |creator: &str, obsolete: u8| {
+    let revision = |id: u64, obsolete: u8| {
         json!({
             "content_type": "text/x-phabricator-request",
-            "creator": creator,
-            "creator_detail": {},
+            "file_name": format!("phabricator-D{id}-url.txt"),
             "is_obsolete": obsolete,
         })
     };
     let bugs = json!([
-        with(1, json!([revision(ME, 0)])),
-        // Abandoned.
-        with(2, json!([revision(ME, 1)])),
-        // Someone else's.
-        with(3, json!([revision("other@example.com", 0)])),
-        // Not a revision.
+        with(1, json!([revision(11, 0)])),
+        with(2, json!([revision(21, 1)])),
+        with(3, json!([revision(31, 0)])),
         with(
             4,
-            json!([{ "content_type": "text/plain", "creator": ME, "is_obsolete": 0 }]),
+            json!([{ "content_type": "text/plain", "file_name": "log.txt", "is_obsolete": 0 }]),
         ),
         with(5, json!([])),
-        with(6, json!([revision(ME, 1), revision(ME, 0)])),
+        with(6, json!([revision(60, 1), revision(61, 0)])),
     ]);
     Mock::given(path("/rest/bug"))
         .and(query_param("f1", "assigned_to"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": bugs })))
-        .mount(&bugzilla)
+        .mount(bugzilla)
         .await;
+}
+
+async fn assigned_ids(app: &TestApp) -> Vec<String> {
+    let mut ids: Vec<_> = items(app).await.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    ids
+}
+
+/// The `params` JSON of a Conduit call.
+fn conduit_params(request: &wiremock::Request) -> Value {
+    let body = String::from_utf8_lossy(&request.body);
+    let url = reqwest::Url::parse(&format!("http://local/?{body}")).unwrap();
+    let params = url
+        .query_pairs()
+        .find(|(k, _)| k == "params")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    serde_json::from_str(&params).unwrap_or_default()
+}
+
+fn conduit_ok(result: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "result": result,
+        "error_code": null,
+        "error_info": null,
+    }))
+}
+
+#[tokio::test]
+async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
+    let bugzilla = MockServer::start().await;
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    mock_bugs_with_revisions(&bugzilla).await;
+    Mock::given(path("/api/user.whoami"))
+        .respond_with(conduit_ok(
+            json!({ "phid": "PHID-USER-me", "userName": "me" }),
+        ))
+        .mount(&conduit)
+        .await;
+    // Phabricator, not Bugzilla, knows who the author is now.
+    let revision = |id: u64| {
+        json!({
+            "id": id,
+            "fields": {
+                "title": "A patch",
+                "uri": format!("https://phabricator.example.com/D{id}"),
+                "authorPHID": "PHID-USER-me",
+                "status": { "value": "needs-review", "name": "Needs Review" },
+                "dateModified": 0,
+            },
+        })
+    };
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(conduit_ok(json!({
+            "data": [revision(11), revision(61)],
+            "cursor": { "after": null },
+        })))
+        .mount(&conduit)
+        .await;
+
+    mock_whoami(&bugzilla).await;
+    let (_, account) = add_account(&app, &bugzilla, KEY).await;
+    let (status, phabricator) = app
+        .request(
+            Method::POST,
+            "/api/accounts/phabricator",
+            Some(json!({ "token": "api-token", "api_url": format!("{}/api", conduit.uri()) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{phabricator}");
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "bugzilla",
+                "name": "Bugs",
+                "contexts": ["default"],
+                "config": {
+                    "account": account["id"],
+                    "show": "assigned",
+                    "patches_account": phabricator["id"],
+                },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(assigned_ids(&app).await, ["2", "3", "4", "5"]);
+
+    // Each fetch searches the revisions that aren't abandoned for mine.
+    let searches: Vec<Value> = conduit
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/differential.revision.search")
+        .map(|r| conduit_params(r)["constraints"].clone())
+        .collect();
+    assert!(!searches.is_empty());
+    for constraints in searches {
+        assert_eq!(
+            constraints,
+            json!({ "ids": [11, 31, 61], "authorPHIDs": ["PHID-USER-me"] })
+        );
+    }
+}
+
+#[tokio::test]
+async fn lists_assigned_bugs_with_patches_without_a_phabricator_account() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    mock_bugs_with_revisions(&bugzilla).await;
 
     add_source(&app, &bugzilla, "assigned").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let mut ids: Vec<_> = items(&app).await.into_iter().map(|(id, _)| id).collect();
-    ids.sort();
-    assert_eq!(ids, ["2", "3", "4", "5"]);
+    assert_eq!(assigned_ids(&app).await, ["1", "2", "3", "4", "5", "6"]);
 }
 
 #[tokio::test]
@@ -513,7 +622,7 @@ async fn bugs_can_be_due_after_they_were_created() {
         .and(query_param(
             "include_fields",
             "id,summary,status,product,component,creation_time,last_change_time,\
-             attachments.content_type,attachments.creator,attachments.is_obsolete",
+             attachments.content_type,attachments.file_name,attachments.is_obsolete",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [created] })))
         .mount(&bugzilla)
