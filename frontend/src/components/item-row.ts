@@ -398,13 +398,17 @@ export class ItemRow extends LitElement {
       line-height: 1;
     }
 
-    /* Long reference names are cut off, with the whole name on hover. */
+    /* Long reference names are cut off, with the whole name on hover. With
+       .tag-content's line height of 1, the overflow would clip descenders,
+       so the padding makes room for them and the margin takes it back. */
     .reference-name {
       display: block;
       max-width: 200px;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      padding-block: 0.15em;
+      margin-block: -0.15em;
     }
 
     wa-dropdown-item .reference-name {
