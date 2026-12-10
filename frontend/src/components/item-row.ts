@@ -63,6 +63,9 @@ const MAX_REFERENCES = 3;
  * without a `/favicon.ico`. */
 const FALLBACK_REFERENCE_ICON = "language";
 
+/** The icon of a row showing a group, rather than a single item. */
+const GROUP_ICON = "stacks";
+
 /** Reference icon URLs that failed to load, so they aren't tried again. */
 let failedIcons = new Set<string>();
 
@@ -269,6 +272,15 @@ export class ItemRow extends LitElement {
       display: flex;
       align-items: center;
       gap: var(--wa-space-2xs);
+    }
+
+    /* The item's own or its source's icon, before an item's title. */
+    .title-icon {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      font-size: 16px;
+      color: var(--wa-color-text-quiet);
     }
 
     .rename {
@@ -806,13 +818,27 @@ export class ItemRow extends LitElement {
   render() {
     let lead = this.lead;
     let title = this.group.title ?? lead.title;
+    let source = this.sources.get(lead.source_id);
+    // An item shown as itself has its kind's icon, so reviews and patches
+    // look different, and its own or its source's icon starts the title.
+    // A group has a group icon.
+    let single = !this.showsDrawer;
+    let icon = single
+      ? ITEM_KINDS.find(({ kind }) => kind == lead.kind)?.icon
+      : GROUP_ICON;
+    let hasSourceIcon = (lead.icon ?? source?.icon) != null;
     return html`
       ${this.renderHandle()}
-      ${renderItemIcon(lead, this.sources.get(lead.source_id), "icon")}
+      <wa-icon class="icon" name=${icon ?? ""}></wa-icon>
       <div class="main">
         <div class="top">
           <div class="text">
             <div class="heading">
+              ${
+                single && hasSourceIcon
+                  ? renderItemIcon(lead, source, "title-icon")
+                  : nothing
+              }
               <a
                 class="title"
                 title=${title}

@@ -378,17 +378,42 @@ describe("item-row", () => {
     expect(link.rel).toBe("noopener noreferrer");
   });
 
-  it("uses the source icon unless the item has one", async () => {
-    let row = await render({ item: makeItem() });
-    expect(row.shadowRoot!.querySelector("img")!.getAttribute("src")).toBe(
-      "https://github.com/favicon.ico",
-    );
-
-    row = await render({ item: makeItem({ icon: "symbol:bug_report" }) });
-    expect(row.shadowRoot!.querySelector("img")).toBeNull();
+  it("shows an item's kind, with its source's icon before the title", async () => {
+    let row = await render({ item: makeItem({ kind: "review" }) });
     expect(
       row.shadowRoot!.querySelector("wa-icon.icon")!.getAttribute("name"),
-    ).toBe("bug_report");
+    ).toBe("rate_review");
+    expect(
+      row
+        .shadowRoot!.querySelector(".heading img.title-icon")!
+        .getAttribute("src"),
+    ).toBe("https://github.com/favicon.ico");
+
+    row = await render({ item: makeItem({ icon: "symbol:mail" }) });
+    expect(row.shadowRoot!.querySelector("img")).toBeNull();
+    expect(
+      row.shadowRoot!.querySelector("wa-icon.title-icon")!.getAttribute("name"),
+    ).toBe("mail");
+
+    row = await render({ source: makeSource({ icon: undefined }) });
+    expect(row.shadowRoot!.querySelector(".title-icon")).toBeNull();
+  });
+
+  it("shows a group icon for groups", async () => {
+    let row = await render({
+      items: [makeItem(), makeItem({ url: "https://example.com/other" })],
+    });
+    expect(
+      row.shadowRoot!.querySelector("wa-icon.icon")!.getAttribute("name"),
+    ).toBe("stacks");
+    expect(row.shadowRoot!.querySelector("img")).toBeNull();
+    expect(row.shadowRoot!.querySelector(".title-icon")).toBeNull();
+
+    // A renamed item is shown as a group too.
+    row = await render({ group: { title: "Renamed" } });
+    expect(
+      row.shadowRoot!.querySelector("wa-icon.icon")!.getAttribute("name"),
+    ).toBe("stacks");
   });
 
   it("marks overdue groups", async () => {
