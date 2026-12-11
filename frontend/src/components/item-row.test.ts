@@ -299,7 +299,7 @@ describe("item-row", () => {
     expect(badge.title).toBe("Show all 3 items");
     expect(
       [...badge.querySelectorAll("wa-icon")].map((i) => i.getAttribute("name")),
-    ).toEqual(["bug_report", "merge"]);
+    ).toEqual(["bug_report", "difference"]);
     badge.click();
     expect(actions).toEqual([{ action: "open-group", group: row.group }]);
 
@@ -392,7 +392,7 @@ describe("item-row", () => {
     let row = await render({ item: makeItem({ kind: "review" }) });
     expect(
       row.shadowRoot!.querySelector("wa-icon.icon")!.getAttribute("name"),
-    ).toBe("rate_review");
+    ).toBe("fact_check");
     expect(
       row
         .shadowRoot!.querySelector(".heading img.title-icon")!

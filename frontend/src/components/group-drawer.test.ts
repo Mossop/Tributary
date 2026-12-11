@@ -85,7 +85,7 @@ describe("group-drawer", () => {
       "bug_report",
     );
     expect(patch.querySelector("wa-icon.icon")!.getAttribute("name")).toBe(
-      "merge",
+      "difference",
     );
     expect(bug.querySelector("img.title-icon")!.getAttribute("src")).toBe(
       "https://github.com/favicon.ico",

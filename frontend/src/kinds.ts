@@ -12,8 +12,8 @@ export interface KindInfo {
 export const ITEM_KINDS: KindInfo[] = [
   { kind: "task", label: "Tasks", icon: "task_alt" },
   { kind: "issue", label: "Issues", icon: "bug_report" },
-  { kind: "patch", label: "Patches", icon: "merge" },
-  { kind: "review", label: "Reviews", icon: "rate_review" },
+  { kind: "patch", label: "Patches", icon: "difference" },
+  { kind: "review", label: "Reviews", icon: "fact_check" },
 ];
 
 /** The groups with an item whose kind isn't hidden. They're shown whole. */
