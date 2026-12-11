@@ -2,6 +2,7 @@
 rust = { version = "1.100", components = "clippy,rustfmt" }
 node = "26"
 watchexec = "2.8"
+ollama = "0.40.21"
 
 [tasks.install]
 description = "Install frontend dependencies"
@@ -28,7 +29,8 @@ depends = ["build:frontend", "build:server"]
 description = "Run the API server against tributary.toml on :8081, for the Vite dev server"
 run = "cargo run --manifest-path server/Cargo.toml"
 # Vite serves the frontend on :8080 (the public URL) and proxies /api here.
-env = { TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "" }
+# Group summaries come from `dev:ollama`.
+env = { TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "", TRIBUTARY_SUMMARIES__URL = "http://127.0.0.1:11434/v1", TRIBUTARY_SUMMARIES__MODEL = "llama3.2:3b" }
 # For `mise watch`. Migrations are embedded in the binary. `outputs = []`
 # stops `mise run` skipping the task when its sources are unchanged.
 sources = [
@@ -51,9 +53,20 @@ run = "npm run dev"
 sources = ["package.json", "package-lock.json", "vite.config.ts"]
 outputs = []
 
+[tasks."dev:ollama"]
+description = "Run Ollama on :11434 with the model that summarizes groups, pulling it the first time"
+run = """
+ollama serve &
+server=$!
+trap 'kill $server' EXIT
+until ollama list >/dev/null 2>&1; do sleep 0.5; done
+ollama pull llama3.2:3b
+wait $server
+"""
+
 [tasks.dev]
-description = "Run the server and Vite dev server, restarting them when their sources change"
-depends = ["watch:server", "watch:frontend"]
+description = "Run the server and Vite dev server, restarting them when their sources change, and Ollama"
+depends = ["watch:server", "watch:frontend", "dev:ollama"]
 
 # `npm ci` rewrites node_modules, and the flood of file events makes both
 # watchers restart, killing it before it finishes. So install before either
@@ -70,13 +83,14 @@ run = "mise watch --restart --skip-deps dev:frontend"
 
 [tasks.demo]
 description = "Run the dev servers against a fresh demo database of stub items, for trying out layouts, restarting them when their sources change"
-depends = ["watch:demo-server", "watch:frontend", "demo:seed"]
+depends = ["watch:demo-server", "watch:frontend", "demo:seed", "dev:ollama"]
 
 [tasks."demo:server"]
 description = "Run the API server on :8081 against the demo database"
 # A config file that doesn't exist, so tributary.toml isn't read.
 run = "cargo run --manifest-path server/Cargo.toml -- --config data/demo/none.toml"
-env = { TRIBUTARY_SERVER__DATABASE = "data/demo/tributary.sqlite", TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "" }
+# Group summaries come from `dev:ollama`.
+env = { TRIBUTARY_SERVER__DATABASE = "data/demo/tributary.sqlite", TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "", TRIBUTARY_SUMMARIES__URL = "http://127.0.0.1:11434/v1", TRIBUTARY_SUMMARIES__MODEL = "llama3.2:3b" }
 # For `mise watch`. A restart keeps the demo database. `outputs = []` stops
 # `mise run` skipping the task when its sources are unchanged.
 sources = [

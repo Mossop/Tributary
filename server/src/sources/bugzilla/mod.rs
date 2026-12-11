@@ -248,7 +248,7 @@ impl BugzillaSource {
     }
 }
 
-fn item(client: &Bugzilla, bug: &Bug, description: String) -> SourceItem {
+fn item(client: &Bugzilla, bug: &Bug, description: String, context: String) -> SourceItem {
     SourceItem {
         id: bug.id.to_string(),
         kind: ItemKind::Issue,
@@ -263,6 +263,7 @@ fn item(client: &Bugzilla, bug: &Bug, description: String) -> SourceItem {
         due_from: None,
         references: vec![references::bugzilla(bug.id)],
         link: None,
+        context: Some(context),
     }
 }
 
@@ -294,9 +295,27 @@ async fn assigned(
                 "Bug {} · {} :: {} · {}",
                 bug.id, bug.product, bug.component, bug.status
             );
-            (bug.revisions(), item(client, bug, description))
+            let context = format!(
+                "The user is assigned to work on bug {} \"{}\" ({} :: {}, {}).",
+                bug.id, bug.summary, bug.product, bug.component, bug.status
+            );
+            (bug.revisions(), item(client, bug, description, context))
         })
         .collect())
+}
+
+/// What a request asks the user to do, for an item's context, e.g. "answer
+/// a needinfo request from alice".
+fn request_context(flag: &Flag) -> String {
+    let setter = flag.setter.as_deref();
+    match (flag.name.as_str(), setter) {
+        ("needinfo", Some(setter)) => format!("answer a needinfo request from {setter}"),
+        ("needinfo", None) => "answer a needinfo request".to_string(),
+        ("review", Some(setter)) => format!("review a patch, at {setter}'s request"),
+        ("review", None) => "review a patch".to_string(),
+        (name, Some(setter)) => format!("respond to a {name} request from {setter}"),
+        (name, None) => format!("respond to a {name} request"),
+    }
 }
 
 /// Whether `flag` is a request of me for `wanted` (any flag for `None`).
@@ -378,10 +397,17 @@ async fn request_item(
             request
         })
         .collect();
+    let asks: Vec<String> = matching.iter().map(|(f, _)| request_context(f)).collect();
     let mut item = item(
         client,
         bug,
         format!("Bug {} · {}", bug.id, requests.join(", ")),
+        format!(
+            "The user has to {} on bug {} \"{}\".",
+            asks.join(" and "),
+            bug.id,
+            bug.summary
+        ),
     );
     // When I was asked.
     if let Some(asked) = matching.iter().map(|(f, _)| f.modification_date).max() {

@@ -1,5 +1,7 @@
 # Items for the demo's stub source, showing off the item row's features.
 # Times are relative to now, so they read the same whenever it's run.
+# Items like those real sources list have a `context` written as those
+# sources write it, for the group summaries; the rest show the fallback.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};
@@ -21,6 +23,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "symbol:merge",
     modified: at(-30),
     description: "owner/repo #12 · PR by alice",
+    context: "The user is reviewing pull request owner/repo#12 \"Fix the race between the scheduler and source restarts\" by alice.",
     due: at(-50),
     references: [github_pr("owner/repo"; 12), github_issue("owner/repo"; 3)]
   },
@@ -32,6 +35,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "symbol:error",
     modified: at(-72),
     description: "owner/repo #3 · Issue",
+    context: "The user is involved in GitHub issue owner/repo#3 \"Scheduler sometimes polls a stopped source\", assigned to alice.",
     references: [github_issue("owner/repo"; 3)]
   },
   {
@@ -42,6 +46,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "symbol:bug_report",
     modified: at(-5),
     description: "Bug 263547 · Firefox :: Tabbed Browser · NEW",
+    context: "The user is assigned to work on bug 263547 \"Crash when opening a new window with a pinned tab\" (Firefox :: Tabbed Browser, NEW).",
     due: at(24 * 5),
     references: [bug(263547)]
   },
@@ -53,6 +58,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "symbol:rate_review",
     modified: at(-2),
     description: "D4242 · by carol",
+    context: "The user's revision D4242 \"Don't restore pinned tabs into a closing window\" has been accepted and is ready for them to land.",
     due: at(20),
     actions: [
       {
@@ -71,6 +77,7 @@ def gmail(id): {source: "gmail", id: id};
     url: "https://tasks.google.com/task/task-links",
     modified: at(-26),
     description: "Notes: see https://phabricator.services.mozilla.com/D4242 and the doc at https://example.com/a/rather/long/path/to/a/document.",
+    context: "The user has a task \"Follow up on the review comments\" in their list \"Work\": see https://phabricator.services.mozilla.com/D4242 and the doc at https://example.com/a/rather/long/path/to/a/document.",
     references: [phab(4242)]
   },
   {
@@ -81,6 +88,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "https://slack.com/favicon.ico",
     modified: at(-3),
     description: "#release-management · from erin",
+    context: "The user saved a Slack message from erin in #release-management: \"@dave could you look over the rollout plan before Thursday?\"",
     references: [
       slack("C0123ABCD"; "1796000000.123456"),
       drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
@@ -95,6 +103,7 @@ def gmail(id): {source: "gmail", id: id};
     icon: "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png",
     modified: at(-6),
     description: "From frank · 3 messages · Grouped with the Slack message, as both link to the plan",
+    context: "The user has to deal with an email thread \"Re: Rollout plan for the new sync backend\" from frank: Updated the plan with the staged rollout percentages, can you sign off on the syncstorage-rs change?",
     references: [
       gmail("18c2f3a4b5d6e7f8"),
       drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
@@ -136,7 +145,8 @@ def gmail(id): {source: "gmail", id: id};
     kind: "task",
     title: "Book travel",
     url: "https://tasks.google.com/task/task-bare",
-    modified: at(-200)
+    modified: at(-200),
+    context: "The user has a task \"Book travel\"."
   },
   {
     id: "task-unnamed-reference",

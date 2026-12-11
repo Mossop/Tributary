@@ -119,6 +119,11 @@ pub struct SourceItem {
     /// the dashboard.
     #[serde(default)]
     pub references: Vec<references::Reference>,
+    /// Why the item is on the dashboard, as a sentence for the model that
+    /// summarizes groups (see [`crate::summaries`]), naming the item and
+    /// what the user has to do.
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 /// Something that can be done to an item directly from the dashboard.

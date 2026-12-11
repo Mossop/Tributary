@@ -275,6 +275,67 @@ async fn searches_and_maps_items() {
             .unwrap()
             .starts_with("data:image/svg+xml,%3Csvg fill='%238250df' ")
     );
+    assert_eq!(
+        app.context("owner/repo#12").await.as_deref(),
+        Some("The user's own pull request owner/repo#12 \"Fix the thing\" needs their attention.")
+    );
+    assert_eq!(
+        app.context("owner/other#3").await.as_deref(),
+        Some(
+            "The user is involved in GitHub issue owner/other#3 \"Broken\", which nobody is assigned to."
+        )
+    );
+}
+
+#[tokio::test]
+async fn contexts_say_who_reviews_and_who_is_assigned() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    let issue = |number: u64, assignees: &[&str]| {
+        let nodes: Vec<Value> = assignees.iter().map(|a| json!({ "login": a })).collect();
+        json!({
+            "__typename": "Issue",
+            "number": number,
+            "title": format!("Issue {number}"),
+            "url": format!("https://github.com/owner/repo/issues/{number}"),
+            "repository": { "nameWithOwner": "owner/repo" },
+            "updatedAt": "2026-02-01T00:00:00Z",
+            "author": null,
+            "assignees": { "nodes": nodes },
+            "state": "OPEN",
+            "body": null,
+        })
+    };
+    mock_search(
+        &github,
+        page(
+            json!([
+                pr(1, "2026-03-01T00:00:00Z"),
+                issue(2, &["bob", "Alice"]),
+                issue(3, &["bob", "carol"]),
+            ]),
+            None,
+        ),
+    )
+    .await;
+
+    add_source(&app, &github, "involves:@me").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(
+        app.context("owner/repo#1").await.as_deref(),
+        Some("The user is reviewing pull request owner/repo#1 \"PR 1\" by bob.")
+    );
+    assert_eq!(
+        app.context("owner/repo#2").await.as_deref(),
+        Some("The user is assigned to work on GitHub issue owner/repo#2 \"Issue 2\".")
+    );
+    assert_eq!(
+        app.context("owner/repo#3").await.as_deref(),
+        Some(
+            "The user is involved in GitHub issue owner/repo#3 \"Issue 3\", assigned to bob, carol."
+        )
+    );
 }
 
 #[tokio::test]

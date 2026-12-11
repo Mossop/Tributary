@@ -176,16 +176,28 @@ impl Task {
         }
         // Notes that are only links would repeat the references.
         let notes = notes.filter(|n| !references::only_links(n));
-        let description = match (list_title, notes) {
+        let description = match (list_title, notes.as_deref()) {
             (Some(list), Some(notes)) => Some(format!("{list} · {notes}")),
             (Some(list), None) => Some(list.to_string()),
-            (None, notes) => notes,
+            (None, notes) => notes.map(str::to_string),
         };
         let title = if self.title.trim().is_empty() {
             "(No title)".to_string()
         } else {
             self.title
         };
+        let mut context = if self.assignment_info.is_some() {
+            format!("The user was assigned a task \"{title}\" in a document or chat space")
+        } else {
+            let mut context = format!("The user has a task \"{title}\"");
+            if let Some(list) = list_title {
+                context.push_str(&format!(" in their list \"{list}\""));
+            }
+            context
+        };
+        if let Some(notes) = &notes {
+            context.push_str(&format!(": {notes}"));
+        }
         // The URL identifies the item, so one without a link of its own gets a
         // fragment to tell it apart from other tasks.
         let url = self
@@ -238,6 +250,7 @@ impl Task {
             ],
             due_from: None,
             references: refs,
+            context: Some(context),
         }
     }
 }
@@ -661,6 +674,10 @@ mod tests {
             )
         );
         assert_eq!(item.description.as_deref(), Some("Semi-skimmed"));
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user has a task \"Buy milk\": Semi-skimmed")
+        );
         assert_eq!(item.modified.to_rfc3339(), "2026-11-20T10:00:00+00:00");
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-12-01T12:00:00+00:00");
         assert_eq!(item.icon, None);
@@ -691,6 +708,10 @@ mod tests {
             )
         );
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-11-25T12:00:00+00:00");
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user was assigned a task \"Review this\" in a document or chat space")
+        );
         // It's about the Doc it was assigned in.
         assert_eq!(
             item.references,
@@ -719,6 +740,10 @@ mod tests {
         with_notes["notes"] = "Some notes".into();
         let item = task(with_notes).into_item("me@example.com", "shop", Some("Groceries"));
         assert_eq!(item.description.as_deref(), Some("Groceries · Some notes"));
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user has a task \"(No title)\" in their list \"Groceries\": Some notes")
+        );
     }
 
     #[test]

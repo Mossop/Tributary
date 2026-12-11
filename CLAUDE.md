@@ -6,13 +6,17 @@ frontend in `frontend/`. See README.md for features and configuration.
 ## Tooling
 
 - Use mise tasks (`mise tasks`): `test`, `lint`, `fmt`, `build`, `dev` (both
-  dev servers under `mise watch`), `dev:server`, `dev:frontend`,
+  dev servers under `mise watch`, plus `dev:ollama`), `dev:server`,
+  `dev:frontend`, `dev:ollama` (Ollama on :11434, pulling `llama3.2:3b`,
+  which `dev:server` and `demo:server` use for group summaries through
+  `TRIBUTARY_SUMMARIES__*`),
   `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
   `demo` (the dev servers against a fresh `data/demo` database of stub items
   from `dev/demo-items.jq`, seeded through the API by `dev/demo.sh` once
-  the server is up; for trying out layouts. Both servers run under `mise
-  watch`; the database is only reset and seeded when `demo` starts, so
-  server restarts keep it).
+  the server is up; for trying out layouts. Items like real sources' have a
+  `context` worded as those sources word it, for group summaries. Both servers run under `mise
+  watch`, plus `dev:ollama`; the database is only reset and seeded when
+  `demo` starts, so server restarts keep it).
   Keep task `sources` up to date when adding files the tasks depend on. Pass `-C <repo root>` rather
   than changing directory.
 - Version control is jujutsu (`jj`), colocated with git.
@@ -35,7 +39,7 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 ## Server layout (`server/src`)
 
-- `config.rs` — `[server]`, `[polling]` and `[google]` TOML + `TRIBUTARY_` env config via
+- `config.rs` — `[server]`, `[polling]`, `[google]` and `[summaries]` TOML + `TRIBUTARY_` env config via
   figment. Polling intervals are global, not per source or UI configurable.
 - `settings.rs` — contexts and sources in SQLite. Context `id` is the URL slug
   (renames cascade). Sources have generated ids, common columns, and a JSON
@@ -161,6 +165,22 @@ frontend in `frontend/`. See README.md for features and configuration.
   group dropped on, so it stays in that group's section, and its title if
   it has one.
   Pairs with URLs no longer stored are deleted when regrouping.
+- `summaries.rs` — titles for groups of several items, written by an LLM
+  (`[summaries]`: an OpenAI-compatible chat completions URL and model; off
+  when unset). A background task subscribed to `Events` runs a pass after
+  each event: groups with more than one member whose members' URLs and
+  contexts (every copy's, as JSON `[url, context]` pairs) differ from
+  `groups.summary_of` are summarized one at a time and
+  `summary`/`summary_of` stored, followed by `GroupStateChanged`. Each item
+  is a prompt line from `SourceItem.context`, a sentence each source writes
+  saying why the item needs the user (stored in `items.context`), falling
+  back to kind, title and description. The system message is
+  `server/src/prompt.txt` (`include_str!`, so edits need a rebuild and
+  don't remake stored summaries). A failure ends the pass; the next event
+  retries.
+  Summaries aren't `GroupState`, so merges and splits start without one. The
+  frontend shows the user's `title`, else the summary when the group shows
+  several items (`groups.ts` `defaultTitle`), else the lead's.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
   arithmetic). Every source type offers them; the scheduler gives items
   without `due` one counted from their `due_from` (requested), `created` or

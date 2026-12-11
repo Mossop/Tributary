@@ -30,10 +30,21 @@ const PAGE_SIZE: u32 = 20;
 /// Stops runaway paging.
 const MAX_PAGES: usize = 5;
 
-/// What a source shows: `(value, search filter, label)`.
-const SHOW: &[(&str, &str, &str)] = &[
-    ("saved", "is:saved", "Saved messages"),
-    ("todos", "is:todos", "To-dos"),
+/// What a source shows: `(value, search filter, label, what the user did to
+/// its messages, for their context)`.
+const SHOW: &[(&str, &str, &str, &str)] = &[
+    (
+        "saved",
+        "is:saved",
+        "Saved messages",
+        "saved a Slack message",
+    ),
+    (
+        "todos",
+        "is:todos",
+        "To-dos",
+        "marked a Slack message as a to-do",
+    ),
 ];
 
 pub fn source_type() -> SourceType {
@@ -64,15 +75,16 @@ pub fn source_type() -> SourceType {
         ],
         |config, context| {
             let account = config["account"].as_str().unwrap_or_default().to_string();
-            let filter = config["show"]
+            let (filter, done) = config["show"]
                 .as_str()
-                .and_then(|show| SHOW.iter().find(|(value, _, _)| *value == show))
-                .map(|(_, filter, _)| *filter)
+                .and_then(|show| SHOW.iter().find(|(value, ..)| *value == show))
+                .map(|(_, filter, _, done)| (*filter, *done))
                 .ok_or_else(|| anyhow!("Choose what to show"))?;
             Ok(Arc::new(SlackSource {
                 accounts: context.accounts.clone(),
                 account,
                 filter,
+                done,
             }))
         },
     )
@@ -81,7 +93,7 @@ pub fn source_type() -> SourceType {
         Box::pin(async {
             Ok(SHOW
                 .iter()
-                .map(|(value, _, label)| FieldOption {
+                .map(|(value, _, label, _)| FieldOption {
                     value: value.to_string(),
                     label: label.to_string(),
                 })
@@ -135,6 +147,8 @@ pub struct SlackSource {
     accounts: Arc<Accounts>,
     account: String,
     filter: &'static str,
+    /// What the user did to the messages, e.g. "saved a Slack message".
+    done: &'static str,
 }
 
 impl SlackSource {
@@ -170,7 +184,7 @@ impl SlackSource {
             bail!("Slack account {} has no MCP server URL", account.name);
         };
         match self.messages(url, &token).await {
-            Ok(messages) => Ok(messages.iter().map(item).collect()),
+            Ok(messages) => Ok(messages.iter().map(|m| item(m, self.done)).collect()),
             Err(McpError::Rejected(_)) => {
                 self.accounts.mark_revoked(&self.account);
                 bail!(
@@ -186,8 +200,23 @@ impl SlackSource {
 /// The longest title, in characters; longer ones are cut.
 const TITLE_LENGTH: usize = 200;
 
-fn item(message: &Message) -> SourceItem {
+/// The item for a message the user `done` something to, e.g. "saved a
+/// Slack message".
+fn item(message: &Message, done: &str) -> SourceItem {
     let text = results::plain_text(&message.text);
+    let mut context = format!("The user {done}");
+    if let Some(from) = &message.from {
+        context.push_str(&format!(" from {from}"));
+    }
+    context.push_str(&format!(" in {}", message.channel));
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !words.is_empty() {
+        let mut quoted: String = words.chars().take(TITLE_LENGTH).collect();
+        if words.chars().count() > TITLE_LENGTH {
+            quoted.push('…');
+        }
+        context.push_str(&format!(": \"{quoted}\""));
+    }
     let first_line = text.lines().map(str::trim).find(|l| !l.is_empty());
     let title = match first_line {
         Some(line) if line.chars().count() > TITLE_LENGTH => {
@@ -222,6 +251,7 @@ fn item(message: &Message) -> SourceItem {
         due_from: None,
         references: refs,
         link,
+        context: Some(context),
     }
 }
 
@@ -265,10 +295,14 @@ mod tests {
             permalink: "https://example.slack.com/archives/C1/p1795694773642799".into(),
             text: "\nSee <https://bugzilla.mozilla.org/show_bug.cgi?id=123|the bug>\nmore".into(),
         };
-        let item = item(&message);
+        let item = item(&message, "saved a Slack message");
         assert_eq!(item.id, "C1/1795694773.642799");
         assert_eq!(item.title, "See the bug");
         assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user saved a Slack message from Alice in #general: \"See the bug more\"")
+        );
         assert_eq!(item.url, message.permalink);
         assert_eq!(
             item.link.as_deref(),
@@ -289,8 +323,12 @@ mod tests {
             from: None,
             ..message
         };
-        let item = super::item(&empty);
+        let item = super::item(&empty, "marked a Slack message as a to-do");
         assert_eq!(item.title, "Message in #general");
         assert_eq!(item.description.as_deref(), Some("#general"));
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user marked a Slack message as a to-do in #general")
+        );
     }
 }

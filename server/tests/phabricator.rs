@@ -340,6 +340,17 @@ async fn lists_patches_waiting_for_my_review() {
             ("D1".to_string(), json!("D1 · by alice")),
         ]
     );
+    assert_eq!(
+        app.context("D1").await.as_deref(),
+        Some("The user has been asked to review revision D1 \"Change 1\" by alice.")
+    );
+    assert_eq!(
+        app.context("D3").await.as_deref(),
+        Some(
+            "The user has been asked to review revision D3 \"Change 3\" by alice \
+             on behalf of the group #group-reviewers."
+        )
+    );
     // Without a default due date, histories aren't fetched.
     assert_eq!(history_calls(&conduit).await, 0);
     let items = app.items("default").await;

@@ -56,6 +56,7 @@ query($q: String!, $first: Int!, $after: String, $requested: Boolean!) {
       ... on Issue {
         number title url updatedAt createdAt body state stateReason
         author { login }
+        assignees(first: 10) { nodes { login } }
         repository { nameWithOwner }
       }
       ... on PullRequest {
@@ -516,6 +517,9 @@ struct Issue {
     created_at: Option<DateTime<Utc>>,
     /// Null for deleted accounts.
     author: Option<User>,
+    /// Issues only: who they're assigned to.
+    #[serde(default)]
+    assignees: Option<Assignees>,
     /// `OPEN` or `CLOSED`, or `MERGED` for pull requests.
     state: String,
     /// Issues only: why one was closed (or reopened).
@@ -544,6 +548,11 @@ struct Timeline {
 #[derive(Debug, Clone, Deserialize)]
 struct User {
     login: String,
+}
+
+#[derive(Deserialize)]
+struct Assignees {
+    nodes: Vec<User>,
 }
 
 #[derive(Deserialize)]
@@ -615,6 +624,39 @@ impl Issue {
         } else {
             ("Issue", ItemKind::Issue)
         };
+        let named = format!("{repo}#{} \"{}\"", self.number, self.title);
+        let context = match item_kind {
+            ItemKind::Patch => {
+                format!("The user's own pull request {named} needs their attention.")
+            }
+            ItemKind::Review => match &self.author {
+                Some(user) => format!(
+                    "The user is reviewing pull request {named} by {}.",
+                    user.login
+                ),
+                None => format!("The user is reviewing pull request {named}."),
+            },
+            _ => {
+                let assignees: Vec<&str> = self
+                    .assignees
+                    .iter()
+                    .flat_map(|a| &a.nodes)
+                    .map(|user| user.login.as_str())
+                    .collect();
+                if assignees.iter().any(|login| login.eq_ignore_ascii_case(me)) {
+                    format!("The user is assigned to work on GitHub issue {named}.")
+                } else if assignees.is_empty() {
+                    format!(
+                        "The user is involved in GitHub issue {named}, which nobody is assigned to."
+                    )
+                } else {
+                    format!(
+                        "The user is involved in GitHub issue {named}, assigned to {}.",
+                        assignees.join(", ")
+                    )
+                }
+            }
+        };
         let description = match self.author {
             Some(user) => format!("{repo} #{} · {kind} by {}", self.number, user.login),
             None => format!("{repo} #{} · {kind}", self.number),
@@ -645,6 +687,7 @@ impl Issue {
             due_from: None,
             references: refs,
             link: None,
+            context: Some(context),
         }
     }
 }
@@ -678,6 +721,7 @@ mod tests {
             updated_at: DateTime::UNIX_EPOCH,
             created_at: None,
             author: None,
+            assignees: None,
             state: state.into(),
             state_reason: state_reason.map(Into::into),
             is_draft: false,

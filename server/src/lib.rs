@@ -32,6 +32,7 @@ pub mod mcp;
 pub mod scheduler;
 pub mod settings;
 pub mod sources;
+pub mod summaries;
 
 /// A source that is being polled.
 #[derive(Clone)]
@@ -79,6 +80,9 @@ impl Workspace {
             .clone()
             .map(|google| GoogleClient::new(google, config.server.public_url.as_deref()));
         let events = events::channel();
+        if let Some(summaries) = config.summaries.clone() {
+            summaries::spawn(summaries, pool.clone(), &events);
+        }
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let drive = Drive::new(accounts.clone()).map(Arc::new);
         let workspace = Arc::new(Self {

@@ -22,3 +22,9 @@ active_timeout = "5m"
 # [google]
 # client_id = "...apps.googleusercontent.com"
 # client_secret = "..."
+
+# An LLM titling groups of several items with a summary of them, served by an
+# OpenAI-compatible API such as Ollama. See the README.
+# [summaries]
+# url = "http://localhost:11434/v1"
+# model = "llama3.2:3b"

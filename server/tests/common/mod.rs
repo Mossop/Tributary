@@ -111,6 +111,7 @@ pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         due_from: None,
         references: Vec::new(),
         link: None,
+        context: None,
     }
 }
 
@@ -338,6 +339,15 @@ impl TestApp {
         .fetch_one(&self.pool)
         .await
         .unwrap()
+    }
+
+    /// The stored context of an item, from any source.
+    pub async fn context(&self, item_id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT context FROM items WHERE item_id = ?1")
+            .bind(item_id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     /// Ids (`source key/item`) of the items of the groups returned by a list

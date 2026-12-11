@@ -1,5 +1,13 @@
 import type { Group, Reference } from "./api.ts";
 
+/** The title a group shows without one the user gave it: the summary of its
+ * items if it has several here (a context may show only some of them),
+ * otherwise its lead's. */
+export function defaultTitle(group: Group): string {
+  let summary = group.items.length > 1 ? group.summary : null;
+  return summary ?? group.items[0].title;
+}
+
 /** Every reference of a group's items, each once: first the items other
  * than the lead, by their references to themselves (their first), then the
  * rest of the references. The lead's reference to itself is left out.

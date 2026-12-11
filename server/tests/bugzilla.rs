@@ -182,6 +182,13 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
     );
     assert_eq!(item["description"], "Bug 501 · Firefox :: General · NEW");
     assert_eq!(
+        app.context("501").await.as_deref(),
+        Some(
+            "The user is assigned to work on bug 501 \"Bug summary 501\" \
+             (Firefox :: General, NEW)."
+        )
+    );
+    assert_eq!(
         item["references"],
         json!([{
             "source": "bugzilla",
@@ -450,6 +457,36 @@ async fn lists_bugs_with_any_flag_requested_of_me() {
             "5".to_string(),
             json!("Bug 5 · needinfo? from alice@example.com, qe-verify? from bob@example.com")
         )]
+    );
+    assert_eq!(
+        app.context("5").await.as_deref(),
+        Some(
+            "The user has to answer a needinfo request from alice@example.com and \
+             respond to a qe-verify request from bob@example.com on bug 5 \"Bug summary 5\"."
+        )
+    );
+}
+
+#[tokio::test]
+async fn requests_for_review_ask_for_a_review() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", "requestees.login_name"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
+            bug(6, json!([flag("review", "?", ME, "bob@example.com", "2026-02-04T00:00:00Z")])),
+        ]})))
+        .mount(&bugzilla)
+        .await;
+
+    add_source(&app, &bugzilla, "request:*").await;
+    app.refresh("default").await;
+    assert_eq!(
+        app.context("6").await.as_deref(),
+        Some(
+            "The user has to review a patch, at bob@example.com's request \
+             on bug 6 \"Bug summary 6\"."
+        )
     );
 }
 

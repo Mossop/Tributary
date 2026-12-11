@@ -257,6 +257,16 @@ describe("item-row", () => {
     expect(link.title).toBe("Renamed");
   });
 
+  it("shows a group's summary unless it has a title", async () => {
+    let items = [makeItem({ id: "a" }), makeItem({ id: "b" })];
+    let title = (row: ItemRow) =>
+      row.shadowRoot!.querySelector("a.title")!.textContent;
+    let row = await render({ items, group: { summary: "Fix it" } });
+    expect(title(row)).toBe("Fix it");
+    row = await render({ items, group: { summary: "Fix it", title: "Mine" } });
+    expect(title(row)).toBe("Mine");
+  });
+
   it("shows a renamed item's original in the drawer, not its description", async () => {
     let row = await render({ group: { title: "Renamed" } });
     let actions = listen(row);

@@ -178,6 +178,9 @@ export interface Group {
   queued_for: string | null;
   /** The title the user gave the group, shown instead of its lead's. */
   title: string | null;
+  /** A title generated from its items, if it has several. Shown when the
+   * user hasn't given it one. */
+  summary: string | null;
   snoozed_until: string | null;
   snoozed_forever: boolean;
 }

@@ -81,6 +81,9 @@ pub struct Group {
     pub due: Option<DateTime<Utc>>,
     /// Whether `due` is a source's default rather than the item's own.
     pub due_is_default: bool,
+    /// The title generated for the group from its items (see
+    /// [`crate::summaries`]), if it has several.
+    pub summary: Option<String>,
     #[serde(flatten)]
     pub state: GroupState,
 }
@@ -118,6 +121,7 @@ struct ItemRow {
     due_override: Option<i64>,
     queued_for: Option<i64>,
     group_title: Option<String>,
+    summary: Option<String>,
 }
 
 impl ItemRow {
@@ -276,7 +280,7 @@ pub async fn list_groups(
                ) AS manually_grouped,
                m.group_id,
                g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for,
-               g.title AS group_title
+               g.title AS group_title, g.summary
         FROM (
             SELECT *, ROW_NUMBER() OVER (
                 PARTITION BY url
@@ -314,6 +318,7 @@ pub async fn list_groups(
     for row in rows {
         let id = row.group_id;
         let state = row.state();
+        let summary = row.summary.clone();
         let item = row.into_item(&files);
         match positions.get(&id) {
             Some(&position) => groups[position].items.push(item),
@@ -324,6 +329,7 @@ pub async fn list_groups(
                     due: item.due,
                     due_is_default: item.due_is_default,
                     items: vec![item],
+                    summary,
                     state,
                 });
             }
@@ -455,8 +461,8 @@ pub async fn replace_items(
             r#"
             INSERT OR REPLACE INTO items
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
-                 actions, refs, due_is_default)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 actions, refs, due_is_default, context)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             "#,
         )
         .bind(source_id)
@@ -472,6 +478,7 @@ pub async fn replace_items(
         .bind(serde_json::to_string(&item.actions).expect("actions serialize"))
         .bind(serde_json::to_string(&item.references).expect("references serialize"))
         .bind(defaulted.contains(&item.id))
+        .bind(&item.context)
         .execute(&mut *tx)
         .await?;
     }
@@ -651,6 +658,7 @@ mod tests {
             due_from: None,
             references: Vec::new(),
             link: None,
+            context: None,
         }
     }
 

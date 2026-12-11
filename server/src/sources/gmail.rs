@@ -182,7 +182,15 @@ impl Thread {
             .unwrap_or("(No subject)")
             .to_string();
         let snippet = decode_entities(&last.snippet);
-        let description = match last.header("From").map(sender) {
+        let from = last.header("From").map(sender);
+        let mut context = format!("The user has to deal with an email thread \"{subject}\"");
+        if let Some(from) = &from {
+            context.push_str(&format!(" from {from}"));
+        }
+        if !snippet.is_empty() {
+            context.push_str(&format!(": {snippet}"));
+        }
+        let description = match from {
             Some(from) if snippet.is_empty() => from,
             Some(from) => format!("{from} · {snippet}"),
             None => snippet.clone(),
@@ -238,6 +246,7 @@ impl Thread {
             actions,
             due_from: None,
             references: refs,
+            context: Some(context),
         })
     }
 }
@@ -474,6 +483,14 @@ mod tests {
         assert_eq!(
             item.description.as_deref(),
             Some("Bob · It's urgent & important")
+        );
+        assert_eq!(
+            item.context.as_deref(),
+            Some(
+                "The user has to deal with an email thread \
+                 \"Help with https://bugzilla.mozilla.org/show_bug.cgi?id=42\" from Bob: \
+                 It's urgent & important"
+            )
         );
         assert_eq!(
             item.url,

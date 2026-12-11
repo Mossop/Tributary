@@ -25,7 +25,7 @@ import {
   duePresets,
   snoozePresets,
 } from "../format.ts";
-import { groupReferences } from "../groups.ts";
+import { defaultTitle, groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS } from "../kinds.ts";
 import { isQueuedLater, isToday, startOfDay } from "../queue.ts";
@@ -840,7 +840,7 @@ export class ItemRow extends LitElement {
 
   render() {
     let lead = this.lead;
-    let title = this.group.title ?? lead.title;
+    let title = this.group.title ?? defaultTitle(this.group);
     let source = this.sources.get(lead.source_id);
     // An item shown as itself has its kind's icon, so reviews and patches
     // look different, and its own or its source's icon starts the title.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Item, ItemKind } from "./api.ts";
-import { groupReferences } from "./groups.ts";
+import { defaultTitle, groupReferences } from "./groups.ts";
 import { makeGroup, makeItem } from "./test-helpers.ts";
 
 /** `references` are written `source:id`. */
@@ -77,5 +77,26 @@ describe("groupReferences", () => {
         icon: null,
       },
     ]);
+  });
+});
+
+describe("defaultTitle", () => {
+  let a = item("a", "task", []);
+  let b = item("b", "patch", []);
+
+  it("is the summary of several items", () => {
+    expect(defaultTitle(makeGroup({ items: [a, b], summary: "Do it" }))).toBe(
+      "Do it",
+    );
+  });
+
+  it("is the lead's title without a summary", () => {
+    expect(defaultTitle(makeGroup({ items: [a, b] }))).toBe("Item a");
+  });
+
+  it("is the lead's title when only one item is shown", () => {
+    expect(defaultTitle(makeGroup({ items: [a], summary: "Do it" }))).toBe(
+      "Item a",
+    );
   });
 });

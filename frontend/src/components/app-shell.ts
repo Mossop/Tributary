@@ -18,6 +18,7 @@ import {
   takeHideSwitcher,
 } from "../route.ts";
 import { effectiveDue } from "../format.ts";
+import { defaultTitle } from "../groups.ts";
 import { isToday, splitToday, startOfDay } from "../queue.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
@@ -371,6 +372,8 @@ export class AppShell extends LitElement {
       case "rename": {
         let { group } = detail;
         let lead = group.items[0].title;
+        // The generated summary, or the lead's title.
+        let fallback = defaultTitle(group);
         // The server renames an item alone in its group in its source, if
         // the source can.
         let inSource =
@@ -380,18 +383,20 @@ export class AppShell extends LitElement {
             ?.capabilities.includes("rename");
         let title = await this.titleDialog.pick(
           group.title ?? (inSource ? lead : ""),
-          lead,
+          fallback,
           inSource
             ? "Renames the item in its source."
-            : "Leave empty to use the item's own title.",
+            : fallback == lead
+              ? "Leave empty to use the item's own title."
+              : "Leave empty to use the generated title.",
         );
         if (title == null) {
           break;
         }
-        // Empty, or the lead's own, follows the lead's title again.
+        // Empty, or the fallback, follows the fallback again.
         await this.store.setTitle(
           group,
-          title == "" || title == lead ? null : title,
+          title == "" || title == fallback ? null : title,
         );
         break;
       }

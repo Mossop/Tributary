@@ -92,6 +92,7 @@ async fn items_are_filtered_by_context_and_sorted() {
             }],
             "due": "2026-01-10T00:00:00Z",
             "due_is_default": false,
+            "summary": null,
             "due_override": null,
             "queued_for": null,
             "title": null,

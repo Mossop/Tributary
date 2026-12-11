@@ -12,6 +12,7 @@ export function makeGroup(fields: Partial<Group> = {}): Group {
     due_override: null,
     queued_for: null,
     title: null,
+    summary: null,
     snoozed_until: null,
     snoozed_forever: false,
     ...fields,

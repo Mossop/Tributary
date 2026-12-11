@@ -23,6 +23,18 @@ pub struct Config {
     /// Needed to connect Google accounts.
     #[serde(default)]
     pub google: Option<GoogleConfig>,
+    /// An LLM writing titles for groups of several items. Off when unset.
+    #[serde(default)]
+    pub summaries: Option<SummariesConfig>,
+}
+
+/// An OpenAI-compatible chat completions server (Ollama, llama.cpp's
+/// `llama-server`) and the model it should use to summarize groups.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SummariesConfig {
+    /// The API's base URL, e.g. `http://localhost:11434/v1`.
+    pub url: String,
+    pub model: String,
 }
 
 /// A Google OAuth client, shared by every Google account and source.
@@ -194,11 +206,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_summaries_config() {
+        let config = Config::from_toml(
+            r#"
+            [summaries]
+            url = "http://localhost:11434/v1"
+            model = "llama3.2:3b"
+            "#,
+        )
+        .unwrap();
+        let summaries = config.summaries.unwrap();
+        assert_eq!(summaries.url, "http://localhost:11434/v1");
+        assert_eq!(summaries.model, "llama3.2:3b");
+    }
+
+    #[test]
     fn defaults_when_empty() {
         let config = Config::from_toml("").unwrap();
         assert_eq!(config.server.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.server.public_url, None);
         assert!(config.google.is_none());
+        assert!(config.summaries.is_none());
         assert_eq!(config.polling.active, Duration::from_secs(5 * 60));
         assert_eq!(config.polling.idle, Duration::from_secs(30 * 60));
         assert_eq!(config.polling.active_timeout, Duration::from_secs(5 * 60));

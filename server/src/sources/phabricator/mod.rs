@@ -176,11 +176,12 @@ impl PhabricatorSource {
                 List::Review => reviews(&conduit, &me, self.due_from).await,
                 List::Work => {
                     let statuses = ["draft", "needs-revision", "changes-planned"];
-                    authored(&conduit, &me, &statuses, false, false).await
+                    authored(&conduit, &me, List::Work, &statuses, false, false).await
                 }
                 List::Land => {
                     let lando = api_url == conduit::DEFAULT_API_URL;
-                    authored(&conduit, &me, &["accepted"], lando, self.due_from).await
+                    let statuses = ["accepted"];
+                    authored(&conduit, &me, List::Land, &statuses, lando, self.due_from).await
                 }
             }
         }
@@ -245,6 +246,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         due_from: None,
         references: refs,
         link: None,
+        context: None,
     }
 }
 
@@ -357,11 +359,19 @@ async fn reviews(
             let author = &revision.fields.author_phid;
             let author = authors.get(author).unwrap_or(author);
             let mut description = format!("D{} · by {author}", revision.id);
+            let mut item = item(revision, String::new());
+            let mut context = format!(
+                "The user has been asked to review revision D{} \"{}\" by {author}",
+                revision.id, item.title
+            );
             if let ReviewReason::Group(group) = reason {
                 let group = group_names.get(group.as_str()).unwrap_or(group);
                 description.push_str(&format!(" · for {group}"));
+                context.push_str(&format!(" on behalf of the group {group}"));
             }
-            let mut item = item(revision, description);
+            context.push('.');
+            item.description = Some(description);
+            item.context = Some(context);
             item.kind = ItemKind::Review;
             if due_from {
                 let (reviewer, older) = match reason {
@@ -388,11 +398,13 @@ async fn reviews(
         .await
 }
 
-/// My revisions with one of `statuses`, optionally with a quick action to
-/// open them in Lando, and with when they were accepted if `due_from`.
+/// My revisions in `list`, those with one of `statuses`, optionally with a
+/// quick action to open them in Lando, and with when they were accepted if
+/// `due_from`.
 async fn authored(
     conduit: &Conduit,
     me: &str,
+    list: List,
     statuses: &[&str],
     lando: bool,
     due_from: bool,
@@ -409,7 +421,7 @@ async fn authored(
     // Owned items, as in `reviews`.
     stream::iter(revisions)
         .map(|revision| async move {
-            let mut item = authored_item(&revision, lando);
+            let mut item = authored_item(&revision, list, lando);
             if due_from {
                 let transactions = conduit.transactions(revision.id).await?;
                 let accepted = accepted_at(&transactions, revision.fields.date_modified);
@@ -422,11 +434,17 @@ async fn authored(
         .await
 }
 
-/// The item for one of my revisions, with a link to land it in Lando if
-/// `lando`.
-fn authored_item(revision: &Revision, lando: bool) -> SourceItem {
-    let description = format!("D{} · {}", revision.id, revision.fields.status.name);
+/// The item for one of my revisions in `list`, with a link to land it in
+/// Lando if `lando`.
+fn authored_item(revision: &Revision, list: List, lando: bool) -> SourceItem {
+    let status = &revision.fields.status.name;
+    let description = format!("D{} · {status}", revision.id);
     let mut item = item(revision, description);
+    let named = format!("The user's revision D{} \"{}\"", revision.id, item.title);
+    item.context = Some(match list {
+        List::Land => format!("{named} has been accepted and is ready for them to land."),
+        _ => format!("{named} needs more work from them (status: {status})."),
+    });
     if lando {
         item.actions.push(QuickAction {
             id: "lando".to_string(),
@@ -566,9 +584,16 @@ mod tests {
         let mut accepted = revision(ME, &[]);
         accepted.id = 42;
         accepted.fields.status.name = "Accepted".into();
-        let item = authored_item(&accepted, true);
+        let item = authored_item(&accepted, List::Land, true);
         assert_eq!(item.id, "D42");
         assert_eq!(item.description.as_deref(), Some("D42 · Accepted"));
+        assert_eq!(
+            item.context.as_deref(),
+            Some(&*format!(
+                "The user's revision D42 \"{}\" has been accepted and is ready for them to land.",
+                item.title
+            ))
+        );
         assert_eq!(
             item.actions,
             [QuickAction {
@@ -578,7 +603,27 @@ mod tests {
                 url: Some("https://lando.moz.tools/D42/".into()),
             }]
         );
-        assert!(authored_item(&accepted, false).actions.is_empty());
+        assert!(
+            authored_item(&accepted, List::Land, false)
+                .actions
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn revisions_to_work_on_need_work() {
+        let mut revision = revision(ME, &[]);
+        revision.id = 43;
+        revision.fields.title = "Fix it".into();
+        revision.fields.status.name = "Changes Planned".into();
+        assert_eq!(
+            authored_item(&revision, List::Work, false)
+                .context
+                .as_deref(),
+            Some(
+                "The user's revision D43 \"Fix it\" needs more work from them (status: Changes Planned)."
+            )
+        );
     }
 
     #[test]

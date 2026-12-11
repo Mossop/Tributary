@@ -86,7 +86,7 @@ config file.
 
 ```sh
 mise install
-mise run dev            # both of the below, restarted when their sources change
+mise run dev            # both of the below, restarted when their sources change, and dev:ollama
 mise run dev:server     # API only, on :8081
 mise run dev:frontend   # Vite dev server on :8080, proxies /api to :8081
 ```
@@ -125,7 +125,32 @@ active_timeout = "5m"           # idle after this long with no client activity
 [google]                        # needed to connect Google accounts
 client_id = "…apps.googleusercontent.com"
 client_secret = "…"             # or set TRIBUTARY_GOOGLE__CLIENT_SECRET
+
+[summaries]                     # optional; titles groups with an LLM
+url = "http://localhost:11434/v1"  # an OpenAI-compatible API
+model = "llama3.2:3b"
 ```
+
+### Group summaries
+
+With `[summaries]` set, a group of several items is titled with a short
+summary of what they're about, written by a language model, instead of its
+lead's title. Each item is described to the model by why it needs you (e.g.
+a needinfo request on a bug, a revision ready to land). The summary is made
+again whenever the group's items, or why they need you, change, in the
+background, so groups show their lead's title until it's ready. A title you
+give a group is shown instead.
+
+The instructions given to the model are in `server/src/prompt.txt`. They're
+built into the server, so changes take effect when it's rebuilt (`mise run
+dev` restarts it). Existing summaries aren't remade when the prompt changes.
+
+The model is served by any OpenAI-compatible chat completions API, such as
+[Ollama](https://ollama.com) or llama.cpp's `llama-server`. A small model
+running on the CPU is enough: Llama 3.2 3B (`ollama pull llama3.2:3b`) takes
+a few seconds a group; `gemma3:1b` or `qwen2.5:1.5b` are quicker. `mise run
+dev` runs Ollama with `llama3.2:3b` (`dev:ollama`), pulling it the first
+time, and points the dev server at it.
 
 ### GitHub accounts
 
@@ -354,6 +379,14 @@ action with a `url` is a link instead: the dashboard opens it in a new tab
 and `perform` isn't called. An item's
 `id` should contain whatever `perform` needs, e.g. `list/task` for Google
 Tasks.
+
+Set `context` to a sentence saying why the item needs the user, naming it
+and what they have to do, e.g. `The user has to answer a needinfo request
+from alice on bug 123 "Crash on start".` It's what the model writing
+[group summaries](#group-summaries) is told about the item; without it, the
+model gets only the item's kind, title and description. A group's summary
+is made again when one of its items' context changes, so leave out details
+that change often.
 
 An item's `url` identifies it, so it must be unique to that item: the
 dashboard shows items with the same URL from several sources once, and
