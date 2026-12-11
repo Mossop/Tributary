@@ -90,8 +90,9 @@ describe("group-drawer", () => {
     expect(bug.querySelector("img.title-icon")!.getAttribute("src")).toBe(
       "https://github.com/favicon.ico",
     );
-    expect(bug.querySelector(".meta")!.textContent!.trim()).toBe("GitHub");
-    expect(bug.querySelector("wa-tag")).toBeNull();
+    // Not their sources' names, which rows don't show.
+    expect(bug.textContent).not.toContain("GitHub");
+    expect(bug.querySelector(".bottom")).toBeNull();
     // Its own due date, from its source.
     let due = patch.querySelector("wa-tag")!;
     expect(due.getAttribute("variant")).toBe("danger");
@@ -99,6 +100,51 @@ describe("group-drawer", () => {
     expect(patch.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );
+  });
+
+  it("shows references on several items above them, and the rest in them", async () => {
+    let reference = (id: string, name: string | null = id) => ({
+      source: "web",
+      id,
+      name,
+      url: `https://${id}.example.com/`,
+      icon: null,
+    });
+    let referring = makeGroup({
+      items: [
+        makeItem({
+          id: "bug",
+          references: [
+            reference("bug"),
+            reference("doc"),
+            reference("only-bug"),
+            reference("unnamed", null),
+          ],
+        }),
+        makeItem({
+          id: "patch",
+          references: [reference("patch"), reference("bug"), reference("doc")],
+        }),
+      ],
+    });
+    let drawer = await render({ group: referring });
+    let wa = drawer.shadowRoot!.querySelector("wa-drawer")!;
+    let names = (element: Element | null) =>
+      [...(element?.querySelectorAll(".reference-name") ?? [])].map(
+        (name) => name.textContent,
+      );
+    expect(names(wa.querySelector(".references.shared"))).toEqual(["doc"]);
+    let [bug, patch] = wa.querySelectorAll(".item");
+    expect(names(bug.querySelector(".references"))).toEqual(["only-bug"]);
+    expect(bug.querySelector(".references a")!.getAttribute("href")).toBe(
+      "https://only-bug.example.com/",
+    );
+    expect(names(patch.querySelector(".references"))).toEqual([]);
+  });
+
+  it("has no shared references without any", async () => {
+    let drawer = await render({ group });
+    expect(drawer.shadowRoot!.querySelector(".references.shared")).toBeNull();
   });
 
   it("fires items' quick actions", async () => {

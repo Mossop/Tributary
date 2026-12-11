@@ -185,6 +185,237 @@ function renderReferenceIcon(
   />`;
 }
 
+/** Badges for references, with their service's icon, linked when they
+ * have a URL; or, when there are more than `MAX_REFERENCES`, a "Links" badge
+ * opening a menu of them. `onFailed` is called if an icon fails to load, to
+ * render them again with the fallback. Styled by `referenceStyles`, in an
+ * element with the `references` class. */
+export function renderReferences(
+  references: Reference[],
+  onFailed: () => void,
+): TemplateResult[] {
+  if (references.length > MAX_REFERENCES) {
+    return [renderReferencesMenu(references, onFailed)];
+  }
+  return references.map((reference) => {
+    let badge = html`<wa-tag size="s" variant="neutral" title=${reference.name}>
+      <span class="tag-content">
+        ${renderReferenceIcon(reference, onFailed)}
+        <span class="reference-name">${reference.name}</span>
+      </span>
+    </wa-tag>`;
+    return reference.url
+      ? html`<a href=${reference.url} target="_blank" rel="noopener noreferrer"
+          >${badge}</a
+        >`
+      : badge;
+  });
+}
+
+function renderReferencesMenu(references: Reference[], onFailed: () => void) {
+  let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
+    let url = references[Number(event.detail.item.value)].url;
+    if (url) {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+  return html`<wa-dropdown placement="bottom-start" @wa-select=${onSelect}>
+    <button slot="trigger" class="links" title="Links">
+      <wa-tag size="s" variant="neutral">
+        <span class="tag-content">
+          <wa-icon name="link"></wa-icon> Links
+          <wa-icon name="arrow_drop_down"></wa-icon>
+        </span>
+      </wa-tag>
+    </button>
+    ${references.map(
+      (reference, index) =>
+        html`<wa-dropdown-item
+          value=${String(index)}
+          ?disabled=${!reference.url}
+          title=${reference.name}
+        >
+          ${renderReferenceIcon(reference, onFailed, "icon")}
+          <span class="reference-name">${reference.name}</span>
+        </wa-dropdown-item>`,
+    )}
+  </wa-dropdown>`;
+}
+
+/** Styles for `renderReferences`' badges and menu, and tags' content. */
+export const referenceStyles = css`
+  .links {
+    all: unset;
+    cursor: pointer;
+    border-radius: var(--wa-border-radius-m);
+  }
+
+  .links:hover wa-tag {
+    text-decoration: underline;
+  }
+
+  .links:focus-visible {
+    outline: var(--wa-focus-ring);
+    outline-offset: var(--wa-focus-ring-offset);
+  }
+
+  /* Reference badges with a URL are links. */
+  .references a {
+    color: inherit;
+    text-decoration: none;
+    border-radius: var(--wa-border-radius-m);
+  }
+
+  .references a:hover wa-tag {
+    text-decoration: underline;
+  }
+
+  .references a:focus-visible {
+    outline: var(--wa-focus-ring);
+    outline-offset: var(--wa-focus-ring-offset);
+  }
+
+  .tag-content img,
+  wa-dropdown-item img {
+    width: 1em;
+    height: 1em;
+  }
+
+  /* wa-tag lays its content out inline with a tall line height, which
+     leaves icons on the text's baseline rather than centred on it. */
+  .tag-content {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+    line-height: 1;
+  }
+
+  /* Long reference names are cut off, with the whole name on hover. With
+     .tag-content's line height of 1, the overflow would clip descenders,
+     so the padding makes room for them and the margin takes it back. */
+  .reference-name {
+    display: block;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-block: 0.15em;
+    margin-block: -0.15em;
+  }
+
+  wa-dropdown-item .reference-name {
+    max-width: 400px;
+  }
+`;
+
+/** The layout of a row showing an item: its icon, then `.main` holding
+ * `.top` (`.text`, with the `.heading` and description, beside the
+ * `.actions`) and `.bottom` (`.references` beside the `.meta`). Shared with
+ * the group drawer's items. */
+export const rowStyles = css`
+  .icon {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    font-size: 24px;
+    color: var(--wa-color-text-quiet);
+  }
+
+  .main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The title and description beside the buttons, then the references
+     beside when it was updated and is due. */
+  .top,
+  .bottom {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-m);
+  }
+
+  .text,
+  .references {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* A little space between the title, description and references. */
+  .description {
+    margin-top: var(--wa-space-2xs);
+  }
+
+  .bottom {
+    margin-top: var(--wa-space-xs);
+  }
+
+  /* The title, with (in rows) a button renaming the group that shows on
+       hover. */
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+  }
+
+  /* The item's own or its source's icon, before an item's title. */
+  .title-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    font-size: 16px;
+    color: var(--wa-color-text-quiet);
+  }
+
+  .title {
+    display: block;
+    min-width: 0;
+    color: var(--wa-color-text-normal);
+    font-weight: var(--wa-font-weight-semibold);
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .title:hover {
+    text-decoration: underline;
+  }
+
+  .description,
+  .references,
+  .meta {
+    color: var(--wa-color-text-quiet);
+    font-size: var(--wa-font-size-s);
+  }
+
+  .references,
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-xs) var(--wa-space-s);
+  }
+
+  .meta {
+    justify-content: flex-end;
+  }
+
+  .description a {
+    color: inherit;
+    overflow-wrap: anywhere;
+  }
+
+  .actions,
+  .meta {
+    flex: none;
+  }
+
+  .actions {
+    display: flex;
+  }
+`;
+
 /** Fired (bubbling, composed) when the user picks an action for an item. */
 export class ItemActionEvent extends Event {
   constructor(public detail: ItemAction) {
@@ -211,239 +442,91 @@ export class ItemRow extends LitElement {
   /** Another group's row is dragged over this one. */
   @state() private dropTarget = false;
 
-  static styles = css`
-    :host {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-m);
-      padding: var(--wa-space-xs) var(--wa-space-s);
-    }
+  static styles = [
+    referenceStyles,
+    rowStyles,
+    css`
+      :host {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-m);
+        padding: var(--wa-space-xs) var(--wa-space-s);
+      }
 
-    /* Quiet until the row is hovered, and close to the item's icon. */
-    .handle {
-      flex: none;
-      display: flex;
-      margin-right: calc(-1 * var(--wa-space-s));
-      font-size: 20px;
-      color: var(--wa-color-text-quiet);
-      opacity: 0.4;
-      cursor: grab;
-    }
+      /* Quiet until the row is hovered, and close to the item's icon. */
+      .handle {
+        flex: none;
+        display: flex;
+        margin-right: calc(-1 * var(--wa-space-s));
+        font-size: 20px;
+        color: var(--wa-color-text-quiet);
+        opacity: 0.4;
+        cursor: grab;
+      }
 
-    :host(:hover) .handle {
-      opacity: 1;
-    }
+      :host(:hover) .handle {
+        opacity: 1;
+      }
 
-    /* The row being dragged. */
-    :host([dragging]) {
-      opacity: 0.4;
-      filter: grayscale(1);
-    }
+      /* The row being dragged. */
+      :host([dragging]) {
+        opacity: 0.4;
+        filter: grayscale(1);
+      }
 
-    /* The list rounds the corners that meet its card's. */
-    :host([drop-target]) {
-      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
-      outline-offset: calc(-1 * var(--wa-border-width-m));
-      background: var(--wa-color-brand-fill-quiet);
-    }
+      /* The list rounds the corners that meet its card's. */
+      :host([drop-target]) {
+        outline: var(--wa-border-width-m) dashed
+          var(--wa-color-brand-border-loud);
+        outline-offset: calc(-1 * var(--wa-border-width-m));
+        background: var(--wa-color-brand-fill-quiet);
+      }
 
-    .icon {
-      flex: none;
-      width: 24px;
-      height: 24px;
-      font-size: 24px;
-      color: var(--wa-color-text-quiet);
-    }
+      .rename {
+        flex: none;
+        font-size: var(--wa-font-size-s);
+      }
 
-    .main {
-      flex: 1;
-      min-width: 0;
-    }
+      .rename::part(base) {
+        opacity: 0;
+      }
 
-    /* The title and description beside the buttons, then the references
-       beside when it was updated and is due. */
-    .top,
-    .bottom {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-m);
-    }
-
-    .text,
-    .references {
-      flex: 1;
-      min-width: 0;
-    }
-
-    /* A little space between the title, description and references. */
-    .description {
-      margin-top: var(--wa-space-2xs);
-    }
-
-    .bottom {
-      margin-top: var(--wa-space-xs);
-    }
-
-    /* The title, with a button renaming the group that shows on hover. */
-    .heading {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-2xs);
-    }
-
-    /* The item's own or its source's icon, before an item's title. */
-    .title-icon {
-      flex: none;
-      width: 16px;
-      height: 16px;
-      font-size: 16px;
-      color: var(--wa-color-text-quiet);
-    }
-
-    .rename {
-      flex: none;
-      font-size: var(--wa-font-size-s);
-    }
-
-    .rename::part(base) {
-      opacity: 0;
-    }
-
-    /* Only keyboard focus keeps it visible: the dialog it opens gives it
+      /* Only keyboard focus keeps it visible: the dialog it opens gives it
        focus back when it closes. */
-    :host(:hover) .rename::part(base),
-    .rename::part(base):focus-visible {
-      opacity: 1;
-    }
+      :host(:hover) .rename::part(base),
+      .rename::part(base):focus-visible {
+        opacity: 1;
+      }
 
-    .title {
-      display: block;
-      min-width: 0;
-      color: var(--wa-color-text-normal);
-      font-weight: var(--wa-font-weight-semibold);
-      text-decoration: none;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+      /* The badge showing the group's items. */
+      .members {
+        all: unset;
+        cursor: pointer;
+        border-radius: var(--wa-border-radius-m);
+      }
 
-    .title:hover {
-      text-decoration: underline;
-    }
+      .members:hover wa-tag {
+        text-decoration: underline;
+      }
 
-    .description,
-    .references,
-    .meta {
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
+      .members:focus-visible {
+        outline: var(--wa-focus-ring);
+        outline-offset: var(--wa-focus-ring-offset);
+      }
 
-    .references,
-    .meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--wa-space-xs) var(--wa-space-s);
-    }
+      /* The due date badge is a button opening the due date menu. */
+      .due-trigger {
+        all: unset;
+        cursor: pointer;
+        border-radius: var(--wa-border-radius-m);
+      }
 
-    .meta {
-      justify-content: flex-end;
-    }
-
-    .description a {
-      color: inherit;
-      overflow-wrap: anywhere;
-    }
-
-    /* The "Links" badge opening a menu of the references, and the badge
-       showing the group's items. */
-    .links,
-    .members {
-      all: unset;
-      cursor: pointer;
-      border-radius: var(--wa-border-radius-m);
-    }
-
-    .links:hover wa-tag,
-    .members:hover wa-tag {
-      text-decoration: underline;
-    }
-
-    .links:focus-visible,
-    .members:focus-visible {
-      outline: var(--wa-focus-ring);
-      outline-offset: var(--wa-focus-ring-offset);
-    }
-
-    /* Reference badges with a URL are links. */
-    .references a {
-      color: inherit;
-      text-decoration: none;
-      border-radius: var(--wa-border-radius-m);
-    }
-
-    .references a:hover wa-tag {
-      text-decoration: underline;
-    }
-
-    .references a:focus-visible {
-      outline: var(--wa-focus-ring);
-      outline-offset: var(--wa-focus-ring-offset);
-    }
-
-    .tag-content img,
-    wa-dropdown-item img {
-      width: 1em;
-      height: 1em;
-    }
-
-    .actions,
-    .meta {
-      flex: none;
-    }
-
-    .actions {
-      display: flex;
-    }
-
-    /* The due date badge is a button opening the due date menu. */
-    .due-trigger {
-      all: unset;
-      cursor: pointer;
-      border-radius: var(--wa-border-radius-m);
-    }
-
-    .due-trigger:focus-visible {
-      outline: var(--wa-focus-ring);
-      outline-offset: var(--wa-focus-ring-offset);
-    }
-
-    /* wa-tag lays its content out inline with a tall line height, which
-       leaves icons on the text's baseline rather than centred on it. */
-    .tag-content {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--wa-space-2xs);
-      line-height: 1;
-    }
-
-    /* Long reference names are cut off, with the whole name on hover. With
-       .tag-content's line height of 1, the overflow would clip descenders,
-       so the padding makes room for them and the margin takes it back. */
-    .reference-name {
-      display: block;
-      max-width: 200px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      padding-block: 0.15em;
-      margin-block: -0.15em;
-    }
-
-    wa-dropdown-item .reference-name {
-      max-width: 400px;
-    }
-  `;
+      .due-trigger:focus-visible {
+        outline: var(--wa-focus-ring);
+        outline-offset: var(--wa-focus-ring-offset);
+      }
+    `,
+  ];
 
   constructor() {
     super();
@@ -778,66 +861,6 @@ export class ItemRow extends LitElement {
   /** Renders the references again once an icon failed, with the fallback. */
   private iconFailed = () => this.requestUpdate();
 
-  /** Badges for the shown references, with their service's icon, linked
-   * when they have a URL; or, when there are more than `MAX_REFERENCES`, a
-   * "Links" badge opening a menu of them. */
-  private renderReferences(): TemplateResult[] {
-    let references = this.shownReferences();
-    if (references.length > MAX_REFERENCES) {
-      return [this.renderReferencesMenu(references)];
-    }
-    return references.map((reference) => {
-      let badge = html`<wa-tag
-        size="s"
-        variant="neutral"
-        title=${reference.name}
-      >
-        <span class="tag-content">
-          ${renderReferenceIcon(reference, this.iconFailed)}
-          <span class="reference-name">${reference.name}</span>
-        </span>
-      </wa-tag>`;
-      return reference.url
-        ? html`<a
-            href=${reference.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            >${badge}</a
-          >`
-        : badge;
-    });
-  }
-
-  private renderReferencesMenu(references: Reference[]) {
-    let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
-      let url = references[Number(event.detail.item.value)].url;
-      if (url) {
-        window.open(url, "_blank", "noopener,noreferrer");
-      }
-    };
-    return html`<wa-dropdown placement="bottom-start" @wa-select=${onSelect}>
-      <button slot="trigger" class="links" title="Links">
-        <wa-tag size="s" variant="neutral">
-          <span class="tag-content">
-            <wa-icon name="link"></wa-icon> Links
-            <wa-icon name="arrow_drop_down"></wa-icon>
-          </span>
-        </wa-tag>
-      </button>
-      ${references.map(
-        (reference, index) =>
-          html`<wa-dropdown-item
-            value=${String(index)}
-            ?disabled=${!reference.url}
-            title=${reference.name}
-          >
-            ${renderReferenceIcon(reference, this.iconFailed, "icon")}
-            <span class="reference-name">${reference.name}</span>
-          </wa-dropdown-item>`,
-      )}
-    </wa-dropdown>`;
-  }
-
   render() {
     let lead = this.lead;
     let title = this.group.title ?? defaultTitle(this.group);
@@ -901,9 +924,10 @@ export class ItemRow extends LitElement {
   /** The group's items and references beside the due date and queue or
    * snooze state, if there are any. */
   private renderBottom() {
-    let references = [this.renderMembers(), ...this.renderReferences()].filter(
-      (part) => part != nothing,
-    );
+    let references = [
+      this.renderMembers(),
+      ...renderReferences(this.shownReferences(), this.iconFailed),
+    ].filter((part) => part != nothing);
     let meta = [
       this.renderDue(),
       isQueuedLater(this.group, this.now)

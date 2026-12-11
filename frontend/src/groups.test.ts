@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Item, ItemKind } from "./api.ts";
-import { defaultTitle, groupReferences } from "./groups.ts";
+import { defaultTitle, drawerReferences, groupReferences } from "./groups.ts";
 import { makeGroup, makeItem } from "./test-helpers.ts";
 
 /** `references` are written `source:id`. */
@@ -98,5 +98,40 @@ describe("defaultTitle", () => {
     expect(defaultTitle(makeGroup({ items: [a], summary: "Do it" }))).toBe(
       "Item a",
     );
+  });
+});
+
+describe("drawerReferences", () => {
+  function drawerKeys(items: Item[]) {
+    let { shared, byItem } = drawerReferences(makeGroup({ items }));
+    let k = (references: { source: string; id: string }[]) =>
+      references.map((r) => `${r.source}:${r.id}`);
+    return { shared: k(shared), byItem: byItem.map(k) };
+  }
+
+  it("lists references on several items apart from each item's own", () => {
+    let items = [
+      item("bug", "issue", ["bugzilla:1", "google_drive:doc", "web:a"]),
+      item("patch", "patch", [
+        "phab:D2",
+        "bugzilla:1",
+        "web:b",
+        "web:b",
+        "google_drive:doc",
+      ]),
+      item("task", "task", ["google_task:t", "web:b", "phab:D2", "web:c"]),
+    ];
+    // Never the items themselves, and each once.
+    expect(drawerKeys(items)).toEqual({
+      shared: ["google_drive:doc", "web:b"],
+      byItem: [["web:a"], [], ["web:c"]],
+    });
+  });
+
+  it("has nothing for items without other references", () => {
+    expect(drawerKeys([item("bug", "issue", ["bugzilla:1"])])).toEqual({
+      shared: [],
+      byItem: [[]],
+    });
   });
 });

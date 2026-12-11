@@ -3,16 +3,19 @@ import { customElement, property } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/drawer/drawer.js";
+import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
+import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
-import type { Group, Item, Source } from "../api.ts";
+import type { Group, Item, Reference, Source } from "../api.ts";
 import {
   absoluteTime,
   effectiveDue,
   isOverdue,
   relativeTime,
 } from "../format.ts";
+import { drawerReferences } from "../groups.ts";
 import { itemKey } from "../store.ts";
 import {
   ItemActionEvent,
@@ -20,6 +23,9 @@ import {
   renderItemIcon,
   renderKindIcon,
   renderQuickAction,
+  renderReferences,
+  referenceStyles,
+  rowStyles,
 } from "./item-row.ts";
 
 /** Fired when the drawer has closed. */
@@ -40,86 +46,35 @@ export class GroupDrawer extends LitElement {
   @property({ attribute: false }) busy: string[] = [];
   @property({ attribute: false }) now = new Date();
 
-  static styles = css`
-    wa-drawer {
-      --size: 32rem;
-    }
+  static styles = [
+    referenceStyles,
+    rowStyles,
+    css`
+      wa-drawer {
+        --size: 32rem;
+      }
 
-    .item {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--wa-space-s);
-      padding: var(--wa-space-s) 0;
-    }
+      /* References on several items, above them. */
+      .references.shared {
+        padding-bottom: var(--wa-space-s);
+        border-bottom: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
 
-    .item + .item {
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-    }
+      /* Laid out as rows are. */
+      .item {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-m);
+        padding: var(--wa-space-xs) 0;
+      }
 
-    .icon {
-      flex: none;
-      width: 24px;
-      height: 24px;
-      font-size: 24px;
-      color: var(--wa-color-text-quiet);
-    }
-
-    .main {
-      flex: 1;
-      min-width: 0;
-    }
-
-    /* Inline with the title, which can wrap. */
-    .title-icon {
-      width: 16px;
-      height: 16px;
-      font-size: 16px;
-      margin-right: var(--wa-space-2xs);
-      vertical-align: -2px;
-      color: var(--wa-color-text-quiet);
-    }
-
-    .title {
-      color: var(--wa-color-text-normal);
-      font-weight: var(--wa-font-weight-semibold);
-      text-decoration: none;
-    }
-
-    .title:hover {
-      text-decoration: underline;
-    }
-
-    .description,
-    .meta {
-      margin-top: var(--wa-space-2xs);
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
-
-    .description a {
-      color: inherit;
-      overflow-wrap: anywhere;
-    }
-
-    .meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--wa-space-xs) var(--wa-space-s);
-    }
-
-    .tag-content {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--wa-space-2xs);
-      line-height: 1;
-    }
-
-    .actions {
-      flex: none;
-      display: flex;
-    }
-  `;
+      .item + .item {
+        border-top: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
+    `,
+  ];
 
   private onAfterHide(event: Event) {
     // Not one bubbling from inside.
@@ -147,51 +102,86 @@ export class GroupDrawer extends LitElement {
     </wa-tag>`;
   }
 
-  private renderItem(item: Item) {
+  /** Renders the references again once an icon failed, with the fallback. */
+  private iconFailed = () => this.requestUpdate();
+
+  /** The references with a name to show. */
+  private renderReferences(references: Reference[]) {
+    return renderReferences(
+      references.filter((reference) => reference.name),
+      this.iconFailed,
+    );
+  }
+
+  /** The references on several items, if there are any. */
+  private renderShared(references: Reference[]) {
+    let badges = this.renderReferences(references);
+    if (badges.length == 0) {
+      return nothing;
+    }
+    return html`<div class="references shared">${badges}</div>`;
+  }
+
+  /** An item laid out as a row shows one, without the group's buttons, and
+   * with the references only it has. */
+  private renderItem(item: Item, references: Reference[]) {
     let source = this.sources.get(item.source_id);
     let busy = this.busy.includes(itemKey(item));
     let hasSourceIcon = (item.icon ?? source?.icon) != null;
-    // As in rows: the kind's icon, and the item's own or its source's icon
-    // starting the title.
+    let badges = this.renderReferences(references);
+    let due = this.renderDue(item);
     return html`<div class="item">
       ${renderKindIcon(item.kind, "icon")}
       <div class="main">
-        ${hasSourceIcon ? renderItemIcon(item, source, "title-icon") : nothing}
-        <a
-          class="title"
-          href=${item.link ?? item.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          >${item.title}</a
-        >
-        ${renderDescription(item)}
-        <div class="meta">
-          ${source ? html`<span>${source.name}</span>` : nothing}
-          ${this.renderDue(item)}
-        </div>
-      </div>
-      <div class="actions">
-        ${item.actions.map((action) =>
-          renderQuickAction(action, busy, () =>
-            this.dispatchEvent(
-              new ItemActionEvent({ action: "quick", item, id: action.id }),
-            ),
-          ),
-        )}
-        ${
-          item.manually_grouped
-            ? html`<wa-button
-                class="ungroup"
-                appearance="plain"
-                size="small"
-                title="Remove from group"
-                @click=${() =>
-                  this.dispatchEvent(
-                    new ItemActionEvent({ action: "ungroup", item }),
-                  )}
+        <div class="top">
+          <div class="text">
+            <div class="heading">
+              ${hasSourceIcon ? renderItemIcon(item, source, "title-icon") : nothing}
+              <a
+                class="title"
+                title=${item.title}
+                href=${item.link ?? item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                >${item.title}</a
               >
-                <wa-icon name="link_off" label="Remove from group"></wa-icon>
-              </wa-button>`
+            </div>
+            ${renderDescription(item)}
+          </div>
+          <div class="actions">
+            ${item.actions.map((action) =>
+              renderQuickAction(action, busy, () =>
+                this.dispatchEvent(
+                  new ItemActionEvent({ action: "quick", item, id: action.id }),
+                ),
+              ),
+            )}
+            ${
+              item.manually_grouped
+                ? html`<wa-button
+                    class="ungroup"
+                    appearance="plain"
+                    title="Remove from group"
+                    @click=${() =>
+                      this.dispatchEvent(
+                        new ItemActionEvent({ action: "ungroup", item }),
+                      )}
+                  >
+                    <wa-icon
+                      name="link_off"
+                      label="Remove from group"
+                    ></wa-icon>
+                  </wa-button>`
+                : nothing
+            }
+          </div>
+        </div>
+        ${
+          badges.length > 0 || due != nothing
+            ? html`<div class="bottom">
+                <div class="references">${badges}</div>
+                <div class="meta">${due}</div>
+              </div>`
             : nothing
         }
       </div>
@@ -204,6 +194,7 @@ export class GroupDrawer extends LitElement {
   render() {
     this.shown = this.group ?? this.shown;
     let shown = this.shown;
+    let references = shown ? drawerReferences(shown) : null;
     return html`<wa-drawer
       label=${
         shown
@@ -215,8 +206,11 @@ export class GroupDrawer extends LitElement {
       @wa-after-hide=${this.onAfterHide}
     >
       ${
-        shown
-          ? repeat(shown.items, itemKey, (item) => this.renderItem(item))
+        shown && references
+          ? html`${this.renderShared(references.shared)}
+            ${repeat(shown.items, itemKey, (item, index) =>
+              this.renderItem(item, references.byItem[index]),
+            )}`
           : nothing
       }
     </wa-drawer>`;
