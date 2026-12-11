@@ -2,22 +2,26 @@
 //! MCP gateway (e.g. Runlayer) offering Slack's MCP tools, authenticated with
 //! a personal access token, as workspaces may not allow adding a Slack app.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 
 use super::{
-    Field, FieldKind, FieldOption, ItemKind, Source, SourceError, SourceItem, SourceType,
-    references,
+    Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceError,
+    SourceItem, SourceType, references,
 };
-use crate::accounts::{Accounts, SLACK};
+use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
 
 pub mod results;
+pub mod todos;
 
 use results::Message;
+use todos::{Todo, TodoSource};
 
 pub const ICON: &str = "https://slack.com/favicon.ico";
 
@@ -25,6 +29,16 @@ pub const ICON: &str = "https://slack.com/favicon.ico";
 const SEARCH_TOOL: &str = "slack_search_public_and_private";
 /// Gives the current user's profile.
 const PROFILE_TOOL: &str = "slack_read_user_profile";
+/// Lists the current user's to-dos.
+const LIST_TODOS_TOOL: &str = "slack_list_todos";
+/// Completes or reschedules one of the current user's to-dos.
+const UPDATE_TODO_TOOL: &str = "slack_update_todo";
+/// To-dos per page, the most the tool returns.
+const TODOS_PAGE_SIZE: u32 = 50;
+/// The quick action completing a to-do.
+const COMPLETE: &str = "complete";
+/// The `show` value listing to-dos.
+const TODOS: &str = "todos";
 /// Results per page, the most the tool returns.
 const PAGE_SIZE: u32 = 20;
 /// Stops runaway paging.
@@ -75,20 +89,22 @@ pub fn source_type() -> SourceType {
         ],
         |config, context| {
             let account = config["account"].as_str().unwrap_or_default().to_string();
-            let (filter, done) = config["show"]
+            let (show, filter, done) = config["show"]
                 .as_str()
                 .and_then(|show| SHOW.iter().find(|(value, ..)| *value == show))
-                .map(|(_, filter, _, done)| (*filter, *done))
+                .map(|(show, filter, _, done)| (*show, *filter, *done))
                 .ok_or_else(|| anyhow!("Choose what to show"))?;
             Ok(Arc::new(SlackSource {
                 accounts: context.accounts.clone(),
                 account,
                 filter,
                 done,
+                todos: show == TODOS,
             }))
         },
     )
     .with_icon(ICON)
+    .with_capabilities(Capabilities::EDIT_DUE)
     .with_options(|_, _, _| {
         Box::pin(async {
             Ok(SHOW
@@ -149,12 +165,14 @@ pub struct SlackSource {
     filter: &'static str,
     /// What the user did to the messages, e.g. "saved a Slack message".
     done: &'static str,
+    /// Lists to-dos (with `slack_list_todos`) rather than saved messages.
+    todos: bool,
 }
 
 impl SlackSource {
-    async fn messages(&self, url: &str, token: &str) -> Result<Vec<Message>, McpError> {
-        let (mcp, names) = connect(url, token).await?;
-        let search = tool(&names, SEARCH_TOOL, "search")?;
+    /// The messages the search finds with `filter`.
+    async fn messages(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Message>, McpError> {
+        let search = tool(names, SEARCH_TOOL, "search")?;
         let mut messages = Vec::new();
         let mut cursor = None;
         for _ in 0..MAX_PAGES {
@@ -178,27 +196,201 @@ impl SlackSource {
         Ok(messages)
     }
 
-    async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
+    /// Every to-do, completed or not.
+    async fn list_todos(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Todo>, McpError> {
+        let list = tool(names, LIST_TODOS_TOOL, "to-dos")?;
+        let mut todos = Vec::new();
+        let mut cursor = None;
+        for _ in 0..MAX_PAGES {
+            let mut arguments = json!({ "status": "all", "limit": TODOS_PAGE_SIZE });
+            if let Some(cursor) = cursor {
+                arguments["cursor"] = json!(cursor);
+            }
+            let page = todos::parse_page(&mcp.call_tool(&list, arguments).await?);
+            todos.extend(page.todos);
+            cursor = page.cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(todos)
+    }
+
+    async fn fetch_items(
+        &self,
+        account: &Account,
+        url: &str,
+        token: &str,
+    ) -> Result<Vec<SourceItem>, McpError> {
+        let (mcp, names) = connect(url, token).await?;
+        let messages = self.messages(&mcp, &names).await?;
+        if !self.todos {
+            return Ok(messages.iter().map(|m| item(m, self.done)).collect());
+        }
+        let todos = self.list_todos(&mcp, &names).await?;
+        let messages: HashMap<(&str, &str), &Message> = messages
+            .iter()
+            .map(|m| ((m.channel_id.as_str(), m.ts.as_str()), m))
+            .collect();
+        let workspace = account.workspace_id.as_deref();
+        Ok(todos
+            .iter()
+            .filter(|todo| !todo.completed)
+            .filter_map(|todo| todo_item(todo, &messages, self.done, workspace))
+            .collect())
+    }
+
+    /// The account and its token and MCP server URL.
+    async fn connection(&self) -> anyhow::Result<(Account, String, String)> {
         let (account, token) = self.accounts.token(&self.account, SLACK, "Slack").await?;
-        let Some(url) = account.api_url.as_deref() else {
+        let Some(url) = account.api_url.clone() else {
             bail!("Slack account {} has no MCP server URL", account.name);
         };
-        match self.messages(url, &token).await {
-            Ok(messages) => Ok(messages.iter().map(|m| item(m, self.done)).collect()),
-            Err(McpError::Rejected(_)) => {
+        Ok((account, token, url))
+    }
+
+    /// The error for a failed request, marking the account revoked if the
+    /// token was rejected.
+    fn failed(&self, account: &Account, error: McpError) -> anyhow::Error {
+        match error {
+            McpError::Rejected(_) => {
                 self.accounts.mark_revoked(&self.account);
-                bail!(
+                anyhow!(
                     "Slack account {} needs reconnecting in settings",
                     account.name
                 )
             }
-            Err(error) => bail!("Slack search failed: {error}"),
+            error => anyhow!("Slack request failed: {error}"),
         }
     }
+
+    async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
+        let (account, token, url) = self.connection().await?;
+        self.fetch_items(&account, &url, &token)
+            .await
+            .map_err(|error| self.failed(&account, error))
+    }
+
+    /// Calls `slack_update_todo` for the to-do `id` with `changes`.
+    async fn update_todo(&self, id: &str, changes: Value) -> anyhow::Result<()> {
+        let (account, token, url) = self.connection().await?;
+        let update = async {
+            let (mcp, names) = connect(&url, &token).await?;
+            let update = tool(&names, UPDATE_TODO_TOOL, "to-do updates")?;
+            let mut arguments = changes;
+            arguments["todo_id"] = json!(id);
+            mcp.call_tool(&update, arguments).await
+        };
+        update
+            .await
+            .map(|_| ())
+            .map_err(|error| self.failed(&account, error))
+    }
+}
+
+/// A to-do's quick actions.
+fn todo_actions() -> Vec<QuickAction> {
+    vec![QuickAction {
+        id: COMPLETE.to_string(),
+        label: "Mark complete".to_string(),
+        icon: "symbol:check_circle".to_string(),
+        url: None,
+    }]
+}
+
+/// The item for a to-do, using the search's copy of its message if it has
+/// one. Salesforce tasks are left out, and so are to-dos without a link
+/// unless the account's `workspace` id gives them one.
+fn todo_item(
+    todo: &Todo,
+    messages: &HashMap<(&str, &str), &Message>,
+    done: &str,
+    workspace: Option<&str>,
+) -> Option<SourceItem> {
+    let mut item = match &todo.source {
+        TodoSource::Salesforce => return None,
+        TodoSource::Message { channel_id, ts } => {
+            match messages.get(&(channel_id.as_str(), ts.as_str())) {
+                Some(message) => item(message, done),
+                // Only what the to-do says about it.
+                None => item(
+                    &Message {
+                        channel_id: channel_id.clone(),
+                        channel: channel_id.clone(),
+                        from: None,
+                        ts: ts.clone(),
+                        time: todo.created,
+                        permalink: todo.link.clone().unwrap_or_else(|| {
+                            references::slack_message(channel_id, ts)
+                                .url()
+                                .unwrap_or_default()
+                        }),
+                        text: todo.title.clone(),
+                    },
+                    done,
+                ),
+            }
+        }
+        TodoSource::Other => {
+            let url = todo.link.clone().or_else(|| {
+                workspace.map(|id| format!("https://app.slack.com/client/{id}/to-dos#{}", todo.id))
+            })?;
+            let text = results::plain_text(&todo.title);
+            let mut refs = vec![references::slack_todo(&todo.id)];
+            for reference in references::in_text(&todo.title) {
+                references::push(&mut refs, reference);
+            }
+            SourceItem {
+                id: String::new(),
+                kind: ItemKind::Task,
+                title: title(&text, "Slack to-do"),
+                url,
+                icon: None,
+                modified: todo.created,
+                created: Some(todo.created),
+                description: None,
+                due: None,
+                actions: Vec::new(),
+                due_from: None,
+                references: refs,
+                link: None,
+                context: Some(format!(
+                    "The user made a Slack to-do: \"{}\"",
+                    quoted(&text)
+                )),
+            }
+        }
+    };
+    item.id = todo.id.clone();
+    item.due = todo.due;
+    item.actions = todo_actions();
+    Some(item)
 }
 
 /// The longest title, in characters; longer ones are cut.
 const TITLE_LENGTH: usize = 200;
+
+/// Plain text's words on one line, cut to [`TITLE_LENGTH`], for a context.
+fn quoted(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut quoted: String = words.chars().take(TITLE_LENGTH).collect();
+    if words.chars().count() > TITLE_LENGTH {
+        quoted.push('…');
+    }
+    quoted
+}
+
+/// Plain text's first line, cut to [`TITLE_LENGTH`], or `fallback` if it has
+/// none.
+fn title(text: &str, fallback: &str) -> String {
+    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) if line.chars().count() > TITLE_LENGTH => {
+            format!("{}…", line.chars().take(TITLE_LENGTH).collect::<String>())
+        }
+        Some(line) => line.to_string(),
+        None => fallback.to_string(),
+    }
+}
 
 /// The item for a message the user `done` something to, e.g. "saved a
 /// Slack message".
@@ -209,22 +401,11 @@ fn item(message: &Message, done: &str) -> SourceItem {
         context.push_str(&format!(" from {from}"));
     }
     context.push_str(&format!(" in {}", message.channel));
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !words.is_empty() {
-        let mut quoted: String = words.chars().take(TITLE_LENGTH).collect();
-        if words.chars().count() > TITLE_LENGTH {
-            quoted.push('…');
-        }
+    let quoted = quoted(&text);
+    if !quoted.is_empty() {
         context.push_str(&format!(": \"{quoted}\""));
     }
-    let first_line = text.lines().map(str::trim).find(|l| !l.is_empty());
-    let title = match first_line {
-        Some(line) if line.chars().count() > TITLE_LENGTH => {
-            format!("{}…", line.chars().take(TITLE_LENGTH).collect::<String>())
-        }
-        Some(line) => line.to_string(),
-        None => format!("Message in {}", message.channel),
-    };
+    let title = title(&text, &format!("Message in {}", message.channel));
     let description = match &message.from {
         Some(from) => format!("{} · from {from}", message.channel),
         None => message.channel.clone(),
@@ -261,10 +442,47 @@ impl Source for SlackSource {
         ICON.to_string()
     }
 
+    fn capabilities(&self) -> Option<Capabilities> {
+        Some(if self.todos {
+            Capabilities::EDIT_DUE
+        } else {
+            Capabilities::default()
+        })
+    }
+
     async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
         self.items()
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    async fn perform(&self, item_id: &str, action: &str) -> Result<(), SourceError> {
+        if !self.todos || action != COMPLETE {
+            return Err(SourceError::Message(format!("unknown action {action}")));
+        }
+        self.update_todo(item_id, json!({ "status": "completed" }))
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+        if !self.todos {
+            return Err(SourceError::Message(
+                "saved messages don't have due dates".to_string(),
+            ));
+        }
+        self.update_todo(item_id, json!({ "date_due": date_due(due) }))
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+}
+
+/// `slack_update_todo`'s `date_due`: RFC 3339 with a numeric offset, or "0"
+/// to clear it.
+fn date_due(due: Option<DateTime<Utc>>) -> String {
+    match due {
+        Some(due) => due.to_rfc3339_opts(SecondsFormat::Secs, false),
+        None => "0".to_string(),
     }
 }
 
@@ -282,6 +500,99 @@ mod tests {
         );
         assert_eq!(handle("bob\n").as_deref(), Some("bob"));
         assert_eq!(handle(r#"{"result":""}"#), None);
+    }
+
+    #[test]
+    fn formats_due_dates_for_slack() {
+        let due = DateTime::from_timestamp(1_797_066_000, 0).unwrap();
+        assert_eq!(date_due(Some(due)), "2026-12-12T09:00:00+00:00");
+        assert_eq!(date_due(None), "0");
+    }
+
+    fn todo(source: TodoSource, link: Option<&str>) -> Todo {
+        Todo {
+            id: "T1".into(),
+            title: "Read <https://bugzilla.mozilla.org/show_bug.cgi?id=7|the bug>".into(),
+            completed: false,
+            due: DateTime::from_timestamp(1_797_066_000, 0),
+            source,
+            created: DateTime::from_timestamp(1_795_600_000, 0).unwrap(),
+            link: link.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn maps_to_dos_to_items() {
+        let message = Message {
+            channel_id: "C1".into(),
+            channel: "#general".into(),
+            from: Some("Alice".into()),
+            ts: "1795694773.642799".into(),
+            time: DateTime::from_timestamp(1_795_694_773, 0).unwrap(),
+            permalink: "https://example.slack.com/archives/C1/p1795694773642799".into(),
+            text: "The whole message".into(),
+        };
+        let found = HashMap::from([(("C1", "1795694773.642799"), &message)]);
+        let done = "marked a Slack message as a to-do";
+        let in_c1 = TodoSource::Message {
+            channel_id: "C1".into(),
+            ts: "1795694773.642799".into(),
+        };
+
+        // The search's copy of the message.
+        let item = todo_item(&todo(in_c1.clone(), None), &found, done, None).unwrap();
+        assert_eq!(item.id, "T1");
+        assert_eq!(item.title, "The whole message");
+        assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
+        assert_eq!(item.due, DateTime::from_timestamp(1_797_066_000, 0));
+        assert_eq!(item.actions, todo_actions());
+
+        // Only the to-do.
+        let item = todo_item(
+            &todo(in_c1, Some("https://example.slack.com/archives/C1/p1")),
+            &HashMap::new(),
+            done,
+            None,
+        )
+        .unwrap();
+        assert_eq!(item.id, "T1");
+        assert_eq!(item.title, "Read the bug");
+        assert_eq!(item.description.as_deref(), Some("C1"));
+        assert_eq!(item.url, "https://example.slack.com/archives/C1/p1");
+        assert_eq!(
+            item.references,
+            [
+                references::slack_message("C1", "1795694773.642799"),
+                references::bugzilla(7)
+            ]
+        );
+
+        // Reminders link to the to-dos page, if the workspace is known.
+        let reminder = todo(TodoSource::Other, None);
+        assert_eq!(todo_item(&reminder, &found, done, None), None);
+        let item = todo_item(&reminder, &found, done, Some("E1")).unwrap();
+        assert_eq!(item.url, "https://app.slack.com/client/E1/to-dos#T1");
+        assert_eq!(item.title, "Read the bug");
+        assert_eq!(item.link, None);
+        assert_eq!(
+            item.references,
+            [references::slack_todo("T1"), references::bugzilla(7)]
+        );
+        assert_eq!(
+            item.context.as_deref(),
+            Some("The user made a Slack to-do: \"Read the bug\"")
+        );
+        assert_eq!(item.actions, todo_actions());
+
+        assert_eq!(
+            todo_item(
+                &todo(TodoSource::Salesforce, Some("https://x.test")),
+                &found,
+                done,
+                Some("E1")
+            ),
+            None
+        );
     }
 
     #[test]

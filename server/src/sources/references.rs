@@ -9,8 +9,9 @@
 //! id>`, whatever form its link took. A Slack message is `slack`
 //! `<channel>/<ts>` and a channel `slack_channel` `<channel>`, whichever
 //! workspace's host their link has. A Gmail conversation is `gmail`
-//! `<thread id>` and a Google task `google_task` `<task id>`; nothing links
-//! to those, so they only refer to the items themselves. Any other web
+//! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
+//! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
+//! links to those, so they only refer to the items themselves. Any other web
 //! link is `web` `<URL without its fragment>`.
 //! Known references also have a human readable name and a URL. Drive files'
 //! names and icons are looked up (see [`crate::drive`]), so describing them
@@ -206,6 +207,11 @@ pub fn gmail_thread(id: &str) -> Reference {
 /// A Google task, by its id.
 pub fn google_task(id: &str) -> Reference {
     Reference::new("google_task", id.to_string())
+}
+
+/// A Slack to-do that isn't a message, e.g. a reminder, by its id.
+pub fn slack_todo(id: &str) -> Reference {
+    Reference::new("slack_todo", id.to_string())
 }
 
 /// A Google Drive file, by its id.
@@ -563,6 +569,7 @@ mod tests {
     fn gmail_and_tasks_only_refer_to_themselves() {
         assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
         assert_eq!(describe_all(google_task("t1")), (None, None, None));
+        assert_eq!(describe_all(slack_todo("t1")), (None, None, None));
     }
 
     #[test]

@@ -11,6 +11,8 @@ export interface TokenAccountSettings {
   token: string;
   /** Null for the provider's default instance. */
   api_url: string | null;
+  /** Only for providers with a `workspace_id_hint`; null for none. */
+  workspace_id?: string | null;
 }
 
 type Save = (account: TokenAccountSettings) => Promise<void>;
@@ -24,6 +26,7 @@ export class TokenAccountDialog extends LitElement {
   @state() private account: Account | null = null;
   @state() private token = "";
   @state() private apiUrl = "";
+  @state() private workspaceId = "";
   @state() private error: string | null = null;
   @state() private saving = false;
   private save: Save = async () => {};
@@ -46,6 +49,7 @@ export class TokenAccountDialog extends LitElement {
     this.account = account;
     this.token = "";
     this.apiUrl = account?.api_url ?? "";
+    this.workspaceId = account?.workspace_id ?? "";
     this.error = null;
     this.save = save;
     this.open = true;
@@ -56,10 +60,14 @@ export class TokenAccountDialog extends LitElement {
     this.saving = true;
     this.error = null;
     try {
-      await this.save({
+      let settings: TokenAccountSettings = {
         token: this.token.trim(),
         api_url: this.apiUrl.trim() || null,
-      });
+      };
+      if (this.provider?.workspace_id_hint) {
+        settings.workspace_id = this.workspaceId.trim() || null;
+      }
+      await this.save(settings);
       this.open = false;
     } catch (error) {
       this.error = error instanceof Error ? error.message : `${error}`;
@@ -116,6 +124,18 @@ export class TokenAccountDialog extends LitElement {
             @input=${(e: Event) =>
               (this.apiUrl = (e.target as HTMLInputElement).value)}
           ></wa-input>
+          ${
+            provider?.workspace_id_hint
+              ? html`<wa-input
+                  label="Workspace ID"
+                  hint=${provider.workspace_id_hint}
+                  autocomplete="off"
+                  .value=${this.workspaceId}
+                  @input=${(e: Event) =>
+                    (this.workspaceId = (e.target as HTMLInputElement).value)}
+                ></wa-input>`
+              : nothing
+          }
           <button type="submit" hidden></button>
         </form>
         <wa-button

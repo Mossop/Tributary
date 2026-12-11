@@ -48,6 +48,9 @@ pub struct ProviderInfo {
     /// For token providers: the default API URL, shown as a placeholder.
     #[serde(skip_serializing_if = "Option::is_none")]
     api_url_placeholder: Option<&'static str>,
+    /// For providers whose accounts take a workspace id: what it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id_hint: Option<&'static str>,
 }
 
 pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo>> {
@@ -62,6 +65,7 @@ pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo
                 "A personal access token. For private repositories a classic token needs the repo scope; authorize it for any organisations that use SSO.",
             ),
             api_url_placeholder: Some(github::DEFAULT_API_URL),
+            workspace_id_hint: None,
         },
         ProviderInfo {
             id: GOOGLE,
@@ -71,6 +75,7 @@ pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo
             configured: ws.accounts.google().is_some(),
             token_hint: None,
             api_url_placeholder: None,
+            workspace_id_hint: None,
         },
         ProviderInfo {
             id: PHABRICATOR,
@@ -82,6 +87,7 @@ pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo
                 "A Conduit API token, from Settings → Conduit API Tokens in Phabricator.",
             ),
             api_url_placeholder: Some(conduit::DEFAULT_API_URL),
+            workspace_id_hint: None,
         },
         ProviderInfo {
             id: BUGZILLA,
@@ -91,6 +97,7 @@ pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo
             configured: true,
             token_hint: Some("An API key, from Preferences → API Keys in Bugzilla."),
             api_url_placeholder: Some(bugzilla::client::DEFAULT_URL),
+            workspace_id_hint: None,
         },
         ProviderInfo {
             id: SLACK,
@@ -102,6 +109,9 @@ pub async fn list_providers(State(ws): State<AppState>) -> Json<Vec<ProviderInfo
                 "A personal access token for an MCP gateway offering Slack's MCP tools, such as Runlayer. The API URL is the gateway's Slack MCP server URL.",
             ),
             api_url_placeholder: None,
+            workspace_id_hint: Some(
+                "Optional. The id in your to-dos page's URL, app.slack.com/client/<id>/to-dos. Needed to show reminders.",
+            ),
         },
     ])
 }
@@ -186,6 +196,10 @@ pub struct TokenAccountBody {
     /// Empty or absent means the provider's public instance.
     #[serde(default)]
     api_url: Option<String>,
+    /// Slack: the workspace id in the to-dos page's URL. Empty or absent
+    /// means none.
+    #[serde(default)]
+    workspace_id: Option<String>,
 }
 
 impl TokenAccountBody {
@@ -250,6 +264,7 @@ pub async fn add_github(
             secret: token,
             scopes: "",
             api_url: (api_url != github::DEFAULT_API_URL).then_some(api_url.as_str()),
+            workspace_id: None,
         },
     )
     .await
@@ -286,6 +301,7 @@ pub async fn add_phabricator(
             secret: token,
             scopes: "",
             api_url: (api_url != conduit::DEFAULT_API_URL).then_some(api_url.as_str()),
+            workspace_id: None,
         },
     )
     .await
@@ -319,6 +335,7 @@ pub async fn add_bugzilla(
             secret: key,
             scopes: "",
             api_url: (base_url != bugzilla::client::DEFAULT_URL).then_some(base_url.as_str()),
+            workspace_id: None,
         },
     )
     .await
@@ -355,6 +372,11 @@ pub async fn add_slack(
             secret: token,
             scopes: "",
             api_url: Some(url),
+            workspace_id: body
+                .workspace_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty()),
         },
     )
     .await
@@ -491,6 +513,7 @@ async fn finish_google_connect(ws: &Workspace, query: CallbackQuery) -> Result<(
             secret: refresh_token,
             scopes: tokens.scope.as_deref().unwrap_or_default(),
             api_url: None,
+            workspace_id: None,
         },
     )
     .await

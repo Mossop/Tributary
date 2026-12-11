@@ -163,6 +163,7 @@ function account(id: string, provider = "google"): Account {
     provider,
     name: `${id}@example.com`,
     api_url: null,
+    workspace_id: null,
     missing_scopes: false,
     revoked: false,
   };

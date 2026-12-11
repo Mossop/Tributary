@@ -32,6 +32,7 @@ let accounts: Account[] = [
     provider: "google",
     name: "me@example.com",
     api_url: null,
+    workspace_id: null,
     missing_scopes: false,
     revoked: false,
   },

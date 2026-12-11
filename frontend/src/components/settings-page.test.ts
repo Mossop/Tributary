@@ -36,6 +36,7 @@ let account: Account = {
   provider: "google",
   name: "me@example.com",
   api_url: null,
+  workspace_id: null,
   missing_scopes: false,
   revoked: false,
 };
@@ -93,6 +94,15 @@ async function render(sources = [makeSource()]) {
         configured: true,
         token_hint: "A Conduit API token.",
         api_url_placeholder: "https://phabricator.services.mozilla.com/api",
+      },
+      {
+        id: "slack",
+        name: "Slack",
+        icon: "https://slack.com/favicon.ico",
+        connect: "token",
+        configured: true,
+        token_hint: "A gateway token.",
+        workspace_id_hint: "The id in your to-dos page's URL.",
       },
     ],
   });
@@ -253,6 +263,45 @@ describe("settings-page", () => {
         method: "POST",
         url: "/api/accounts/phabricator",
         body: { token: "api-abc", api_url: null },
+      },
+    ]);
+  });
+
+  it("adds Slack accounts with a workspace id", async () => {
+    let calls = mockFetch();
+    let { page, store } = await render();
+    page
+      .shadowRoot!.querySelector("wa-dropdown")!
+      .dispatchEvent(
+        new CustomEvent("wa-select", { detail: { item: { value: "slack" } } }),
+      );
+    let dialog = page.shadowRoot!.querySelector("token-account-dialog")!;
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    let [token, apiUrl, workspace] = [
+      ...root.querySelectorAll<HTMLInputElement>("wa-input"),
+    ];
+    expect(workspace.getAttribute("hint")).toBe(
+      "The id in your to-dos page's URL.",
+    );
+
+    token.value = "pat";
+    token.dispatchEvent(new Event("input"));
+    apiUrl.value = "https://gateway.test/mcp";
+    apiUrl.dispatchEvent(new Event("input"));
+    workspace.value = " E123 ";
+    workspace.dispatchEvent(new Event("input"));
+    root.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+    await vi.waitFor(() => expect(store.loadSettings).toHaveBeenCalled());
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        url: "/api/accounts/slack",
+        body: {
+          token: "pat",
+          api_url: "https://gateway.test/mcp",
+          workspace_id: "E123",
+        },
       },
     ]);
   });

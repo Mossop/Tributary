@@ -193,7 +193,10 @@ Slack sources reach Slack through an MCP gateway offering Slack's MCP tools,
 such as Runlayer, rather than a Slack app, since workspaces may not allow
 adding one. Add the account in settings ("Add account" → Slack) with a
 personal access token for the gateway and its Slack MCP server URL as the API
-URL. The account is named after your Slack handle. The gateway's tools are
+URL. The account is named after your Slack handle. Optionally give your
+workspace ID, the ID in your to-dos page's URL
+(`https://app.slack.com/client/<ID>/to-dos`): none of Slack's MCP tools
+give it, and reminders need it to link to that page. The gateway's tools are
 meant for agents, so check that polling them is allowed. If the gateway stops
 accepting the token, the account is marked as needing reconnecting.
 
@@ -316,10 +319,16 @@ Drive files show as "Google Drive file".
   recently. **Requests: any flag** lists every request of you.
 
 **Slack**: a Slack account and what to show: **Saved messages** or
-**To-dos**, from every channel and DM you can see, newest first (up to 100).
-Each item is the message's first line, links to it in Slack, and is dated by
-when it was sent. The gateway's search results are text written for agents,
-which Tributary parses; messages it can't parse are skipped and logged.
+**To-dos**. Saved messages come from every channel and DM you can see,
+newest first (up to 100). Each item is the message's first line, links to it
+in Slack, and is dated by when it was sent. To-dos are your pending and
+snoozed Slack to-dos, with their due dates. Changing a to-do's due date on
+the dashboard changes it in Slack, and **Mark complete** completes it. A
+to-do for a message shows the message as it does for saved messages, and a
+reminder you created shows its title and links to your to-dos page if the
+account has a workspace ID; without one, reminders are left out. Salesforce
+tasks are left out. The gateway's results are text written for agents,
+which Tributary parses; results it can't parse are skipped and logged.
 
 **Default due dates**: any source can give items without a due date one, a
 number of days (optionally business days, Monday to Friday in UTC) after
@@ -381,6 +390,14 @@ and `perform` isn't called. An item's
 `id` should contain whatever `perform` needs, e.g. `list/task` for Google
 Tasks.
 
+Declare what else a type's sources can do with
+`SourceType::with_capabilities`: `EDIT_DUE` (`Source::set_due` changes due
+dates in the source rather than the dashboard overriding them), `CREATE`
+(`Source::create`) and `RENAME` (`Source::rename`). A source can do less
+than its type, e.g. because of its settings, by returning its own from
+`Source::capabilities` (Slack sources showing saved messages can't change
+due dates, but those showing to-dos can).
+
 Set `context` to a sentence saying why the item needs the user, naming it
 and what they have to do, e.g. `The user has to answer a needinfo request
 from alice on bug 123 "Crash on start".` It's what the model writing
@@ -412,8 +429,8 @@ without a name. Use the helpers in `server/src/sources/references.rs`:
 `github_issue` and `github_pr` (id `<owner>/<repo>#<number>`),
 `google_drive` (a Doc, Sheet, Slides or other Drive file, id its file id),
 `slack_message` (id `<channel>/<ts>`, linked through `app.slack.com`),
-`slack_channel` (id the channel's), `gmail_thread` and `google_task` (ids
-the API's, without a name, as nothing links to them) and `web` (any other
+`slack_channel` (id the channel's), `gmail_thread`, `google_task` and
+`slack_todo` (ids the API's, without a name, as nothing links to them) and `web` (any other
 web link, id the URL without its fragment, shown as its hostname with the
 site's `/favicon.ico`, or a generic icon if that fails to load).
 `references::in_text` finds them as links in free text, converting links
@@ -438,7 +455,9 @@ other. Currently:
 - Gmail conversations reference themselves and any links to known places
   (not other web links: emails have too many, tracking, unsubscribe and so
   on) in their subject or in any message's body.
-- Slack messages reference themselves and any links in their text.
+- Slack messages reference themselves and any links in their text. Slack
+  to-dos that aren't messages (reminders) reference themselves
+  (`slack_todo`) and any links in their title.
 
 1. Add a module under `server/src/sources/` with a `Deserialize` config struct
    and the `Source` implementation.

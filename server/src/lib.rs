@@ -16,7 +16,7 @@ use crate::events::Events;
 use crate::google::GoogleClient;
 use crate::scheduler::{Schedule, SourceHandle};
 use crate::settings::SourceRecord;
-use crate::sources::{Registry, Source, SourceContext};
+use crate::sources::{Capabilities, Registry, Source, SourceContext};
 
 pub mod accounts;
 pub mod activity;
@@ -180,6 +180,15 @@ impl Workspace {
 
     pub fn running(&self, id: &str) -> Option<RunningSource> {
         self.running.lock().unwrap().get(id).cloned()
+    }
+
+    /// What a source can do: what the running source says, else what its
+    /// type can.
+    pub fn capabilities(&self, record: &SourceRecord) -> Capabilities {
+        self.running(&record.id)
+            .and_then(|running| running.source.capabilities())
+            .or_else(|| self.registry.get(&record.kind).map(|t| t.capabilities))
+            .unwrap_or_default()
     }
 
     pub fn all_running(&self) -> Vec<RunningSource> {

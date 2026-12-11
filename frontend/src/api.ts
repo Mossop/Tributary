@@ -41,7 +41,7 @@ export interface Source {
   secrets_set: string[];
   default_due: DefaultDue | null;
   status: SourceStatus;
-  /** What the source's type can do: `edit_due` if items' due dates are
+  /** What the source can do: `edit_due` if items' due dates are
    * changed and removed in the source rather than overridden, `create` if
    * items can be created with `createItem`, `rename` if an item alone in
    * its group is renamed in the source by `setTitle`. */
@@ -75,6 +75,8 @@ export interface Account {
   name: string;
   /** The API the account belongs to, if not the provider's public one. */
   api_url: string | null;
+  /** Slack: the workspace id in the to-dos page's URL, if given. */
+  workspace_id: string | null;
   /** Source types need access the account hasn't granted; connect it again. */
   missing_scopes: boolean;
   /** Access was revoked or expired; connect it again. */
@@ -95,6 +97,8 @@ export interface AccountProvider {
   token_hint?: string;
   /** For token providers: the default API URL. */
   api_url_placeholder?: string;
+  /** For providers whose accounts take a workspace id: what it is. */
+  workspace_id_hint?: string;
 }
 
 export interface SourceType {
@@ -403,7 +407,11 @@ export function deleteAccount(id: string) {
  * account that was already added. */
 export function addTokenAccount(
   provider: string,
-  body: { token: string; api_url: string | null },
+  body: {
+    token: string;
+    api_url: string | null;
+    workspace_id?: string | null;
+  },
 ) {
   return request<Account>(
     "POST",

@@ -161,6 +161,13 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// What this source can do, if less than its type's
+    /// [`SourceType::capabilities`] (e.g. because of its settings). `None`
+    /// means all of them.
+    fn capabilities(&self) -> Option<Capabilities> {
+        None
+    }
+
     /// Fetches the current complete list of items.
     async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError>;
 

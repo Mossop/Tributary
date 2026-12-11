@@ -335,6 +335,7 @@ async fn connects_and_reconnects_accounts() {
             "provider": "google",
             "name": "me@example.com",
             "api_url": null,
+            "workspace_id": null,
             "missing_scopes": false,
             "revoked": false,
         }])
@@ -382,6 +383,7 @@ async fn flags_accounts_missing_scopes() {
             secret: "r",
             scopes: "openid email",
             api_url: None,
+            workspace_id: None,
         },
     )
     .await
@@ -1433,6 +1435,7 @@ async fn drive_files_are_looked_up_with_other_accounts_too() {
             secret: "other-refresh",
             scopes: &format!("openid email {DRIVE_SCOPE}"),
             api_url: None,
+            workspace_id: None,
         },
     )
     .await

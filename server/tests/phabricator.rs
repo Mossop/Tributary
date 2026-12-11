@@ -194,6 +194,7 @@ async fn adds_accounts_from_tokens() {
             "provider": "phabricator",
             "name": "dave",
             "api_url": format!("{}/api", conduit.uri()),
+            "workspace_id": null,
             "missing_scopes": false,
             "revoked": false,
         }])

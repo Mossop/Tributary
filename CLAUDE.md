@@ -46,6 +46,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   `config` for type specific settings.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
   fn, secret handling, OAuth scopes, select options fn) and `Registry`.
+  `Capabilities` (`EDIT_DUE`, `CREATE`, `RENAME`) are declared per type, and
+  a source can narrow its own with `Source::capabilities` (Slack's saved
+  messages lack `EDIT_DUE`); the API checks `Workspace::capabilities`.
   `sources/github.rs`, `sources/google_tasks.rs`, `sources/gmail.rs`,
   `sources/phabricator/`
   (`conduit.rs` is the Conduit client; the review rules are in
@@ -101,13 +104,23 @@ frontend in `frontend/`. See README.md for features and configuration.
     ids, and the quick actions modify the whole thread. Threads are fetched
     with `format=full` so every message's text and HTML bodies are scanned
     for references (a Doc "attached" from Drive is a link in the body).
+  - Slack to-dos come from `slack_list_todos` (`status=all`, completed
+    ones dropped; `todos.rs` parses its text output), joined by channel and
+    ts with an `is:todos` search for messages' text, channel name and
+    sender. Item ids are the to-do ids, which `slack_update_todo` takes
+    for "complete" and `set_due`. Salesforce tasks are skipped. Reminders
+    (`Source: manually created`) have no link, so they link to
+    `app.slack.com/client/<workspace_id>/to-dos#<id>`, from the account's
+    optional `workspace_id` (no MCP tool gives it), and are skipped
+    without one.
   - Slack: the account's API URL must be the gateway's Slack MCP server.
     Runlayer's "Slack (Deploy)" server only offers `send_message`, and
     adding an account fails with "doesn't offer Slack search". Don't connect
     to Slack's own MCP server by OAuth with another app's identity (e.g.
     Claude's Slack app client id); that was ruled out.
 - `accounts.rs` — connected accounts in SQLite (`secret` is a Google refresh
-  token or a GitHub access token and never leaves the server) and
+  token or a GitHub access token and never leaves the server; Slack
+  accounts may have a `workspace_id`) and
   `Accounts`: Google access tokens, GitHub credentials, revocations and
   pending OAuth states. Sources get it through `SourceContext`. Google
   accounts connect by OAuth; GitHub accounts are added with a token

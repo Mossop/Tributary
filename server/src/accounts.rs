@@ -37,6 +37,9 @@ pub struct Account {
     pub scopes: String,
     /// The API the account belongs to, if not the provider's public one.
     pub api_url: Option<String>,
+    /// Slack: the workspace id in the to-dos page's URL
+    /// (`app.slack.com/client/<id>/to-dos`), if the user gave it.
+    pub workspace_id: Option<String>,
 }
 
 /// An account to add or update.
@@ -49,6 +52,7 @@ pub struct NewAccount<'a> {
     pub secret: &'a str,
     pub scopes: &'a str,
     pub api_url: Option<&'a str>,
+    pub workspace_id: Option<&'a str>,
 }
 
 impl Account {
@@ -60,7 +64,7 @@ impl Account {
 
 pub async fn list_accounts(pool: &SqlitePool) -> sqlx::Result<Vec<Account>> {
     sqlx::query_as(
-        "SELECT id, provider, subject, name, scopes, api_url FROM accounts
+        "SELECT id, provider, subject, name, scopes, api_url, workspace_id FROM accounts
          ORDER BY provider, name",
     )
     .fetch_all(pool)
@@ -69,7 +73,7 @@ pub async fn list_accounts(pool: &SqlitePool) -> sqlx::Result<Vec<Account>> {
 
 pub async fn get_account(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Account>> {
     sqlx::query_as(
-        "SELECT id, provider, subject, name, scopes, api_url FROM accounts WHERE id = ?1",
+        "SELECT id, provider, subject, name, scopes, api_url, workspace_id FROM accounts WHERE id = ?1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -88,13 +92,14 @@ async fn secret(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
 pub async fn save_account(pool: &SqlitePool, account: &NewAccount<'_>) -> sqlx::Result<String> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     sqlx::query_scalar(
-        "INSERT INTO accounts (id, provider, subject, name, secret, scopes, api_url)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO accounts (id, provider, subject, name, secret, scopes, api_url, workspace_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (provider, subject) DO UPDATE SET
            name = excluded.name,
            secret = excluded.secret,
            scopes = excluded.scopes,
-           api_url = excluded.api_url
+           api_url = excluded.api_url,
+           workspace_id = excluded.workspace_id
          RETURNING id",
     )
     .bind(id)
@@ -104,6 +109,7 @@ pub async fn save_account(pool: &SqlitePool, account: &NewAccount<'_>) -> sqlx::
     .bind(account.secret)
     .bind(account.scopes)
     .bind(account.api_url)
+    .bind(account.workspace_id)
     .fetch_one(pool)
     .await
 }
@@ -290,6 +296,7 @@ mod tests {
             secret,
             scopes: "openid",
             api_url: None,
+            workspace_id: None,
         }
     }
 
@@ -326,6 +333,7 @@ mod tests {
             name: "n".into(),
             scopes: "openid email https://www.googleapis.com/auth/tasks.readonly".into(),
             api_url: None,
+            workspace_id: None,
         };
         assert!(account.has_scopes(["email", "https://www.googleapis.com/auth/tasks.readonly"]));
         assert!(!account.has_scopes(["https://www.googleapis.com/auth/gmail.readonly"]));

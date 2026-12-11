@@ -177,10 +177,7 @@ pub async fn set_due(
     let mut others = false;
     for (source, item) in db::group_items(&ws.pool, group).await? {
         let record = find_source(&ws, &source).await?;
-        let edits_due = ws
-            .registry
-            .get(&record.kind)
-            .is_some_and(|t| t.capabilities.contains(Capabilities::EDIT_DUE));
+        let edits_due = ws.capabilities(&record).contains(Capabilities::EDIT_DUE);
         if edits_due {
             editable.push((source, item));
         } else {
@@ -266,10 +263,7 @@ pub async fn set_title(
     }
     if let [(source, item)] = db::group_items(&ws.pool, group).await?.as_slice() {
         let record = find_source(&ws, source).await?;
-        let renames = ws
-            .registry
-            .get(&record.kind)
-            .is_some_and(|t| t.capabilities.contains(Capabilities::RENAME));
+        let renames = ws.capabilities(&record).contains(Capabilities::RENAME);
         if renames {
             let running = ws
                 .running(source)
@@ -313,10 +307,7 @@ pub async fn create_item(
     Json(body): Json<CreateBody>,
 ) -> ApiResult<StatusCode> {
     let record = find_source(&ws, &source).await?;
-    let creates = ws
-        .registry
-        .get(&record.kind)
-        .is_some_and(|t| t.capabilities.contains(Capabilities::CREATE));
+    let creates = ws.capabilities(&record).contains(Capabilities::CREATE);
     if !creates {
         return Err(ApiError::BadRequest(
             "this source can't create items".to_string(),
