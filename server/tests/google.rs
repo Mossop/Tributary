@@ -1119,8 +1119,8 @@ async fn task_fetches(google: &MockServer) -> usize {
 }
 
 /// Mocks a Gmail search for `is:unread` finding a conversation of two
-/// messages, one unread in the inbox (`t1`), and a read, archived one
-/// (`t2`).
+/// messages, one starred and one unread, in the inbox (`t1`), and a read,
+/// archived one (`t2`).
 async fn mock_gmail(google: &MockServer) {
     Mock::given(method("GET"))
         .and(path("/gmail/v1/users/me/threads"))
@@ -1147,7 +1147,7 @@ async fn mock_gmail(google: &MockServer) {
         (
             "t1",
             json!([
-                message(json!(["INBOX"]), "Please review"),
+                message(json!(["INBOX", "STARRED"]), "Please review"),
                 message(json!(["INBOX", "UNREAD"]), "Re: Please review"),
             ]),
         ),
@@ -1217,7 +1217,7 @@ async fn lists_gmail_conversations_with_actions() {
                 "t1",
                 "Please review",
                 "https://mail.google.com/mail/?authuser=me%40example.com#all/t1",
-                vec!["mark-read", "archive"]
+                vec!["mark-read", "archive", "unstar"]
             ),
             (
                 "t2",
@@ -1230,13 +1230,13 @@ async fn lists_gmail_conversations_with_actions() {
 }
 
 #[tokio::test]
-async fn marks_conversations_read_and_archives_them() {
+async fn marks_conversations_read_archives_and_unstars_them() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_gmail(&google).await;
-    for label in ["UNREAD", "INBOX"] {
+    for label in ["UNREAD", "INBOX", "STARRED"] {
         Mock::given(method("POST"))
             .and(path("/gmail/v1/users/me/threads/t1/modify"))
             .and(header("authorization", "Bearer access-token"))
@@ -1250,7 +1250,7 @@ async fn marks_conversations_read_and_archives_them() {
     app.refresh("default").await;
 
     let source = source["id"].as_str().unwrap();
-    for action in ["mark-read", "archive"] {
+    for action in ["mark-read", "archive", "unstar"] {
         let (status, body) = app
             .request(
                 Method::POST,

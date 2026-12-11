@@ -274,8 +274,9 @@ added show "Needs reconnecting" until reconnected.
 **Gmail**: a Google account and any Gmail search (e.g. `is:unread
 in:inbox`). Shows up to 100 matching conversations as tasks, titled by the
 first message's subject and described by the latest message. Conversations
-with an unread message have a "Mark as read" quick action and those in the
-inbox an "Archive" one, both applying to the whole conversation; a
+with an unread message have a "Mark as read" quick action, those in the
+inbox an "Archive" one and starred ones an "Unstar" one, all applying to
+the whole conversation; a
 conversation that no longer matches the search after one (e.g.
 `is:unread` after marking it read) drops off the list. Gmail needs
 `gmail.modify` access, which Google treats as a restricted scope: while the

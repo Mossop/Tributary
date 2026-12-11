@@ -1,5 +1,5 @@
 //! Lists Gmail conversations matching a search, with quick actions to mark
-//! them read and to archive them.
+//! them read, to archive them and to unstar them.
 
 use std::sync::Arc;
 
@@ -18,13 +18,15 @@ use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/gmail_2020q4_48dp.png";
-/// Reading messages and changing their labels, which marking them read and
-/// archiving them needs.
+/// Reading messages and changing their labels, which marking them read,
+/// archiving and unstarring them needs.
 const SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const MARK_READ: &str = "mark-read";
 const ARCHIVE: &str = "archive";
+const UNSTAR: &str = "unstar";
 const UNREAD: &str = "UNREAD";
 const INBOX: &str = "INBOX";
+const STARRED: &str = "STARRED";
 /// The most conversations a source lists.
 const MAX_THREADS: &str = "100";
 
@@ -213,6 +215,14 @@ impl Thread {
                 url: None,
             });
         }
+        if any(STARRED) {
+            actions.push(QuickAction {
+                id: UNSTAR.to_string(),
+                label: "Unstar".to_string(),
+                icon: "symbol:star".to_string(),
+                url: None,
+            });
+        }
         // Links in any message count, e.g. to a Doc shared in the
         // conversation.
         let mut text = format!("{subject}\n{snippet}");
@@ -369,6 +379,7 @@ impl GmailSource {
         let label = match action {
             MARK_READ => UNREAD,
             ARCHIVE => INBOX,
+            UNSTAR => STARRED,
             _ => return Err(anyhow!("unknown action `{action}`")),
         };
         let token = self.accounts.access_token(&self.account).await?;
@@ -559,9 +570,13 @@ mod tests {
                 .map(|a| a.id)
                 .collect()
         };
-        assert_eq!(ids(&["INBOX", "UNREAD"]), ["mark-read", "archive"]);
+        assert_eq!(
+            ids(&["INBOX", "UNREAD", "STARRED"]),
+            ["mark-read", "archive", "unstar"]
+        );
         assert_eq!(ids(&["INBOX"]), ["archive"]);
         assert_eq!(ids(&["UNREAD"]), ["mark-read"]);
+        assert_eq!(ids(&["STARRED"]), ["unstar"]);
         assert_eq!(ids(&[]), Vec::<String>::new());
     }
 
