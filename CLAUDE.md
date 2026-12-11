@@ -214,9 +214,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   returns to a plain `/settings`, so `settings-page` saves it in
   `sessionStorage` first and `app-shell` takes it back);
   `format.ts` — date helpers; `groups.ts` — `groupReferences`, a group's
-  references for its row: the other members first, then everything they
-  refer to, once each (`item-row` shows more than three as a "Links" badge
-  opening a menu of them); `queue.ts` — today/tomorrow queueing (`groups.queued_for` is the
+  references for its row: those on all of its items, once each, never the
+  items themselves (`item-row` shows more than three as a "Links" badge
+  opening a menu of them), and `drawerReferences`, those on several items
+  shown above them in `group-drawer` and each item's own shown in it; `queue.ts` — today/tomorrow queueing (`groups.queued_for` is the
   start of the local day chosen; items whose day has started are today's
   until cleared); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the

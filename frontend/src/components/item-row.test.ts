@@ -231,21 +231,23 @@ describe("item-row", () => {
     expect(tags(row)).toEqual(["owner/repo#2"]);
   });
 
-  it("shows the lead of a group, with the rest among its references", async () => {
+  it("shows the lead of a group, with only references all its items have", async () => {
     let lead = makeItem({
       id: "bug",
       kind: "issue",
       title: "The bug",
       url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
-      references: [bug("1")],
+      references: [bug("1"), bug("3"), bug("4")],
     });
-    let patch = makeItem({ references: [itself, bug("1"), bug("2")] });
+    let patch = makeItem({
+      references: [itself, bug("1"), bug("2"), bug("4")],
+    });
     let row = await render({ items: [lead, patch] });
     let root = row.shadowRoot!;
     expect(root.querySelector("a.title")!.textContent).toBe("The bug");
-    // A badge for the group's items, then the patch, then what it's about,
-    // but not the lead.
-    expect(tags(row)).toEqual(["2 items", "owner/repo#1", "Bug 2"]);
+    // A badge for the group's items, then what they're all about, but not
+    // the items themselves or what only some are about.
+    expect(tags(row)).toEqual(["2 items", "Bug 4"]);
     // Its description isn't shown, as it's only the lead's.
     expect(root.querySelector(".description")).toBeNull();
   });

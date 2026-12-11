@@ -31,52 +31,41 @@ function keys(items: Item[]): string[] {
 }
 
 describe("groupReferences", () => {
-  it("lists the other items, then every other reference once", () => {
+  it("lists the references on every item, once each", () => {
     let items = [
-      item("bug", "issue", ["bugzilla:1", "google_drive:doc"]),
-      item("patch", "patch", ["phab:D2", "bugzilla:1", "github_issue:o/r#4"]),
+      item("bug", "issue", [
+        "bugzilla:1",
+        "google_drive:doc",
+        "web:a",
+        "phab:D2",
+        "web:b",
+        "web:b",
+      ]),
+      item("patch", "patch", [
+        "phab:D2",
+        "bugzilla:1",
+        "web:b",
+        "google_drive:doc",
+      ]),
       item("task", "task", [
         "google_task:t",
+        "web:b",
         "google_drive:doc",
-        "github_pr:o/r#3",
         "phab:D2",
       ]),
     ];
-    // Not the lead's reference to itself, wherever it appears.
-    expect(keys(items)).toEqual([
-      "phab:D2",
-      "google_task:t",
-      "google_drive:doc",
-      "github_issue:o/r#4",
-      "github_pr:o/r#3",
-    ]);
+    // Not those on only some, nor the items themselves.
+    expect(keys(items)).toEqual(["google_drive:doc", "web:b"]);
+  });
+
+  it("lists an item's own references on its own", () => {
+    expect(
+      keys([item("bug", "issue", ["bugzilla:1", "web:a", "phab:D2"])]),
+    ).toEqual(["web:a", "phab:D2"]);
   });
 
   it("has nothing for an item on its own without other references", () => {
     expect(keys([item("bug", "issue", ["bugzilla:1"])])).toEqual([]);
-  });
-
-  it("names and links items their services don't", () => {
-    let thread = makeItem({
-      id: "thread",
-      title: "Re: the bug",
-      url: "https://mail.google.com/mail/#all/thread",
-      references: [
-        { source: "gmail", id: "thread", name: null, url: null, icon: null },
-      ],
-    });
-    let references = groupReferences(
-      makeGroup({ items: [item("bug", "issue", ["bugzilla:1"]), thread] }),
-    );
-    expect(references).toEqual([
-      {
-        source: "gmail",
-        id: "thread",
-        name: "Re: the bug",
-        url: "https://mail.google.com/mail/#all/thread",
-        icon: null,
-      },
-    ]);
   });
 });
 

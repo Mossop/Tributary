@@ -812,9 +812,8 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The group's references with a name to show: its other items first,
-   * then everything they're about. References to the lead (its first, or
-   * any with its URL) aren't shown. */
+  /** The group's references with a name to show: those on all its items.
+   * References to the lead (its first, or any with its URL) aren't shown. */
   private shownReferences(): Reference[] {
     return groupReferences(this.group).filter(
       (reference) => reference.name && reference.url != this.lead.url,

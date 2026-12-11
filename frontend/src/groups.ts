@@ -8,44 +8,32 @@ export function defaultTitle(group: Group): string {
   return summary ?? group.items[0].title;
 }
 
-/** Every reference of a group's items, each once: first the items other
- * than the lead, by their references to themselves (their first), then the
- * rest of the references. The lead's reference to itself is left out.
- *
- * References to items that their services don't name or link (e.g. Gmail
- * threads) take the item's title, link and icon. */
+/** A group's references for its row: those on every one of its items, in
+ * the lead's order, each once. References to the group's items themselves
+ * (their first), wherever they appear, are left out, so an item on its own
+ * shows the rest of its references. */
 export function groupReferences(group: Group): Reference[] {
+  let key = (reference: Reference) => `${reference.source}:${reference.id}`;
+  let members = new Set(
+    group.items.flatMap((item) => item.references.slice(0, 1).map(key)),
+  );
   let [lead, ...others] = group.items;
+  let otherKeys = others.map(
+    (item) => new Set(item.references.slice(1).map(key)),
+  );
   let seen = new Set<string>();
-  let fresh = (reference: Reference) => {
-    let key = `${reference.source}:${reference.id}`;
-    if (seen.has(key)) {
+  return (lead?.references.slice(1) ?? []).filter((reference) => {
+    let k = key(reference);
+    if (
+      members.has(k) ||
+      seen.has(k) ||
+      !otherKeys.every((keys) => keys.has(k))
+    ) {
       return false;
     }
-    seen.add(key);
+    seen.add(k);
     return true;
-  };
-  if (lead?.references.length) {
-    fresh(lead.references[0]);
-  }
-  let items = others.flatMap((item) => {
-    let reference = item.references[0];
-    if (!reference || !fresh(reference)) {
-      return [];
-    }
-    return [
-      {
-        ...reference,
-        name: reference.name ?? item.title,
-        url: reference.url ?? item.link ?? item.url,
-        icon: reference.icon ?? item.icon,
-      },
-    ];
   });
-  let rest = group.items
-    .flatMap((item) => item.references.slice(1))
-    .filter(fresh);
-  return [...items, ...rest];
 }
 
 /** A group's references for its drawer, which lists its items: `shared`,
