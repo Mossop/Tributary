@@ -22,20 +22,6 @@ use crate::accounts::{Accounts, GITHUB};
 
 pub const ICON: &str = "https://github.com/favicon.ico";
 
-// Item icons are GitHub's Octicons (MIT licensed, see `octicons/LICENSE`) in
-// the colours GitHub uses for each state.
-const OPEN: &str = "#1a7f37";
-const DONE: &str = "#8250df";
-const CLOSED: &str = "#d1242f";
-const NEUTRAL: &str = "#59636e";
-
-const PR_OPEN: &str = include_str!("octicons/git-pull-request.svg");
-const PR_DRAFT: &str = include_str!("octicons/git-pull-request-draft.svg");
-const PR_CLOSED: &str = include_str!("octicons/git-pull-request-closed.svg");
-const PR_MERGED: &str = include_str!("octicons/git-merge.svg");
-const ISSUE_OPEN: &str = include_str!("octicons/issue-opened.svg");
-const ISSUE_CLOSED: &str = include_str!("octicons/issue-closed.svg");
-const ISSUE_NOT_PLANNED: &str = include_str!("octicons/skip.svg");
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 
 /// Search results per page. Pages of 100 with review requests can time out
@@ -54,13 +40,13 @@ query($q: String!, $first: Int!, $after: String, $requested: Boolean!) {
     nodes {
       __typename
       ... on Issue {
-        number title url updatedAt createdAt body state stateReason
+        number title url updatedAt createdAt body
         author { login }
         assignees(first: 10) { nodes { login } }
         repository { nameWithOwner }
       }
       ... on PullRequest {
-        number title url updatedAt createdAt body state isDraft
+        number title url updatedAt createdAt body
         author { login }
         repository { nameWithOwner }
         timelineItems(
@@ -520,13 +506,6 @@ struct Issue {
     /// Issues only: who they're assigned to.
     #[serde(default)]
     assignees: Option<Assignees>,
-    /// `OPEN` or `CLOSED`, or `MERGED` for pull requests.
-    state: String,
-    /// Issues only: why one was closed (or reopened).
-    #[serde(default)]
-    state_reason: Option<String>,
-    #[serde(default)]
-    is_draft: bool,
     #[serde(default)]
     body: Option<String>,
     /// Pull requests' review requests, when asked for.
@@ -584,28 +563,8 @@ impl Issue {
         self.kind == "PullRequest"
     }
 
-    fn icon(&self) -> String {
-        let closed = self.state != "OPEN";
-        if self.is_pull_request() {
-            match self.state.as_str() {
-                "MERGED" => octicon(PR_MERGED, DONE),
-                _ if closed => octicon(PR_CLOSED, CLOSED),
-                _ if self.is_draft => octicon(PR_DRAFT, NEUTRAL),
-                _ => octicon(PR_OPEN, OPEN),
-            }
-        } else if !closed {
-            octicon(ISSUE_OPEN, OPEN)
-        } else {
-            match self.state_reason.as_deref() {
-                Some("NOT_PLANNED" | "DUPLICATE") => octicon(ISSUE_NOT_PLANNED, NEUTRAL),
-                _ => octicon(ISSUE_CLOSED, DONE),
-            }
-        }
-    }
-
     /// The item, as `me` sees it: pull requests by someone else are reviews.
     fn into_item(self, me: &str) -> SourceItem {
-        let icon = self.icon();
         let pull_request = self.is_pull_request();
         let repo = self.repository.name_with_owner;
         let (kind, item_kind) = if pull_request {
@@ -678,7 +637,7 @@ impl Issue {
             kind: item_kind,
             title: self.title,
             url: self.url,
-            icon: Some(icon),
+            icon: None,
             modified: self.updated_at,
             created: self.created_at,
             description: Some(description),
@@ -709,7 +668,7 @@ impl Source for GithubSource {
 mod tests {
     use super::*;
 
-    fn issue(state: &str, state_reason: Option<&str>) -> Issue {
+    fn issue() -> Issue {
         Issue {
             kind: "Issue".into(),
             number: 1,
@@ -722,31 +681,27 @@ mod tests {
             created_at: None,
             author: None,
             assignees: None,
-            state: state.into(),
-            state_reason: state_reason.map(Into::into),
-            is_draft: false,
             body: None,
             timeline_items: None,
         }
     }
 
-    fn pr(state: &str, draft: bool) -> Issue {
+    fn pr() -> Issue {
         Issue {
             kind: "PullRequest".into(),
-            is_draft: draft,
-            ..issue(state, None)
+            ..issue()
         }
     }
 
     #[test]
     fn references_the_issue_and_what_a_pr_closes() {
         assert_eq!(
-            issue("OPEN", None).into_item("me").references,
+            issue().into_item("me").references,
             [references::github_issue("owner/repo", 1)]
         );
         let closing = Issue {
             body: Some("Fixes #3 and closes other/thing#4. See #5.".into()),
-            ..pr("OPEN", false)
+            ..pr()
         };
         assert_eq!(
             closing.into_item("me").references,
@@ -759,7 +714,7 @@ mod tests {
         // Issues' bodies don't close anything.
         let mentioning = Issue {
             body: Some("Fixes #3".into()),
-            ..issue("OPEN", None)
+            ..issue()
         };
         assert_eq!(
             mentioning.into_item("me").references,
@@ -773,13 +728,13 @@ mod tests {
             author: Some(User {
                 login: login.into(),
             }),
-            ..pr("OPEN", false)
+            ..pr()
         };
         assert_eq!(by("Me").into_item("me").kind, ItemKind::Patch);
         assert_eq!(by("alice").into_item("me").kind, ItemKind::Review);
         // A deleted user's.
-        assert_eq!(pr("OPEN", false).into_item("me").kind, ItemKind::Review);
-        assert_eq!(issue("OPEN", None).into_item("me").kind, ItemKind::Issue);
+        assert_eq!(pr().into_item("me").kind, ItemKind::Review);
+        assert_eq!(issue().into_item("me").kind, ItemKind::Issue);
     }
 
     const REQUESTED: &str = "ReviewRequestedEvent";
@@ -917,37 +872,6 @@ mod tests {
             api_url(Some("https://ghe.example.com/api/v3/")),
             "https://ghe.example.com/api/v3"
         );
-    }
-
-    #[test]
-    fn issue_icons_reflect_state() {
-        assert_eq!(issue("OPEN", None).icon(), octicon(ISSUE_OPEN, OPEN));
-        assert_eq!(
-            issue("OPEN", Some("REOPENED")).icon(),
-            octicon(ISSUE_OPEN, OPEN)
-        );
-        assert_eq!(
-            issue("CLOSED", Some("COMPLETED")).icon(),
-            octicon(ISSUE_CLOSED, DONE)
-        );
-        assert_eq!(issue("CLOSED", None).icon(), octicon(ISSUE_CLOSED, DONE));
-        assert_eq!(
-            issue("CLOSED", Some("NOT_PLANNED")).icon(),
-            octicon(ISSUE_NOT_PLANNED, NEUTRAL)
-        );
-        assert_eq!(
-            issue("CLOSED", Some("DUPLICATE")).icon(),
-            octicon(ISSUE_NOT_PLANNED, NEUTRAL)
-        );
-    }
-
-    #[test]
-    fn pull_request_icons_reflect_state() {
-        assert_eq!(pr("OPEN", false).icon(), octicon(PR_OPEN, OPEN));
-        assert_eq!(pr("OPEN", true).icon(), octicon(PR_DRAFT, NEUTRAL));
-        assert_eq!(pr("CLOSED", false).icon(), octicon(PR_CLOSED, CLOSED));
-        assert_eq!(pr("CLOSED", true).icon(), octicon(PR_CLOSED, CLOSED));
-        assert_eq!(pr("MERGED", false).icon(), octicon(PR_MERGED, DONE));
     }
 
     #[test]

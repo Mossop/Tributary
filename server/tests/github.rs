@@ -240,12 +240,7 @@ async fn searches_and_maps_items() {
     assert_eq!(pr["modified"], "2026-03-04T05:06:07Z");
     assert_eq!(pr["description"], "owner/repo #12 · PR by alice");
     assert_eq!(pr["due"], Value::Null);
-    assert!(
-        pr["icon"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/svg+xml,%3Csvg fill='%231a7f37' ")
-    );
+    assert_eq!(pr["icon"], Value::Null);
 
     let mut reference = pr["references"][0].clone();
     assert!(
@@ -269,12 +264,7 @@ async fn searches_and_maps_items() {
     assert_eq!(issue["references"][0]["id"], "owner/other#3");
     assert_eq!(issue["kind"], "issue");
     assert_eq!(issue["description"], "owner/other #3 · Issue");
-    assert!(
-        issue["icon"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/svg+xml,%3Csvg fill='%238250df' ")
-    );
+    assert_eq!(issue["icon"], Value::Null);
     assert_eq!(
         app.context("owner/repo#12").await.as_deref(),
         Some("The user's own pull request owner/repo#12 \"Fix the thing\" needs their attention.")
