@@ -284,13 +284,6 @@ export class AppShell extends LitElement {
       margin-bottom: var(--wa-space-m);
     }
 
-    .update::part(message) {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--wa-space-s);
-    }
-
     h2 {
       font-size: var(--wa-font-size-l);
       margin: 0 0 var(--wa-space-s);
@@ -554,23 +547,6 @@ export class AppShell extends LitElement {
       </wa-button>
       ${attention ? html`<span class="dot"></span>` : nothing}
     </span>`;
-  }
-
-  private renderUpdate() {
-    if (!this.state.updateAvailable) {
-      return nothing;
-    }
-    return html`<wa-callout variant="warning" class="update">
-      <wa-icon slot="icon" name="update"></wa-icon>
-      Tributary has been updated. Reload to use the new version.
-      <wa-button
-        size="small"
-        variant="warning"
-        @click=${() => window.location.reload()}
-      >
-        Reload
-      </wa-button>
-    </wa-callout>`;
   }
 
   /** Source errors are shown in settings instead, flagged by the dot on the
@@ -882,7 +858,6 @@ export class AppShell extends LitElement {
   render() {
     let settings = this.state.route.view == "settings";
     return html`
-      ${this.renderUpdate()}
       <div class="top">
         ${this.renderHeader()} ${settings ? nothing : this.renderKinds()}
       </div>

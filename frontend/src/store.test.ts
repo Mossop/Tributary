@@ -271,11 +271,13 @@ describe("Store", () => {
     expect(store.state.error).toBe("database error");
   });
 
-  it("notices a new build of the frontend", async () => {
+  it("reloads for a new build of the frontend", async () => {
+    let reload = vi.fn();
+    store = new Store({ connect: () => events, reload });
     routes();
     await store.start(work);
     await store.checkForUpdate();
-    expect(store.state.updateAvailable).toBe(false);
+    expect(reload).not.toHaveBeenCalled();
 
     routes({
       "GET /": new Response(
@@ -284,7 +286,32 @@ describe("Store", () => {
       ),
     });
     await store.checkForUpdate();
-    expect(store.state.updateAvailable).toBe(true);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("waits for dialogs to close before reloading", async () => {
+    let reload = vi.fn();
+    store = new Store({ connect: () => events, reload });
+    routes({
+      "GET /": new Response(
+        '<html><head><script type="module" src="/assets/index-b.js"></script></head></html>',
+        { headers: { "content-type": "text/html" } },
+      ),
+    });
+    await store.start(work);
+    let dialog = document.body.appendChild(document.createElement("wa-dialog"));
+    dialog.dispatchEvent(
+      new Event("wa-show", { bubbles: true, composed: true }),
+    );
+    await store.checkForUpdate();
+    expect(reload).not.toHaveBeenCalled();
+
+    dialog.dispatchEvent(
+      new Event("wa-after-hide", { bubbles: true, composed: true }),
+    );
+    dialog.remove();
+    await store.checkForUpdate();
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it("undoes a kind change the server rejects", async () => {

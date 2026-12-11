@@ -220,8 +220,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   start of the local day chosen; items whose day has started are today's
   until cleared); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
-  activity tick; never fires in dev); `settings-form.ts` — pure helpers for the
-  settings forms.
+  activity tick, reloading the page when it finds one unless a `wa-dialog` is
+  open, tracked from Web Awesome's composed show/hide events; never fires in
+  dev); `settings-form.ts` — pure helpers for the settings forms.
 - `app-shell` lays the items view out as cards: the kind filter bar (shift
   or middle click shows only that kind), then a "Today" card and an
   "Everything else" card. Both titles are shown even when their card is

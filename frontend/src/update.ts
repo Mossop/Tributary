@@ -29,3 +29,24 @@ export async function frontendChanged(): Promise<boolean> {
   }
   return changed(document, await response.text());
 }
+
+/** Open dialogs, whose contents a reload would lose. Web Awesome's show and
+ * hide events are composed, so they reach the document from inside any
+ * component's shadow root. */
+let openDialogs = new Set<EventTarget>();
+
+document.addEventListener("wa-show", (event) => {
+  let target = event.composedPath()[0];
+  if (target instanceof Element && target.localName == "wa-dialog") {
+    openDialogs.add(target);
+  }
+});
+
+document.addEventListener("wa-after-hide", (event) => {
+  openDialogs.delete(event.composedPath()[0]);
+});
+
+/** Whether a dialog is open. */
+export function dialogOpen(): boolean {
+  return openDialogs.size > 0;
+}

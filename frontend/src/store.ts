@@ -13,7 +13,7 @@ import type {
 } from "./api.ts";
 import { onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
 import type { Route } from "./route.ts";
-import { frontendChanged } from "./update.ts";
+import { dialogOpen, frontendChanged } from "./update.ts";
 
 /** Identifies an item across sources. */
 export function itemKey(item: Item): string {
@@ -41,8 +41,6 @@ export interface State {
   itemsLoaded: boolean;
   refreshing: boolean;
   error: string | null;
-  /** A new build of the frontend is available; reloading picks it up. */
-  updateAvailable: boolean;
 }
 
 export interface EventSourceLike {
@@ -52,6 +50,8 @@ export interface EventSourceLike {
 
 export interface StoreOptions {
   connect?: (url: string) => EventSourceLike;
+  /** Reloads the page, to pick up a new build of the frontend. */
+  reload?: () => void;
 }
 
 /**
@@ -73,10 +73,10 @@ export class Store extends EventTarget {
     itemsLoaded: false,
     refreshing: false,
     error: null,
-    updateAvailable: false,
   };
 
   private connect: (url: string) => EventSourceLike;
+  private reload: () => void;
   private events: EventSourceLike | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private loadSequence = 0;
@@ -93,6 +93,7 @@ export class Store extends EventTarget {
   constructor(options: StoreOptions = {}) {
     super();
     this.connect = options.connect ?? ((url) => new EventSource(url));
+    this.reload = options.reload ?? (() => window.location.reload());
   }
 
   private update(changes: Partial<State>) {
@@ -455,14 +456,15 @@ export class Store extends EventTarget {
     }
   }
 
-  /** Checks whether the server has a new build of the frontend. */
+  /** Reloads the page if the server has a new build of the frontend, unless
+   * a dialog is open; the next check tries again. */
   async checkForUpdate() {
-    if (this.state.updateAvailable) {
+    if (dialogOpen()) {
       return;
     }
     try {
       if (await frontendChanged()) {
-        this.update({ updateAvailable: true });
+        this.reload();
       }
     } catch {
       // The server may be restarting; check again next time.
