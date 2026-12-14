@@ -159,6 +159,8 @@ impl Task {
     /// is given when showing every list.
     fn into_item(self, email: &str, list_id: &str, list_title: Option<&str>) -> SourceItem {
         let notes = self.notes.filter(|n| !n.trim().is_empty());
+        // As they are, even when not shown.
+        let editable_description = notes.clone();
         let assigned_at = self
             .assignment_info
             .as_ref()
@@ -251,6 +253,7 @@ impl Task {
             due_from: None,
             references: refs,
             context: Some(context),
+            editable_description,
         }
     }
 }
@@ -394,13 +397,24 @@ impl TasksClient {
         Ok(())
     }
 
-    /// Creates a task titled `title` in `list`, returning its id.
-    async fn insert(&self, token: &str, list: &str, title: &str) -> anyhow::Result<String> {
+    /// Creates a task titled `title` in `list`, with `notes` if given,
+    /// returning its id.
+    async fn insert(
+        &self,
+        token: &str,
+        list: &str,
+        title: &str,
+        notes: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let mut task = serde_json::json!({ "title": title });
+        if let Some(notes) = notes {
+            task["notes"] = notes.into();
+        }
         let response = self
             .http
             .post(format!("{}/lists/{}/tasks", self.api_url, urlencode(list)))
             .bearer_auth(token)
-            .json(&serde_json::json!({ "title": title }))
+            .json(&task)
             .send()
             .await?;
         let status = response.status();
@@ -553,7 +567,12 @@ impl GoogleTasksSource {
 
     /// Creates a task in the source's list, or the default list when showing
     /// every list. Deadlines can only be set once the task exists.
-    async fn create_task(&self, title: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
+    async fn create_task(
+        &self,
+        title: &str,
+        notes: Option<&str>,
+        deadline: Option<NaiveDate>,
+    ) -> anyhow::Result<()> {
         let client = &self.client;
         let token = client.accounts.access_token(&client.account).await?;
         let list = if self.list == ALL_LISTS {
@@ -561,7 +580,7 @@ impl GoogleTasksSource {
         } else {
             &self.list
         };
-        let task = client.insert(&token, list, title).await?;
+        let task = client.insert(&token, list, title, notes).await?;
         if deadline.is_some() {
             client.set_deadline(&token, &task, deadline).await?;
         }
@@ -615,14 +634,28 @@ impl Source for GoogleTasksSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn rename(&self, item_id: &str, title: &str) -> Result<(), SourceError> {
-        self.patch(item_id, serde_json::json!({ "title": title }))
+    async fn rename(
+        &self,
+        item_id: &str,
+        title: &str,
+        description: Option<&str>,
+    ) -> Result<(), SourceError> {
+        let mut patch = serde_json::json!({ "title": title });
+        if let Some(notes) = description {
+            patch["notes"] = notes.into();
+        }
+        self.patch(item_id, patch)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn create(&self, title: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
-        self.create_task(title, due.map(|due| due.date_naive()))
+    async fn create(
+        &self,
+        title: &str,
+        description: Option<&str>,
+        due: Option<DateTime<Utc>>,
+    ) -> Result<(), SourceError> {
+        self.create_task(title, description, due.map(|due| due.date_naive()))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -792,6 +825,8 @@ mod tests {
         };
         let item = only_links(None);
         assert_eq!(item.description, None);
+        // But they're edited as they are.
+        assert_eq!(item.editable_description.as_deref(), Some(notes));
         // They're still references.
         assert_eq!(
             item.references,
@@ -807,6 +842,11 @@ mod tests {
                 .as_ref()
                 .map(|d| d.summarized.as_str()),
             Some("Work")
+        );
+        // Without the list's name.
+        assert_eq!(
+            only_links(Some("Work")).editable_description.as_deref(),
+            Some(notes)
         );
     }
 

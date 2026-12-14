@@ -35,6 +35,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     actions: [],
     references: [],
     manually_grouped: false,
+    editable_description: null,
     ...fields,
   };
 }

@@ -171,6 +171,7 @@ mod tests {
 
     fn item(references: Vec<Reference>) -> SourceItem {
         SourceItem {
+            editable_description: None,
             id: "1".to_string(),
             kind: ItemKind::Task,
             title: "Item".into(),

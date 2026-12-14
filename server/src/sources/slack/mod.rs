@@ -341,6 +341,7 @@ fn todo_item(
                 references::push(&mut refs, reference);
             }
             SourceItem {
+                editable_description: None,
                 id: String::new(),
                 kind: ItemKind::Task,
                 title: title(&text, "Slack to-do"),
@@ -425,6 +426,7 @@ fn item(message: &Message, done: &str) -> SourceItem {
         references::push(&mut refs, reference);
     }
     SourceItem {
+        editable_description: None,
         id: format!("{}/{}", message.channel_id, message.ts),
         kind: ItemKind::Task,
         title,

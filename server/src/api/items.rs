@@ -247,10 +247,14 @@ pub async fn unqueue_group(
 #[derive(Deserialize)]
 pub struct TitleBody {
     title: String,
+    /// The item's new description (empty to remove it), only used when it's
+    /// renamed in its source.
+    description: Option<String>,
 }
 
 /// Gives a group a title, shown instead of its lead's. A group of one item
-/// whose source can rename it is renamed in the source instead.
+/// whose source can rename it is renamed in the source instead, along with
+/// its description if one is given.
 pub async fn set_title(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
@@ -270,7 +274,7 @@ pub async fn set_title(
                 .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
             running
                 .source
-                .rename(item, title)
+                .rename(item, title, body.description.as_deref().map(str::trim))
                 .await
                 .map_err(|error| ApiError::Upstream(error.to_string()))?;
             // A title of the group's own would hide the new one.
@@ -296,6 +300,7 @@ pub async fn clear_title(
 #[derive(Deserialize)]
 pub struct CreateBody {
     title: String,
+    description: Option<String>,
     due: Option<DateTime<Utc>>,
 }
 
@@ -317,12 +322,17 @@ pub async fn create_item(
     if title.is_empty() {
         return Err(ApiError::BadRequest("a title is required".to_string()));
     }
+    let description = body
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
     let running = ws
         .running(&source)
         .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
     running
         .source
-        .create(title, body.due)
+        .create(title, description, body.due)
         .await
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
     running.handle.refresh().await;

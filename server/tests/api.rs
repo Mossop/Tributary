@@ -89,6 +89,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "actions": [],
                 "references": [],
                 "manually_grouped": false,
+                "editable_description": null,
             }],
             "due": "2026-01-10T00:00:00Z",
             "due_is_default": false,

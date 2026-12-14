@@ -231,6 +231,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         refs.push(references::bugzilla(bug));
     }
     SourceItem {
+        editable_description: None,
         id: format!("D{}", revision.id),
         kind: ItemKind::Patch,
         title: TITLE_BUG_PREFIX

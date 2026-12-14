@@ -281,8 +281,13 @@ export class Store extends EventTarget {
   }
 
   /** Creates an item, throwing if that fails. */
-  async createItem(source: Source, title: string, due: Date | null) {
-    await api.createItem(source.id, title, due);
+  async createItem(
+    source: Source,
+    title: string,
+    description: string | null,
+    due: Date | null,
+  ) {
+    await api.createItem(source.id, title, description, due);
     await this.loadItems();
   }
 
@@ -388,9 +393,10 @@ export class Store extends EventTarget {
     return this.mutate(day ? api.queue(group, day) : api.unqueue(group));
   }
 
-  /** Gives a group a title, or with null clears it. */
-  setTitle(group: Group, title: string | null) {
-    return this.mutate(api.setTitle(group, title));
+  /** Gives a group a title, or with null clears it. `description` is for
+   * an item renamed in its source (see `api.setTitle`). */
+  setTitle(group: Group, title: string | null, description?: string) {
+    return this.mutate(api.setTitle(group, title, description));
   }
 
   joinGroups(group: Group, other: Group) {

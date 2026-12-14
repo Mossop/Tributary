@@ -406,7 +406,10 @@ Tasks.
 Declare what else a type's sources can do with
 `SourceType::with_capabilities`: `EDIT_DUE` (`Source::set_due` changes due
 dates in the source rather than the dashboard overriding them), `CREATE`
-(`Source::create`) and `RENAME` (`Source::rename`). A source can do less
+(`Source::create`, with an optional description) and `RENAME`
+(`Source::rename`, also changing the description when given; set
+`SourceItem::editable_description` to the text the user edits, which
+`description` may show differently). A source can do less
 than its type, e.g. because of its settings, by returning its own from
 `Source::capabilities` (Slack sources showing saved messages can't change
 due dates, but those showing to-dos can).

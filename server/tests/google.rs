@@ -814,7 +814,9 @@ async fn renames_tasks() {
     Mock::given(method("PATCH"))
         .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(header("authorization", "Bearer access-token"))
-        .and(body_json(json!({ "title": "Renamed" })))
+        .and(body_json(
+            json!({ "title": "Renamed", "notes": "New notes" }),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "dDE" })))
         .expect(1)
         .mount(&google)
@@ -832,7 +834,7 @@ async fn renames_tasks() {
         .request(
             Method::PUT,
             &format!("/api/groups/{group}/title"),
-            Some(json!({ "title": " Renamed " })),
+            Some(json!({ "title": " Renamed ", "description": " New notes " })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -968,11 +970,12 @@ async fn removes_due_dates_from_assigned_tasks() {
 
 /// Mocks creating a task titled "New task" in `list`, which gets the id
 /// `dDQ` (`t4` base64 encoded).
-async fn mock_insert_task(google: &MockServer, list: &str) {
+/// Mocks creating a task in `list`, with the body `task`.
+async fn mock_insert_task(google: &MockServer, list: &str, task: Value) {
     Mock::given(method("POST"))
         .and(path(format!("/tasks/v1/lists/{list}/tasks")))
         .and(header("authorization", "Bearer access-token"))
-        .and(body_json(json!({ "title": "New task" })))
+        .and(body_json(task))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "dDQ" })))
         .expect(1)
         .mount(google)
@@ -986,7 +989,12 @@ async fn creates_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    mock_insert_task(&google, "inbox").await;
+    mock_insert_task(
+        &google,
+        "inbox",
+        json!({ "title": "New task", "notes": "Some notes" }),
+    )
+    .await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
@@ -996,7 +1004,7 @@ async fn creates_tasks() {
         .request(
             Method::POST,
             &format!("/api/sources/{source}/items"),
-            Some(json!({ "title": " New task ", "due": null })),
+            Some(json!({ "title": " New task ", "description": " Some notes ", "due": null })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -1012,7 +1020,7 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
     mock_refresh(&google).await;
     mock_lists(&google).await;
     mock_tasks(&google).await;
-    mock_insert_task(&google, "@default").await;
+    mock_insert_task(&google, "@default", json!({ "title": "New task" })).await;
     mock_update_task(
         &google,
         json!({ "taskId": "t4", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
@@ -1025,7 +1033,8 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
         .request(
             Method::POST,
             &format!("/api/sources/{source}/items"),
-            Some(json!({ "title": "New task", "due": "2026-03-04T12:00:00Z" })),
+            // A blank description is none.
+            Some(json!({ "title": "New task", "description": " ", "due": "2026-03-04T12:00:00Z" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");

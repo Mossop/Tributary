@@ -164,6 +164,9 @@ export interface Item {
   references: Reference[];
   /** Whether the user grouped it with others by hand. */
   manually_grouped: boolean;
+  /** The description as it's edited, if its source can change it when
+   * renaming (`description` may show it differently). */
+  editable_description: string | null;
 }
 
 /** Items that share references, shown as one row, along with the user's
@@ -313,12 +316,22 @@ export function unqueue(group: Group) {
   return request<void>("DELETE", `${groupPath(group)}/queue`);
 }
 
-/** Gives a group a title, or with null clears it so it shows its lead's. */
-export function setTitle(group: Group, title: string | null) {
+/** Gives a group a title, or with null clears it so it shows its lead's.
+ * An item alone in its group whose source can rename it is renamed in the
+ * source instead, and given `description` if there is one (empty removes
+ * it). */
+export function setTitle(
+  group: Group,
+  title: string | null,
+  description?: string,
+) {
   if (title == null) {
     return request<void>("DELETE", `${groupPath(group)}/title`);
   }
-  return request<void>("PUT", `${groupPath(group)}/title`, { title });
+  return request<void>("PUT", `${groupPath(group)}/title`, {
+    title,
+    description,
+  });
 }
 
 /** Groups another group's items with a group's by hand. */
@@ -446,9 +459,15 @@ export function deleteSource(id: string) {
 
 /** Creates an item in a source with the `create` capability, resolving once
  * the source has been refreshed. */
-export function createItem(source: string, title: string, due: Date | null) {
+export function createItem(
+  source: string,
+  title: string,
+  description: string | null,
+  due: Date | null,
+) {
   return request<void>("POST", `${sourcePath(source)}/items`, {
     title,
+    description,
     due: due?.toISOString() ?? null,
   });
 }

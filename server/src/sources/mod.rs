@@ -204,6 +204,11 @@ pub struct SourceItem {
     /// what the user has to do.
     #[serde(default)]
     pub context: Option<String>,
+    /// The description as the user edits it, for sources that can change it
+    /// when renaming ([`Source::rename`]), e.g. a Google task's notes, which
+    /// `description` may show differently.
+    #[serde(default)]
+    pub editable_description: Option<String>,
 }
 
 /// Something that can be done to an item directly from the dashboard.
@@ -273,19 +278,30 @@ pub trait Source: Send + Sync {
         ))
     }
 
-    /// Changes an item's title in the source itself. Only called for types
+    /// Changes an item's title in the source itself, and its description
+    /// if `description` is given (empty to remove it). Only called for types
     /// with [`Capabilities::RENAME`], for items alone in their group; others
     /// get the group's title instead. The source is refreshed afterwards.
-    async fn rename(&self, _item_id: &str, _title: &str) -> Result<(), SourceError> {
+    async fn rename(
+        &self,
+        _item_id: &str,
+        _title: &str,
+        _description: Option<&str>,
+    ) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source can't rename items".to_string(),
         ))
     }
 
-    /// Creates an item titled `title`, due on `due` if given. Only called for
-    /// types with [`Capabilities::CREATE`]. The source is refreshed
-    /// afterwards.
-    async fn create(&self, _title: &str, _due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+    /// Creates an item titled `title`, described by `description` and due
+    /// on `due` if given. Only called for types with
+    /// [`Capabilities::CREATE`]. The source is refreshed afterwards.
+    async fn create(
+        &self,
+        _title: &str,
+        _description: Option<&str>,
+        _due: Option<DateTime<Utc>>,
+    ) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source can't create items".to_string(),
         ))
@@ -302,7 +318,8 @@ impl Capabilities {
     pub const EDIT_DUE: Self = Self(1);
     /// Items can be created from the dashboard ([`Source::create`]).
     pub const CREATE: Self = Self(2);
-    /// Items can be renamed in the source ([`Source::rename`]).
+    /// Items can be renamed, and their descriptions changed, in the source
+    /// ([`Source::rename`]).
     pub const RENAME: Self = Self(4);
 
     /// Each capability with the name the API gives it.

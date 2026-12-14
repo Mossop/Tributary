@@ -98,6 +98,7 @@ pub fn time(day: u32) -> DateTime<Utc> {
 
 pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
     SourceItem {
+        editable_description: None,
         id: id.to_string(),
         kind: ItemKind::Task,
         title: format!("Item {id}").into(),

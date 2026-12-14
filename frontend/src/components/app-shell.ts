@@ -374,7 +374,8 @@ export class AppShell extends LitElement {
           this.state.sources
             .find((s) => s.id == group.items[0].source_id)
             ?.capabilities.includes("rename");
-        let title = await this.titleDialog.pick(
+        let description = group.items[0].editable_description ?? "";
+        let picked = await this.titleDialog.pick(
           group.title ?? (inSource ? lead : ""),
           fallback,
           inSource
@@ -382,8 +383,16 @@ export class AppShell extends LitElement {
             : fallback == lead
               ? "Leave empty to use the item's own title."
               : "Leave empty to use the generated title.",
+          // Only an item renamed in its source has a description to change.
+          inSource ? description : null,
         );
-        if (title == null) {
+        if (picked == null) {
+          break;
+        }
+        let { title } = picked;
+        if (picked.description != null && picked.description != description) {
+          // Changed in the source along with the title, its own if empty.
+          await this.store.setTitle(group, title || lead, picked.description);
           break;
         }
         // Empty, or the fallback, follows the fallback again.
@@ -605,8 +614,8 @@ export class AppShell extends LitElement {
       return nothing;
     }
     let create = (source: Source) =>
-      this.createDialog.show(source, (title, due) =>
-        this.store.createItem(source, title, due),
+      this.createDialog.show(source, (title, description, due) =>
+        this.store.createItem(source, title, description, due),
       );
     if (sources.length == 1) {
       return html`<wa-button

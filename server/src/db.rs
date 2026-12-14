@@ -67,6 +67,8 @@ pub struct Item {
     pub references: Vec<Described>,
     /// Whether the user grouped the item with others by hand.
     pub manually_grouped: bool,
+    /// The description as the user edits it, if its source can change it.
+    pub editable_description: Option<String>,
 }
 
 /// Items that share references (see [`groups`]), along with the user's state
@@ -115,6 +117,7 @@ struct ItemRow {
     actions: String,
     refs: String,
     manually_grouped: bool,
+    editable_description: Option<String>,
     group_id: i64,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
@@ -168,6 +171,7 @@ impl ItemRow {
                 })
                 .collect(),
             manually_grouped: row.manually_grouped,
+            editable_description: row.editable_description,
         }
     }
 }
@@ -327,6 +331,7 @@ pub async fn list_groups(
                EXISTS (
                    SELECT 1 FROM manual_links l WHERE l.a = i.url OR l.b = i.url
                ) AS manually_grouped,
+               i.editable_description,
                m.group_id,
                g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for,
                g.title AS group_title, g.summary
@@ -553,9 +558,9 @@ pub async fn replace_items(
             INSERT OR REPLACE INTO items
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
                  actions, refs, due_is_default, context, title_original, title_summarizable,
-                 description_original, description_summarizable)
+                 description_original, description_summarizable, editable_description)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18)
+                    ?18, ?19)
             "#,
         )
         .bind(source_id)
@@ -580,6 +585,7 @@ pub async fn replace_items(
                 .as_ref()
                 .is_some_and(|d| d.needs_summarizing),
         )
+        .bind(&item.editable_description)
         .execute(&mut *tx)
         .await?;
     }
@@ -746,6 +752,7 @@ mod tests {
 
     fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         SourceItem {
+            editable_description: None,
             id: id.to_string(),
             kind: ItemKind::Task,
             title: format!("Item {id}").into(),

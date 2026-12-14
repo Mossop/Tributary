@@ -180,7 +180,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
   Google Tasks) and sets the override only if some member's source can't.
   `set_title` renames a group of one item in its source if it can
-  (`RENAME`: Google Tasks), clearing the group's title; other groups,
+  (`RENAME`: Google Tasks), clearing the group's title, and changes its
+  description if one is given (`SourceItem.editable_description`, the
+  text to edit, e.g. a task's raw notes, which `description` may show
+  differently; the rename dialog only asks for it then); other groups,
   including any of several items, get the title instead.
   Items grouped by hand are pairs of URLs in `manual_links` (`a` < `b`),
   connected as if they shared a reference. `join` stores a pair for every
@@ -325,7 +328,7 @@ frontend in `frontend/`. See README.md for features and configuration.
 ## Scope notes
 
 - Creating items: source types with `Capabilities::CREATE` implement
-  `Source::create` (title, optional due date), called by `POST
+  `Source::create` (title, optional description and due date), called by `POST
   /api/sources/{source}/items`, which refreshes the source before
   responding. Only Google Tasks can (into its list, or `@default` when it
   shows every list; the deadline is set through MCP afterwards, as REST
