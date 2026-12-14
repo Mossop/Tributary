@@ -16,6 +16,7 @@ use crate::events::Events;
 use crate::google::GoogleClient;
 use crate::scheduler::{Schedule, SourceHandle};
 use crate::settings::SourceRecord;
+use crate::short_links::ShortLinks;
 use crate::sources::{Capabilities, Registry, Source, SourceContext};
 
 pub mod accounts;
@@ -31,6 +32,7 @@ pub mod groups;
 pub mod mcp;
 pub mod scheduler;
 pub mod settings;
+pub mod short_links;
 pub mod sources;
 pub mod summaries;
 
@@ -56,6 +58,8 @@ pub struct Workspace {
     pub accounts: Arc<Accounts>,
     /// Looks up Drive files items refer to, if Google is configured.
     drive: Option<Arc<Drive>>,
+    /// Resolves links to link shorteners in items' references.
+    short_links: Arc<ShortLinks>,
     running: Mutex<HashMap<String, RunningSource>>,
     /// Set to true when the server is shutting down.
     shutdown: watch::Sender<bool>,
@@ -85,6 +89,7 @@ impl Workspace {
         }
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let drive = Drive::new(accounts.clone()).map(Arc::new);
+        let short_links = Arc::new(ShortLinks::new(pool.clone()));
         let workspace = Arc::new(Self {
             config,
             pool,
@@ -93,6 +98,7 @@ impl Workspace {
             registry,
             accounts,
             drive,
+            short_links,
             running: Mutex::new(HashMap::new()),
             shutdown: watch::Sender::new(false),
         });
@@ -153,6 +159,7 @@ impl Workspace {
                         self.events.clone(),
                         self.activity.clone(),
                         self.drive.clone(),
+                        self.short_links.clone(),
                     ),
                 };
                 self.running

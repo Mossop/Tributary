@@ -12,7 +12,11 @@
 //! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
 //! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
 //! links to those, so they only refer to the items themselves. Any other web
-//! link is `web` `<URL without its fragment>`.
+//! link is `web` `<URL without its fragment>`. Links to link shorteners
+//! (`SHORTENERS`) are resolved after each fetch (see
+//! [`crate::short_links`]) and replaced with what they lead to;
+//! `known_in_text` finds them as `short_link`s, kept only if they lead to a
+//! known place.
 //! Known references also have a human readable name and a URL. Drive files'
 //! names and icons are looked up (see [`crate::drive`]), so describing them
 //! starts with generic ones.
@@ -33,6 +37,20 @@ const DRIVE_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/dri
 const WEB: &str = "web";
 const SLACK: &str = "slack";
 const SLACK_CHANNEL: &str = "slack_channel";
+/// A link to a shortener found by `known_in_text`, which is kept only if it
+/// leads to a known place. Never stored.
+const SHORT_LINK: &str = "short_link";
+/// Link shorteners' hosts, also matching their subdomains. `gle` is
+/// Google's top level domain (`forms.gle`, `meet.gle`).
+pub const SHORTENERS: [&str; 7] = [
+    "bit.ly",
+    "mzl.la",
+    "goo.gl",
+    "gle",
+    "t.co",
+    "tinyurl.com",
+    "ow.ly",
+];
 /// Punctuation that ends a web link in text more likely belongs to the text.
 const TRAILING: [char; 9] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*'];
 
@@ -154,6 +172,28 @@ impl Reference {
         }
     }
 
+    /// The link if it's to one of `shorteners` (as `SHORTENERS`), to be
+    /// resolved.
+    pub fn short_link(&self, shorteners: &[impl AsRef<str>]) -> Option<&str> {
+        if self.source != WEB && self.source != SHORT_LINK {
+            return None;
+        }
+        let (_, host) = self.web_origin()?;
+        is_shortened(host, shorteners).then_some(self.id.as_str())
+    }
+
+    /// Replaces a link to a shortener with a reference to `target`, where it
+    /// leads, if it's known. A web link to a shortener is otherwise kept, as
+    /// a web link to `target` if there is one; a `short_link` is dropped.
+    pub fn resolve(self, target: Option<&str>) -> Option<Reference> {
+        match (self.source.as_str(), target) {
+            (WEB, Some(target)) => Some(in_text(target).into_iter().next().unwrap_or(self)),
+            (SHORT_LINK, Some(target)) => known_in_text(target).into_iter().next(),
+            (SHORT_LINK, None) => None,
+            _ => Some(self),
+        }
+    }
+
     /// The id of the Google Drive file it refers to, if it does.
     pub fn drive_file(&self) -> Option<&str> {
         (self.source == DRIVE).then_some(self.id.as_str())
@@ -187,6 +227,22 @@ pub fn web(link: &str) -> Option<Reference> {
         ),
     );
     reference.web_origin().is_some().then_some(reference)
+}
+
+/// Whether `host` (with any port) is one of `shorteners` or a subdomain of
+/// one.
+pub fn is_shortened(host: &str, shorteners: &[impl AsRef<str>]) -> bool {
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+    shorteners.iter().any(|shortener| {
+        let shortener = shortener.as_ref();
+        host.eq_ignore_ascii_case(shortener)
+            || host
+                .len()
+                .checked_sub(shortener.len() + 1)
+                .is_some_and(|dot| {
+                    host.as_bytes()[dot] == b'.' && host[dot + 1..].eq_ignore_ascii_case(shortener)
+                })
+    })
 }
 
 /// A Slack message in `channel`, by its `ts` (`<seconds>.<micros>`).
@@ -303,7 +359,8 @@ pub fn in_text(text: &str) -> Vec<Reference> {
 }
 
 /// Only links to known places in free text, e.g. an email's, where other
-/// web links would be too many.
+/// web links would be too many, and links to shorteners as `short_link`s,
+/// which are resolved and kept only if they lead to known places.
 pub fn known_in_text(text: &str) -> Vec<Reference> {
     links(text, false)
 }
@@ -362,15 +419,21 @@ fn links(text: &str, web_links: bool) -> Vec<Reference> {
         found.push((c.get(0).unwrap().range(), slack_channel(&channel)));
     }
     let known = found.len();
-    let web_links = web_links.then(|| WEB_URL.captures_iter(text));
-    for c in web_links.into_iter().flatten() {
+    for c in WEB_URL.captures_iter(text) {
         let link = c.get(1).unwrap();
         let overlaps = found[..known]
             .iter()
             .any(|(range, _)| range.start < link.end() && link.start() < range.end);
-        if !overlaps && let Some(reference) = web(link.as_str()) {
-            found.push((link.range(), reference));
+        let Some(mut reference) = web(link.as_str()).filter(|_| !overlaps) else {
+            continue;
+        };
+        if !web_links {
+            if reference.short_link(&SHORTENERS).is_none() {
+                continue;
+            }
+            reference.source = SHORT_LINK.to_string();
         }
+        found.push((link.range(), reference));
     }
     found.sort_by_key(|(range, _)| range.start);
     let mut references = Vec::new();
@@ -588,6 +651,54 @@ mod tests {
             known_in_text("https://example.com https://bugzil.la/1 https://example.org/x"),
             [bugzilla(1)]
         );
+        // Except links to shorteners, which might lead to known places.
+        assert_eq!(
+            known_in_text("https://example.com https://mzl.la/abc"),
+            [Reference::new(SHORT_LINK, "https://mzl.la/abc".to_string())]
+        );
+    }
+
+    #[test]
+    fn spots_shorteners() {
+        for host in [
+            "bit.ly",
+            "Bit.LY",
+            "forms.gle",
+            "maps.app.goo.gl",
+            "t.co:443",
+        ] {
+            assert!(is_shortened(host, &SHORTENERS), "{host}");
+        }
+        for host in ["notbit.ly", "gle.example", "example.com", "bugzil.la"] {
+            assert!(!is_shortened(host, &SHORTENERS), "{host}");
+        }
+        assert_eq!(
+            web_link("https://bit.ly/x").short_link(&SHORTENERS),
+            Some("https://bit.ly/x")
+        );
+        assert_eq!(
+            web_link("https://example.com/x").short_link(&SHORTENERS),
+            None
+        );
+        assert_eq!(bugzilla(1).short_link(&SHORTENERS), None);
+    }
+
+    #[test]
+    fn resolves_short_links() {
+        let short = web_link("https://bit.ly/x");
+        let candidate = Reference::new(SHORT_LINK, short.id.clone());
+        let bug = Some("https://bugzilla.mozilla.org/show_bug.cgi?id=5");
+        let page = Some("https://example.com/page#top");
+        assert_eq!(short.clone().resolve(bug), Some(bugzilla(5)));
+        assert_eq!(
+            short.clone().resolve(page),
+            Some(web_link("https://example.com/page"))
+        );
+        assert_eq!(short.clone().resolve(None), Some(short));
+        assert_eq!(candidate.clone().resolve(bug), Some(bugzilla(5)));
+        assert_eq!(candidate.clone().resolve(page), None);
+        assert_eq!(candidate.resolve(None), None);
+        assert_eq!(bugzilla(1).resolve(page), Some(bugzilla(1)));
     }
 
     #[test]

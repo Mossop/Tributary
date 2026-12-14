@@ -139,6 +139,16 @@ frontend in `frontend/`. See README.md for features and configuration.
   other failures aren't, so they're retried next fetch. `list_items`
   describes `google_drive` references from it, falling back to "Google
   Drive file" and an `open?id=` link.
+- `short_links.rs` — resolves `web` references to link shorteners
+  (`references::SHORTENERS`: bit.ly, mzl.la, goo.gl, `*.gle` etc.) after
+  each fetch, before the Drive lookup: HEAD requests without automatic
+  redirects, followed until one leads away from the shorteners (not to the
+  final address, which for a private Doc is a sign in page). The target goes
+  through `in_text` again, so it becomes a known reference if it can. Gmail's
+  `known_in_text` finds shortened links as `short_link` references, which
+  are dropped unless they lead to a known place, and never stored. Targets,
+  or NULL when there was no redirect, are kept in `short_links` for a week;
+  failures aren't, so they're retried next fetch.
 - `db.rs` — items, groups and source status (sqlx runtime queries; sqlx
   0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
   one per schema change and never edit existing ones. Timestamps are epoch

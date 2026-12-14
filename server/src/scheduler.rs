@@ -22,6 +22,7 @@ use crate::db;
 use crate::drive::Drive;
 use crate::due::DefaultDue;
 use crate::events::{Event, Events};
+use crate::short_links::ShortLinks;
 use crate::sources::Source;
 
 struct Request {
@@ -86,8 +87,9 @@ pub struct Schedule {
     pub default_due: Option<DefaultDue>,
 }
 
-/// Spawns the polling task for a source. With `drive`, the Drive files its
-/// items refer to are looked up before they're stored.
+/// Spawns the polling task for a source. Links to shorteners in its items'
+/// references are resolved before they're stored, and with `drive`, the
+/// Drive files they refer to are looked up.
 pub fn spawn(
     schedule: Schedule,
     source: Arc<dyn Source>,
@@ -95,6 +97,7 @@ pub fn spawn(
     events: Events,
     activity: Arc<Activity>,
     drive: Option<Arc<Drive>>,
+    short_links: Arc<ShortLinks>,
 ) -> SourceHandle {
     let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
 
@@ -109,6 +112,10 @@ pub fn spawn(
             }
 
             let mut result = fetch(id, source.as_ref()).await;
+            // First, as links may lead to Drive files.
+            if let Ok(items) = &mut result {
+                short_links.resolve(items, Utc::now()).await;
+            }
             if let (Ok(items), Some(drive)) = (&result, &drive) {
                 drive
                     .look_up(items, source.google_account(), Utc::now())

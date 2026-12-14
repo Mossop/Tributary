@@ -458,7 +458,10 @@ site's `/favicon.ico`, or a generic icon if that fails to load).
 `references::in_text` finds them as links in free text, converting links
 to the same id whatever their form (a Slack message's on any workspace's
 host or the app's, with or without a reply's `thread_ts`), and
-`references::known_in_text` all but `web` ones. Drive files' names
+`references::known_in_text` all but `web` ones. Links to link shorteners
+(bit.ly, mzl.la, forms.gle and others) are resolved after each fetch
+(`server/src/short_links.rs`) to where they lead, so they match other
+links there; `known_in_text` keeps them only if they lead to a known place. Drive files' names
 and icons are looked up after each fetch (`server/src/drive.rs`), with the
 source's Google account first (`Source::google_account`) and then any
 other. Currently:

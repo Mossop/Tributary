@@ -225,6 +225,55 @@ pub async fn save_drive_file(
     Ok(())
 }
 
+/// Which of the short links `urls` were resolved after `since`.
+pub async fn short_links_checked_since(
+    pool: &SqlitePool,
+    urls: &[&str],
+    since: DateTime<Utc>,
+) -> sqlx::Result<HashSet<String>> {
+    let urls = serde_json::to_string(urls).expect("urls serialize");
+    let checked: Vec<String> = sqlx::query_scalar(
+        "SELECT url FROM short_links
+         WHERE url IN (SELECT value FROM json_each(?1)) AND checked > ?2",
+    )
+    .bind(urls)
+    .bind(to_ms(since))
+    .fetch_all(pool)
+    .await?;
+    Ok(checked.into_iter().collect())
+}
+
+/// Records where the short link `url` leads: `None` if it didn't redirect.
+pub async fn save_short_link(
+    pool: &SqlitePool,
+    url: &str,
+    target: Option<&str>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO short_links (url, target, checked) VALUES (?1, ?2, ?3)")
+        .bind(url)
+        .bind(target)
+        .bind(to_ms(now))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Where the short links among `urls` that were resolved lead.
+pub async fn short_link_targets(
+    pool: &SqlitePool,
+    urls: &[&str],
+) -> sqlx::Result<HashMap<String, Option<String>>> {
+    let urls = serde_json::to_string(urls).expect("urls serialize");
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT url, target FROM short_links WHERE url IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(urls)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// The Drive files among `ids` that were found.
 async fn drive_files(pool: &SqlitePool, ids: &[&str]) -> sqlx::Result<HashMap<String, DriveFile>> {
     let ids = serde_json::to_string(ids).expect("ids serialize");
