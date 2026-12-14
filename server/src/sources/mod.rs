@@ -80,13 +80,93 @@ impl ItemKind {
 /// at once, to be quick without tripping services' rate limits.
 pub(crate) const ITEM_REQUESTS: usize = 8;
 
+/// An item's title or description, which the model may rewrite (see
+/// [`crate::summaries`]) from fuller source text when the text a source can
+/// show directly is poor, e.g. an email's snippet or a Slack message's first
+/// line.
+///
+/// Deserializes from a plain string too, as one that needs no summarizing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SummarizableStringRepr")]
+pub struct SummarizableString {
+    /// The source text the model works from.
+    pub original: String,
+    /// What the source shows until the model has written something, or
+    /// without a model.
+    pub summarized: String,
+    /// Whether the model should write what's shown from `original`. It's
+    /// written again whenever anything it's told changes.
+    pub needs_summarizing: bool,
+}
+
+/// Originals are cut to this many characters, which is plenty for the
+/// model and keeps long emails out of the database.
+const MAX_ORIGINAL: usize = 2000;
+
+impl SummarizableString {
+    /// Text the model should rewrite from `original` (cut to
+    /// [`MAX_ORIGINAL`] characters), showing `fallback` until it has.
+    pub fn summarize(original: &str, fallback: impl Into<String>) -> Self {
+        Self {
+            original: original.trim().chars().take(MAX_ORIGINAL).collect(),
+            summarized: fallback.into(),
+            needs_summarizing: true,
+        }
+    }
+}
+
+/// Text shown as it is.
+impl From<String> for SummarizableString {
+    fn from(text: String) -> Self {
+        Self {
+            original: text.clone(),
+            summarized: text,
+            needs_summarizing: false,
+        }
+    }
+}
+
+impl From<&str> for SummarizableString {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SummarizableStringRepr {
+    Plain(String),
+    Full {
+        original: String,
+        summarized: String,
+        needs_summarizing: bool,
+    },
+}
+
+impl From<SummarizableStringRepr> for SummarizableString {
+    fn from(repr: SummarizableStringRepr) -> Self {
+        match repr {
+            SummarizableStringRepr::Plain(text) => text.into(),
+            SummarizableStringRepr::Full {
+                original,
+                summarized,
+                needs_summarizing,
+            } => Self {
+                original,
+                summarized,
+                needs_summarizing,
+            },
+        }
+    }
+}
+
 /// An item produced by a source.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceItem {
     /// Identifier, unique within the source and stable across fetches.
     pub id: String,
     pub kind: ItemKind,
-    pub title: String,
+    pub title: SummarizableString,
     /// Where to view the full details of the item. It identifies the item,
     /// so it must be unique to it (see the README).
     pub url: String,
@@ -103,7 +183,7 @@ pub struct SourceItem {
     #[serde(default)]
     pub created: Option<DateTime<Utc>>,
     #[serde(default)]
-    pub description: Option<String>,
+    pub description: Option<SummarizableString>,
     #[serde(default)]
     pub due: Option<DateTime<Utc>>,
     /// Quick actions offered for this item, performed by [`Source::perform`].

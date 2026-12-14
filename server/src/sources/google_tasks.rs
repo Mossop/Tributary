@@ -220,14 +220,14 @@ impl Task {
             // Completing a task needs its list.
             id: format!("{list_id}/{}", self.id),
             kind: ItemKind::Task,
-            title,
+            title: title.into(),
             link: Some(google::account_chooser(email, &link)),
             url,
             icon: None,
             modified: self.updated,
             // The Tasks API doesn't say when tasks were created.
             created: None,
-            description,
+            description: description.map(Into::into),
             // Deadlines and due dates are dates. Midday UTC is that date in
             // practically every time zone.
             due: date.map(|date| {
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(item.actions.len(), 2);
         assert_eq!(item.actions[0].id, "complete");
         assert_eq!(item.actions[1].id, "delete");
-        assert_eq!(item.title, "Buy milk");
+        assert_eq!(item.title.summarized, "Buy milk");
         assert_eq!(item.url, "https://tasks.google.com/task/t1");
         assert_eq!(
             item.link.as_deref(),
@@ -673,7 +673,10 @@ mod tests {
                  &continue=https%3A%2F%2Ftasks.google.com%2Ftask%2Ft1"
             )
         );
-        assert_eq!(item.description.as_deref(), Some("Semi-skimmed"));
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("Semi-skimmed")
+        );
         assert_eq!(
             item.context.as_deref(),
             Some("The user has a task \"Buy milk\": Semi-skimmed")
@@ -731,15 +734,21 @@ mod tests {
             "updated": "2026-11-20T10:00:00Z",
         });
         let item = task(json.clone()).into_item("me@example.com", "shop", Some("Groceries"));
-        assert_eq!(item.title, "(No title)");
-        assert_eq!(item.description.as_deref(), Some("Groceries"));
+        assert_eq!(item.title.summarized, "(No title)");
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("Groceries")
+        );
         assert_eq!(item.url, "https://tasks.google.com/#t1");
         assert_eq!(item.due, None);
 
         let mut with_notes = json;
         with_notes["notes"] = "Some notes".into();
         let item = task(with_notes).into_item("me@example.com", "shop", Some("Groceries"));
-        assert_eq!(item.description.as_deref(), Some("Groceries · Some notes"));
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("Groceries · Some notes")
+        );
         assert_eq!(
             item.context.as_deref(),
             Some("The user has a task \"(No title)\" in their list \"Groceries\": Some notes")
@@ -764,7 +773,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            item.description.as_deref(),
+            item.description.as_ref().map(|d| d.summarized.as_str()),
             Some("For https://bugzilla.mozilla.org/show_bug.cgi?id=42")
         );
     }
@@ -793,7 +802,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            only_links(Some("Work")).description.as_deref(),
+            only_links(Some("Work"))
+                .description
+                .as_ref()
+                .map(|d| d.summarized.as_str()),
             Some("Work")
         );
     }

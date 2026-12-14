@@ -178,19 +178,38 @@ frontend in `frontend/`. See README.md for features and configuration.
   group dropped on, so it stays in that group's section, and its title if
   it has one.
   Pairs with URLs no longer stored are deleted when regrouping.
-- `summaries.rs` — titles for groups of several items, written by an LLM
-  (`[summaries]`: an OpenAI-compatible chat completions URL and model; off
-  when unset). A background task subscribed to `Events` runs a pass after
-  each event: groups with more than one member whose members' URLs and
-  contexts (every copy's, as JSON `[url, context]` pairs) differ from
-  `groups.summary_of` are summarized one at a time and
-  `summary`/`summary_of` stored, followed by `GroupStateChanged`. Each item
-  is a prompt line from `SourceItem.context`, a sentence each source writes
-  saying why the item needs the user (stored in `items.context`), falling
-  back to kind, title and description. The system message is
-  `server/src/prompt.txt` (`include_str!`, so edits need a rebuild and
-  don't remake stored summaries). A failure ends the pass; the next event
-  retries.
+- `summaries.rs` — text written by an LLM (`[summaries]`: an
+  OpenAI-compatible chat completions URL and model; off when unset): titles
+  for groups of several items, and item titles and descriptions. The
+  `Summarizer` API (`group_title`, `item_title`, `item_description`) builds
+  the whole request and looks its SHA-256 hash up in `generated`: a hit
+  returns what was written before (refreshing `used`), a miss asks the
+  model and stores the result (`None`, stored as NULL, for an empty reply,
+  so the caller keeps its text). Anything changing the request (the
+  item text, the instructions, the model) makes a new one. Entries unused
+  for 24 hours (`KEEP`) are deleted at the end of each pass. A
+  background task subscribed to `Events` runs a pass after each event,
+  asking for every summarizable item field, then every group of more than
+  one member, one request at a time, and storing what differs from what's
+  shown (`SourceUpdated` for items, `GroupStateChanged` for groups); hits
+  are quick, so each pass checks everything. A failure ends the pass; the
+  next event retries.
+  Group prompt lines come from `SourceItem.context`, a sentence each source
+  writes saying why the item needs the user (stored in `items.context`),
+  falling back to kind, title and description; the system message is
+  `server/src/prompts/group_titles.txt`. `SourceItem.title`/`description`
+  are `SummarizableString`s (`original`, `summarized` the source's fallback,
+  `needs_summarizing` the source asking for it; plain text converts with
+  `.into()`, and `SummarizableString::summarize` caps `original` at 2000
+  characters). Gmail descriptions (from the latest message's text, its
+  plain part or else its HTML stripped) and Slack titles longer than their
+  first line use them. `items` stores what's shown in `title`/`description`
+  beside `*_original` and `*_summarizable`; `replace_items` keeps what was
+  shown for a field summarizable before and now, so the model's text stays
+  until a pass replaces it. The model gets the source type, kind and
+  original title and description (prompts in `server/src/prompts/`); a
+  result is stored only if the original is unchanged. Prompts are
+  `include_str!`, so edits need a rebuild.
   Summaries aren't `GroupState`, so merges and splits start without one. The
   frontend shows the user's `title`, else the summary when the group shows
   several items (`groups.ts` `defaultTitle`), else the lead's.

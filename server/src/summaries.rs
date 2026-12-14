@@ -1,31 +1,45 @@
-//! Titles for groups of several items, written by an LLM from all of their
-//! items, so a group shows what the work is rather than its lead's title.
+//! Text written by an LLM: titles for groups of several items, so a group
+//! shows what the work is rather than its lead's title, and item titles and
+//! descriptions where sources can't show useful ones themselves
+//! ([`SummarizableString`]), e.g. an email's description from its latest
+//! message.
 //!
 //! The model is served by an OpenAI-compatible chat completions API (Ollama,
-//! llama.cpp's `llama-server`), configured in `[summaries]`. Each item is
-//! described by its source's [`SourceItem::context`], saying why it needs
-//! the user. A summary is stored with the URLs and contexts of the items it
-//! was made from (`summary_of`) and made again whenever they change, e.g.
-//! when an item joins the group or a revision is accepted. Summaries are
-//! made one at a time in
-//! the background, after any event (a fetch, a join), so they never hold up
-//! storing items. A title the user gave the group is shown instead.
+//! llama.cpp's `llama-server`), configured in `[summaries]`. [`Summarizer`]
+//! builds each request from what the model should be told, and stores what
+//! the model wrote by a hash of the whole request (model, instructions and
+//! message) in `generated`, so a request is only made once. Anything that
+//! changes what the model is told, including the instructions, makes a new
+//! request. Entries unused for [`KEEP`] are deleted.
+//!
+//! Each group item is described by its source's [`SourceItem::context`],
+//! saying why it needs the user. Text is written one request at a time in
+//! the background, after any event (a fetch, a join), so it never holds up
+//! storing items: each pass asks for every item's and group's text, which
+//! is quick for those already written, and stores what changed. A title the
+//! user gave a group is shown instead of its summary.
 
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, SqlitePool};
+use tokio::sync::broadcast::WeakSender;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::{info, warn};
 
 use crate::config::SummariesConfig;
 use crate::events::{Event, Events};
 #[cfg(doc)]
-use crate::sources::SourceItem;
+use crate::sources::{SourceItem, SummarizableString};
 
 /// How long the model gets to answer. It's on a CPU, so be generous.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long what the model wrote is kept after it was last asked for.
+const KEEP: chrono::TimeDelta = chrono::TimeDelta::hours(24);
 
 /// At most this many of a group's items are described to the model.
 const MAX_ITEMS: usize = 20;
@@ -33,21 +47,51 @@ const MAX_ITEMS: usize = 20;
 /// Contexts and descriptions are cut to this many characters.
 const MAX_DESCRIPTION: usize = 300;
 
-/// Summaries are cut to this many characters.
+/// Group summaries and item titles are cut to this many characters.
 const MAX_SUMMARY: usize = 120;
 
-const INSTRUCTIONS: &str = include_str!("prompt.txt");
+/// Item descriptions the model writes are cut to this many characters.
+const MAX_ITEM_DESCRIPTION: usize = 250;
 
-/// An item as the model is told about it.
+const GROUP_INSTRUCTIONS: &str = include_str!("prompts/group_titles.txt");
+const TITLE_INSTRUCTIONS: &str = include_str!("prompts/title.txt");
+const DESCRIPTION_INSTRUCTIONS: &str = include_str!("prompts/description.txt");
+
+/// A group's item as the model is told about it.
 #[derive(Debug, FromRow)]
-struct Item {
+struct GroupItem {
     kind: String,
     title: String,
     description: Option<String>,
     context: Option<String>,
 }
 
-/// Starts making summaries in the background. It stops when every sender of
+/// An item as the model is told about it when writing its title or
+/// description.
+#[derive(Debug, FromRow)]
+struct ItemText {
+    source_type: Option<String>,
+    kind: String,
+    /// The original title.
+    title: String,
+    /// The original description.
+    description: Option<String>,
+}
+
+/// An item with a title or description the model writes.
+#[derive(Debug, FromRow)]
+struct SummarizableItem {
+    source_id: String,
+    item_id: String,
+    #[sqlx(flatten)]
+    text: ItemText,
+    shown_title: String,
+    title_summarizable: bool,
+    shown_description: Option<String>,
+    description_summarizable: bool,
+}
+
+/// Starts writing text in the background. It stops when every sender of
 /// `events` has been dropped.
 pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
     let mut rx = events.subscribe();
@@ -63,8 +107,8 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
     };
     tokio::spawn(async move {
         loop {
-            if let Err(error) = summarizer.pass(&events).await {
-                warn!(%error, "failed to summarize groups");
+            if let Err(error) = pass(&summarizer, &events, Utc::now()).await {
+                warn!(%error, "failed to summarize");
             }
             match rx.recv().await {
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -76,6 +120,137 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
     });
 }
 
+/// Brings every summarizable item's title and description, then every
+/// group's summary, up to date, stopping at the first failure, then forgets
+/// what the model wrote that wasn't asked for within [`KEEP`].
+async fn pass(
+    summarizer: &Summarizer,
+    events: &WeakSender<Event>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    summarize_items(summarizer, events, now).await?;
+    summarize_groups(summarizer, events, now).await?;
+    sqlx::query("DELETE FROM generated WHERE used < ?1")
+        .bind((now - KEEP).timestamp_millis())
+        .execute(&summarizer.pool)
+        .await?;
+    Ok(())
+}
+
+/// Updates items' titles and descriptions that the model writes.
+async fn summarize_items(
+    summarizer: &Summarizer,
+    events: &WeakSender<Event>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let pool = &summarizer.pool;
+    let items: Vec<SummarizableItem> = sqlx::query_as(
+        "SELECT i.source_id, i.item_id, s.type AS source_type, i.kind,
+                COALESCE(i.title_original, i.title) AS title,
+                COALESCE(i.description_original, i.description) AS description,
+                i.title AS shown_title, i.title_summarizable,
+                i.description AS shown_description, i.description_summarizable
+         FROM items i LEFT JOIN sources s ON s.id = i.source_id
+         WHERE i.title_summarizable OR i.description_summarizable
+         ORDER BY i.source_id, i.item_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for item in items {
+        let mut updated = false;
+        if item.title_summarizable
+            && let Some(title) = summarizer.item_title(&item.text, now).await?
+            && title != item.shown_title
+        {
+            // Only if the item wasn't changed meanwhile; the next pass
+            // would see to it if it was.
+            updated |= sqlx::query(
+                "UPDATE items SET title = ?3
+                 WHERE source_id = ?1 AND item_id = ?2 AND title_original = ?4",
+            )
+            .bind(&item.source_id)
+            .bind(&item.item_id)
+            .bind(&title)
+            .bind(&item.text.title)
+            .execute(pool)
+            .await?
+            .rows_affected()
+                > 0;
+        }
+        if item.description_summarizable
+            && let Some(description) = summarizer.item_description(&item.text, now).await?
+            && Some(&description) != item.shown_description.as_ref()
+        {
+            updated |= sqlx::query(
+                "UPDATE items SET description = ?3
+                 WHERE source_id = ?1 AND item_id = ?2 AND description_original = ?4",
+            )
+            .bind(&item.source_id)
+            .bind(&item.item_id)
+            .bind(&description)
+            .bind(&item.text.description)
+            .execute(pool)
+            .await?
+            .rows_affected()
+                > 0;
+        }
+        if updated && let Some(events) = events.upgrade() {
+            let _ = events.send(Event::SourceUpdated {
+                source_id: item.source_id,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Updates the summaries of groups of several items.
+async fn summarize_groups(
+    summarizer: &Summarizer,
+    events: &WeakSender<Event>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let pool = &summarizer.pool;
+    let groups: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT g.id, g.summary FROM groups g
+         JOIN group_members m ON m.group_id = g.id
+         JOIN items i ON i.url = m.url
+         GROUP BY g.id
+         HAVING COUNT(DISTINCT m.url) > 1
+         ORDER BY g.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (group, shown) in groups {
+        // Every copy of an item (several sources may list it) counts, as
+        // each says why it's listed.
+        let items: Vec<GroupItem> = sqlx::query_as(
+            "SELECT DISTINCT i.kind, i.title, i.description, i.context
+             FROM group_members m JOIN items i ON i.url = m.url
+             WHERE m.group_id = ?1 ORDER BY m.url, i.context",
+        )
+        .bind(group)
+        .fetch_all(pool)
+        .await?;
+        let Some(summary) = summarizer.group_title(&items, now).await? else {
+            continue;
+        };
+        if Some(&summary) == shown.as_ref() {
+            continue;
+        }
+        sqlx::query("UPDATE groups SET summary = ?2 WHERE id = ?1")
+            .bind(group)
+            .bind(&summary)
+            .execute(pool)
+            .await?;
+        if let Some(events) = events.upgrade() {
+            let _ = events.send(Event::GroupStateChanged { group_id: group });
+        }
+    }
+    Ok(())
+}
+
+/// Writes text with the model, or gives what it wrote before for the same
+/// request.
 struct Summarizer {
     http: reqwest::Client,
     config: SummariesConfig,
@@ -83,75 +258,104 @@ struct Summarizer {
 }
 
 impl Summarizer {
-    /// Summarizes every group of several items whose items, or their
-    /// contexts, changed since its summary was made, stopping at the first
-    /// failure.
-    async fn pass(&self, events: &tokio::sync::broadcast::WeakSender<Event>) -> anyhow::Result<()> {
-        // Every copy of an item (several sources may list it) counts, as
-        // each says why it's listed.
-        let stale: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT g.id, m.items FROM groups g
-             JOIN (
-                 SELECT m.group_id,
-                        json_group_array(json_array(m.url, i.context) ORDER BY m.url, i.context)
-                            AS items,
-                        COUNT(DISTINCT m.url) AS count
-                 FROM group_members m JOIN items i ON i.url = m.url
-                 GROUP BY m.group_id
-             ) m ON m.group_id = g.id
-             WHERE m.count > 1 AND g.summary_of IS NOT m.items
-             ORDER BY g.id",
+    /// A title for a group of `items`.
+    async fn group_title(
+        &self,
+        items: &[GroupItem],
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<String>> {
+        self.generate(
+            GROUP_INSTRUCTIONS,
+            &group_prompt(items),
+            32,
+            MAX_SUMMARY,
+            now,
         )
-        .fetch_all(&self.pool)
-        .await?;
-        for (group, key) in stale {
-            let items: Vec<Item> = sqlx::query_as(
-                "SELECT DISTINCT i.kind, i.title, i.description, i.context
-                 FROM group_members m JOIN items i ON i.url = m.url
-                 WHERE m.group_id = ?1 ORDER BY m.url, i.context",
-            )
-            .bind(group)
-            .fetch_all(&self.pool)
-            .await?;
-            let started = Instant::now();
-            let summary = self.summarize(&items).await?;
-            info!(
-                group,
-                summary,
-                ms = started.elapsed().as_millis() as u64,
-                "summarized group"
-            );
-            // If the group's items changed meanwhile `summary_of` won't match
-            // and the next pass makes it again.
-            sqlx::query("UPDATE groups SET summary = ?2, summary_of = ?3 WHERE id = ?1")
-                .bind(group)
-                .bind(&summary)
-                .bind(&key)
-                .execute(&self.pool)
-                .await?;
-            if let Some(events) = events.upgrade() {
-                let _ = events.send(Event::GroupStateChanged { group_id: group });
-            }
-        }
-        Ok(())
+        .await
     }
 
-    /// Asks the model for a title for `items`.
-    async fn summarize(&self, items: &[Item]) -> anyhow::Result<String> {
+    /// A title for an item, from its original title.
+    async fn item_title(
+        &self,
+        item: &ItemText,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<String>> {
+        self.generate(TITLE_INSTRUCTIONS, &item_prompt(item), 32, MAX_SUMMARY, now)
+            .await
+    }
+
+    /// A description for an item, from its original description.
+    async fn item_description(
+        &self,
+        item: &ItemText,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<String>> {
+        self.generate(
+            DESCRIPTION_INSTRUCTIONS,
+            &item_prompt(item),
+            80,
+            MAX_ITEM_DESCRIPTION,
+            now,
+        )
+        .await
+    }
+
+    /// What the model writes for `user` with the instructions `system`,
+    /// cut to `max_length` characters: what it wrote before for the same
+    /// request, or else its reply now. `None` if it gave nothing usable.
+    async fn generate(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+        max_length: usize,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<String>> {
+        let request = json!({
+            "model": self.config.model,
+            "messages": [
+                { "role": "system", "content": system },
+                { "role": "user", "content": user },
+            ],
+            "temperature": 0,
+            "max_tokens": max_tokens,
+            "stream": false,
+        });
+        let hash = hash(&request);
+        let now = now.timestamp_millis();
+        let known: Option<(Option<String>,)> =
+            sqlx::query_as("UPDATE generated SET used = ?2 WHERE hash = ?1 RETURNING text")
+                .bind(&hash)
+                .bind(now)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some((text,)) = known {
+            return Ok(text);
+        }
+        let started = Instant::now();
+        let reply = self.complete(&request).await?;
+        let text = clean(&reply, max_length);
+        info!(
+            text,
+            ms = started.elapsed().as_millis() as u64,
+            "generated text"
+        );
+        sqlx::query("INSERT OR REPLACE INTO generated (hash, text, used) VALUES (?1, ?2, ?3)")
+            .bind(&hash)
+            .bind(&text)
+            .bind(now)
+            .execute(&self.pool)
+            .await?;
+        Ok(text)
+    }
+
+    /// The model's reply to a chat completions `request`.
+    async fn complete(&self, request: &Value) -> anyhow::Result<String> {
         let url = format!("{}/chat/completions", self.config.url.trim_end_matches('/'));
         let response: Value = self
             .http
             .post(&url)
-            .json(&json!({
-                "model": self.config.model,
-                "messages": [
-                    { "role": "system", "content": INSTRUCTIONS },
-                    { "role": "user", "content": prompt(items) },
-                ],
-                "temperature": 0,
-                "max_tokens": 32,
-                "stream": false,
-            }))
+            .json(request)
             .send()
             .await
             .with_context(|| format!("POST {url}"))?
@@ -161,13 +365,36 @@ impl Summarizer {
         let content = response["choices"][0]["message"]["content"]
             .as_str()
             .context("no message in the response")?;
-        clean(content).context("the model gave an empty title")
+        Ok(content.to_string())
     }
 }
 
-/// Describes the items to the model, one per line: by their context, or
-/// without one by their kind, title and description.
-fn prompt(items: &[Item]) -> String {
+/// A request's SHA-256 hash, in hex.
+fn hash(request: &Value) -> String {
+    Sha256::digest(request.to_string().as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Describes an item to the model, by its source type, kind and original
+/// title and description.
+fn item_prompt(item: &ItemText) -> String {
+    let mut prompt = String::new();
+    if let Some(source_type) = &item.source_type {
+        prompt.push_str(&format!("Source: {source_type}\n"));
+    }
+    prompt.push_str(&format!("Kind: {}\n", item.kind));
+    prompt.push_str(&format!("Title: {}\n", item.title));
+    if let Some(description) = &item.description {
+        prompt.push_str(&format!("Description: {description}\n"));
+    }
+    prompt
+}
+
+/// Describes a group's items to the model, one per line: by their context,
+/// or without one by their kind, title and description.
+fn group_prompt(items: &[GroupItem]) -> String {
     let line = |text: &str| -> String {
         let text: String = text.trim().chars().take(MAX_DESCRIPTION).collect();
         text.replace('\n', " ")
@@ -190,14 +417,14 @@ fn prompt(items: &[Item]) -> String {
     prompt
 }
 
-/// The title in a reply: its first line, without quotes or a final full
-/// stop.
-fn clean(reply: &str) -> Option<String> {
+/// The text in a reply: its first line, without quotes or a final full
+/// stop, cut to `max_length` characters.
+fn clean(reply: &str, max_length: usize) -> Option<String> {
     let line = reply.lines().map(str::trim).find(|line| !line.is_empty())?;
     let line = line.trim_matches(|c| matches!(c, '"' | '\'' | '*' | '`'));
     let line = line.strip_suffix('.').unwrap_or(line).trim();
-    let title: String = line.chars().take(MAX_SUMMARY).collect();
-    (!title.is_empty()).then_some(title)
+    let text: String = line.chars().take(max_length).collect();
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -206,20 +433,103 @@ mod tests {
 
     #[test]
     fn cleans_replies() {
-        assert_eq!(clean("Fix the crash\n").as_deref(), Some("Fix the crash"));
         assert_eq!(
-            clean("\n\"Review the patch.\"\nBecause...").as_deref(),
+            clean("Fix the crash\n", MAX_SUMMARY).as_deref(),
+            Some("Fix the crash")
+        );
+        assert_eq!(
+            clean("\n\"Review the patch.\"\nBecause...", MAX_SUMMARY).as_deref(),
             Some("Review the patch")
         );
-        assert_eq!(clean("**Land it**").as_deref(), Some("Land it"));
-        assert_eq!(clean(" \n \"\" "), None);
-        assert_eq!(clean(&"a".repeat(200)).unwrap().len(), MAX_SUMMARY);
+        assert_eq!(
+            clean("**Land it**", MAX_SUMMARY).as_deref(),
+            Some("Land it")
+        );
+        assert_eq!(clean(" \n \"\" ", MAX_SUMMARY), None);
+        assert_eq!(
+            clean(&"a".repeat(200), MAX_SUMMARY).unwrap().len(),
+            MAX_SUMMARY
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_what_the_model_wrote_for_a_day() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let llm = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "A title" } }],
+            })))
+            .mount(&llm)
+            .await;
+        let summarizer = Summarizer {
+            http: reqwest::Client::new(),
+            config: SummariesConfig {
+                url: llm.uri(),
+                model: "test-model".to_string(),
+            },
+            pool: crate::db::connect_in_memory().await.unwrap(),
+        };
+        let item = |title: &str| ItemText {
+            source_type: Some("slack".to_string()),
+            kind: "task".to_string(),
+            title: title.to_string(),
+            description: None,
+        };
+        let asked = || async { llm.received_requests().await.unwrap().len() };
+        let start = Utc::now();
+        let title = |title: &'static str, hours| {
+            let summarizer = &summarizer;
+            async move {
+                summarizer
+                    .item_title(&item(title), start + chrono::TimeDelta::hours(hours))
+                    .await
+                    .unwrap()
+            }
+        };
+        let forget = |hours| {
+            let summarizer = &summarizer;
+            async move {
+                let (events, _) = tokio::sync::broadcast::channel::<Event>(1);
+                pass(
+                    summarizer,
+                    &events.downgrade(),
+                    start + chrono::TimeDelta::hours(hours),
+                )
+                .await
+                .unwrap();
+            }
+        };
+
+        assert_eq!(
+            title("Hi\nPlease review", 0).await.as_deref(),
+            Some("A title")
+        );
+        assert_eq!(asked().await, 1);
+        // The same request isn't made again.
+        assert_eq!(
+            title("Hi\nPlease review", 1).await.as_deref(),
+            Some("A title")
+        );
+        assert_eq!(asked().await, 1);
+        // A different one is.
+        title("Hi\nPlease merge", 1).await;
+        assert_eq!(asked().await, 2);
+        // A day after it was last asked for it's forgotten, and made again.
+        forget(24).await;
+        title("Hi\nPlease review", 24).await;
+        assert_eq!(asked().await, 2);
+        forget(49).await;
+        title("Hi\nPlease review", 49).await;
+        assert_eq!(asked().await, 3);
     }
 
     #[test]
     fn describes_items() {
         let item =
-            |kind: &str, title: &str, description: Option<&str>, context: Option<&str>| Item {
+            |kind: &str, title: &str, description: Option<&str>, context: Option<&str>| GroupItem {
                 kind: kind.to_string(),
                 title: title.to_string(),
                 description: description.map(str::to_string),
@@ -236,7 +546,7 @@ mod tests {
             item("patch", "Fix crash", None, None),
         ];
         assert_eq!(
-            prompt(&items),
+            group_prompt(&items),
             "Items:\n\
              - The user has to answer a needinfo request on bug 1.\n\
              - [issue] Crash on start — Needinfo from me\n\

@@ -6,7 +6,7 @@ use axum::http::{Method, StatusCode};
 use common::*;
 use serde_json::{Value, json};
 use tributary::db;
-use tributary::sources::{SourceItem, references};
+use tributary::sources::{SourceItem, SummarizableString, references};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -114,15 +114,22 @@ async fn groups_of_several_items_are_summarized_when_their_items_change() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // Renaming an item doesn't make it again, adding one does.
+    // Renaming an item without a context makes it again, as the model is
+    // told its title.
     let mut renamed = referring("patch");
-    renamed.title = "Renamed".to_string();
+    renamed.title = "Renamed".into();
     app.source("a").set_items(vec![
         renamed.clone(),
         bug("The user is assigned to work on bug 1."),
         item("other", 1, None),
     ]);
     app.refresh("work").await;
+    wait_for_requests(&llm, 2).await;
+    let sent = requests(&llm).await;
+    let prompt = sent[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("[task] Renamed"), "{prompt}");
+
+    // So does adding an item.
     app.source("a").set_items(vec![
         renamed.clone(),
         bug("The user is assigned to work on bug 1."),
@@ -132,25 +139,42 @@ async fn groups_of_several_items_are_summarized_when_their_items_change() {
     app.refresh("work").await;
     let group = wait_for_group(&app, 3, |_| true).await;
     assert_eq!(group["title"], "Mine");
-    wait_for_requests(&llm, 2).await;
-    let sent = requests(&llm).await;
-    assert_eq!(sent.len(), 2);
-    let prompt = sent[1]["messages"][1]["content"].as_str().unwrap();
-    assert!(prompt.contains("[task] Item more"), "{prompt}");
-    assert!(prompt.contains("[task] Renamed"), "{prompt}");
-
-    // So does a change to an item's context.
-    app.source("a").set_items(vec![
-        renamed,
-        bug("The user has to answer a needinfo request on bug 1."),
-        referring("more"),
-        item("other", 1, None),
-    ]);
-    app.refresh("work").await;
     wait_for_requests(&llm, 3).await;
     let sent = requests(&llm).await;
     let prompt = sent[2]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("[task] Item more"), "{prompt}");
+
+    // And a change to an item's context.
+    let with_context = |context: &str| {
+        vec![
+            renamed.clone(),
+            bug(context),
+            referring("more"),
+            item("other", 1, None),
+        ]
+    };
+    app.source("a").set_items(with_context(
+        "The user has to answer a needinfo request on bug 1.",
+    ));
+    app.refresh("work").await;
+    wait_for_requests(&llm, 4).await;
+    let sent = requests(&llm).await;
+    let prompt = sent[3]["messages"][1]["content"].as_str().unwrap();
     assert!(prompt.contains("needinfo request on bug 1"), "{prompt}");
+
+    // Going back to what the model was asked before uses what it wrote,
+    // so the next request is for the change after.
+    app.source("a")
+        .set_items(with_context("The user is assigned to work on bug 1."));
+    app.refresh("work").await;
+    app.source("a")
+        .set_items(with_context("The user reviews bug 1."));
+    app.refresh("work").await;
+    wait_for_requests(&llm, 5).await;
+    let sent = requests(&llm).await;
+    assert_eq!(sent.len(), 5);
+    let prompt = sent[4]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("The user reviews bug 1."), "{prompt}");
 }
 
 /// Waits until the model has been asked `count` times.
@@ -194,4 +218,52 @@ async fn failed_summaries_are_tried_again() {
     app.refresh("work").await;
     let group = wait_for_group(&app, 2, |g| !g["summary"].is_null()).await;
     assert_eq!(group["summary"], "Land the fix");
+}
+
+#[tokio::test]
+async fn items_titles_and_descriptions_are_summarized() {
+    let llm = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(reply("\"Review the plan.\""))
+        .mount(&llm)
+        .await;
+    let app = setup(&llm).await;
+    let message = |text: &str| SourceItem {
+        title: SummarizableString::summarize(text, "Hi all"),
+        description: Some("#general · from Alice".into()),
+        ..item("message", 1, None)
+    };
+    app.source("a")
+        .set_items(vec![message("Hi all\nPlease review the plan")]);
+    app.refresh("work").await;
+
+    let group = wait_for_group(&app, 1, |g| g["items"][0]["title"] == "Review the plan").await;
+    // The description didn't need summarizing.
+    assert_eq!(group["items"][0]["description"], "#general · from Alice");
+    let sent = requests(&llm).await;
+    assert_eq!(sent.len(), 1);
+    let system = sent[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Reply with only a title"), "{system}");
+    // The model gets the item's source type, kind and original text.
+    assert_eq!(
+        sent[0]["messages"][1]["content"],
+        "Source: test\nKind: task\nTitle: Hi all\nPlease review the plan\n\
+         Description: #general · from Alice\n"
+    );
+
+    // Refetching the same text doesn't ask again, and keeps the title.
+    app.refresh("work").await;
+    let group = wait_for_group(&app, 1, |_| true).await;
+    assert_eq!(group["items"][0]["title"], "Review the plan");
+    assert_eq!(requests(&llm).await.len(), 1);
+
+    // Changed text does.
+    app.source("a")
+        .set_items(vec![message("Hi all\nPlease merge the plan")]);
+    app.refresh("work").await;
+    wait_for_requests(&llm, 2).await;
+    let sent = requests(&llm).await;
+    let prompt = sent[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("Please merge the plan"), "{prompt}");
 }

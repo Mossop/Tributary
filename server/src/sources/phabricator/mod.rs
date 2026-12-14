@@ -235,12 +235,13 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         kind: ItemKind::Patch,
         title: TITLE_BUG_PREFIX
             .replace(&revision.fields.title, "$1")
-            .into_owned(),
+            .into_owned()
+            .into(),
         url: revision.fields.uri.clone(),
         icon: None,
         modified: DateTime::from_timestamp(revision.fields.date_modified, 0).unwrap_or_default(),
         created: DateTime::from_timestamp(revision.fields.date_created, 0),
-        description: Some(description),
+        description: Some(description.into()),
         due: None,
         actions: Vec::new(),
         due_from: None,
@@ -362,7 +363,7 @@ async fn reviews(
             let mut item = item(revision, String::new());
             let mut context = format!(
                 "The user has been asked to review revision D{} \"{}\" by {author}",
-                revision.id, item.title
+                revision.id, item.title.summarized
             );
             if let ReviewReason::Group(group) = reason {
                 let group = group_names.get(group.as_str()).unwrap_or(group);
@@ -370,7 +371,7 @@ async fn reviews(
                 context.push_str(&format!(" on behalf of the group {group}"));
             }
             context.push('.');
-            item.description = Some(description);
+            item.description = Some(description.into());
             item.context = Some(context);
             item.kind = ItemKind::Review;
             if due_from {
@@ -440,7 +441,10 @@ fn authored_item(revision: &Revision, list: List, lando: bool) -> SourceItem {
     let status = &revision.fields.status.name;
     let description = format!("D{} · {status}", revision.id);
     let mut item = item(revision, description);
-    let named = format!("The user's revision D{} \"{}\"", revision.id, item.title);
+    let named = format!(
+        "The user's revision D{} \"{}\"",
+        revision.id, item.title.summarized
+    );
     item.context = Some(match list {
         List::Land => format!("{named} has been accepted and is ready for them to land."),
         _ => format!("{named} needs more work from them (status: {status})."),
@@ -586,12 +590,15 @@ mod tests {
         accepted.fields.status.name = "Accepted".into();
         let item = authored_item(&accepted, List::Land, true);
         assert_eq!(item.id, "D42");
-        assert_eq!(item.description.as_deref(), Some("D42 · Accepted"));
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("D42 · Accepted")
+        );
         assert_eq!(
             item.context.as_deref(),
             Some(&*format!(
                 "The user's revision D42 \"{}\" has been accepted and is ready for them to land.",
-                item.title
+                item.title.summarized
             ))
         );
         assert_eq!(
@@ -673,7 +680,11 @@ mod tests {
             ("Fix bug 123: properly", "Fix bug 123: properly"),
         ] {
             r.fields.title = title.into();
-            assert_eq!(item(&r, String::new()).title, expected, "{title}");
+            assert_eq!(
+                item(&r, String::new()).title.summarized,
+                expected,
+                "{title}"
+            );
         }
     }
 

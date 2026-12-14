@@ -1,18 +1,19 @@
 //! Lists Gmail conversations matching a search, with quick actions to mark
 //! them read, to archive them and to unstar them.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
 use chrono::DateTime;
 use futures::{StreamExt as _, TryStreamExt as _, stream};
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     Field, FieldKind, ITEM_REQUESTS, ItemKind, QuickAction, Source, SourceContext, SourceError,
-    SourceItem, SourceType, references,
+    SourceItem, SourceType, SummarizableString, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -124,23 +125,72 @@ struct Body {
 }
 
 impl Payload {
+    /// Its body's text, if it has one in this part.
+    fn decoded(&self) -> Option<String> {
+        use base64::Engine as _;
+        let data = self.body.data.as_deref()?;
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(data.trim_end_matches('='))
+            .ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Appends the text of its plain text and HTML parts to `text`.
     fn add_text(&self, text: &mut String) {
         if matches!(self.mime_type.as_str(), "text/plain" | "text/html")
-            && let Some(data) = &self.body.data
+            && let Some(decoded) = self.decoded()
         {
-            use base64::Engine as _;
-            if let Ok(bytes) =
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(data.trim_end_matches('='))
-            {
-                text.push('\n');
-                text.push_str(&String::from_utf8_lossy(&bytes));
-            }
+            text.push('\n');
+            text.push_str(&decoded);
         }
         for part in &self.parts {
             part.add_text(text);
         }
     }
+
+    /// The text of its first part of type `mime_type`.
+    fn part(&self, mime_type: &str) -> Option<String> {
+        if self.mime_type == mime_type
+            && let Some(decoded) = self.decoded()
+        {
+            return Some(decoded);
+        }
+        self.parts.iter().find_map(|part| part.part(mime_type))
+    }
+
+    /// The message's text: its plain text part, or else its HTML part as
+    /// text, without quoted lines (`> ...`) or blank ones.
+    fn body_text(&self) -> String {
+        let text = self
+            .part("text/plain")
+            .or_else(|| self.part("text/html").map(|html| html_text(&html)))
+            .unwrap_or_default();
+        text.lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty() && !line.starts_with('>'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// What HTML hides: styles, scripts, its head and comments.
+static HTML_HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?is)<style\b.*?</style\s*>|<script\b.*?</script\s*>|<head\b.*?</head\s*>|<!--.*?-->",
+    )
+    .unwrap()
+});
+/// Tags that end a line.
+static HTML_BREAK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<br\b[^>]*>|</(p|div|tr|li|h[1-6]|table)\s*>").unwrap());
+static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
+
+/// HTML's text, roughly: enough for the model to read.
+fn html_text(html: &str) -> String {
+    let text = HTML_HIDDEN.replace_all(html, "");
+    let text = HTML_BREAK.replace_all(&text, "\n");
+    let text = HTML_TAG.replace_all(&text, "");
+    decode_entities(&text.replace("&nbsp;", " "))
 }
 
 #[derive(Deserialize)]
@@ -192,11 +242,20 @@ impl Thread {
         if !snippet.is_empty() {
             context.push_str(&format!(": {snippet}"));
         }
-        let description = match from {
-            Some(from) if snippet.is_empty() => from,
+        let description = match &from {
+            Some(from) if snippet.is_empty() => from.clone(),
             Some(from) => format!("{from} · {snippet}"),
             None => snippet.clone(),
         };
+        // The model writes the description from the latest message.
+        let body = last.payload.body_text();
+        let body = if body.is_empty() { &snippet } else { &body };
+        let original = match &from {
+            Some(from) => format!("From: {from}\n\n{body}"),
+            None => body.clone(),
+        };
+        let description = (!description.is_empty())
+            .then(|| SummarizableString::summarize(&original, description));
         let any = |label| self.messages.iter().any(|m| m.has_label(label));
         let mut actions = Vec::new();
         if any(UNREAD) {
@@ -247,11 +306,11 @@ impl Thread {
             url,
             id: self.id,
             kind: ItemKind::Task,
-            title: subject,
+            title: subject.into(),
             icon: None,
             modified,
             created: Some(created),
-            description: (!description.is_empty()).then_some(description),
+            description,
             due: None,
             actions,
             due_from: None,
@@ -488,13 +547,18 @@ mod tests {
         // The first message's subject, and the latest message's sender and
         // snippet.
         assert_eq!(
-            item.title,
+            item.title.summarized,
             "Help with https://bugzilla.mozilla.org/show_bug.cgi?id=42"
         );
         assert_eq!(
-            item.description.as_deref(),
+            item.description.as_ref().map(|d| d.summarized.as_str()),
             Some("Bob · It's urgent & important")
         );
+        // The model writes the description from the latest message, here
+        // only its snippet.
+        let description = item.description.as_ref().unwrap();
+        assert!(description.needs_summarizing);
+        assert_eq!(description.original, "From: Bob\n\nIt's urgent & important");
         assert_eq!(
             item.context.as_deref(),
             Some(
@@ -560,6 +624,57 @@ mod tests {
     }
 
     #[test]
+    fn describes_conversations_from_the_latest_message() {
+        use base64::Engine as _;
+        let encode = |text: &str| base64::engine::general_purpose::URL_SAFE.encode(text);
+        let html = "<html><head><title>T</title><style>p { color: red }</style></head>\
+                    <body><!-- hidden --><p>Hi&nbsp;Dave,</p><div>Can you <b>review</b> \
+                    this &amp; that?</div><br>Thanks</body></html>";
+        let first = message(
+            &[],
+            "1795694773000",
+            "Plans",
+            "Alice <a@example.com>",
+            "Old",
+        );
+        let mut last = message(
+            &[],
+            "1795698373000",
+            "Re: Plans",
+            "Bob <b@example.com>",
+            "p {",
+        );
+        last["payload"]["mimeType"] = json!("multipart/alternative");
+        last["payload"]["parts"] = json!([
+            { "mimeType": "text/html", "body": { "data": encode(html) } },
+        ]);
+        let item = thread(vec![first, last.clone()])
+            .into_item("me@example.com")
+            .unwrap();
+        let description = item.description.unwrap();
+        // Shown until the model writes one.
+        assert_eq!(description.summarized, "Bob · p {");
+        assert_eq!(
+            description.original,
+            "From: Bob\n\nHi Dave,\nCan you review this & that?\nThanks"
+        );
+
+        // A plain text part is preferred, without quoted lines.
+        last["payload"]["parts"] = json!([
+            { "mimeType": "text/html", "body": { "data": encode(html) } },
+            {
+                "mimeType": "text/plain",
+                "body": { "data": encode("Please  review.\n\nOn Monday Alice wrote:\n> Old") },
+            },
+        ]);
+        let item = thread(vec![last]).into_item("me@example.com").unwrap();
+        assert_eq!(
+            item.description.unwrap().original,
+            "From: Bob\n\nPlease review.\nOn Monday Alice wrote:"
+        );
+    }
+
+    #[test]
     fn offers_actions_by_label() {
         let ids = |labels: &[&str]| -> Vec<String> {
             single(labels)
@@ -601,7 +716,7 @@ mod tests {
             .headers
             .retain(|h| h.name != "Subject");
         assert_eq!(
-            thread.into_item("me@example.com").unwrap().title,
+            thread.into_item("me@example.com").unwrap().title.summarized,
             "(No subject)"
         );
     }

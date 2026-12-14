@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{
     Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceError,
-    SourceItem, SourceType, references,
+    SourceItem, SourceType, SummarizableString, references,
 };
 use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
@@ -381,14 +381,20 @@ fn quoted(text: &str) -> String {
 }
 
 /// Plain text's first line, cut to [`TITLE_LENGTH`], or `fallback` if it has
-/// none.
-fn title(text: &str, fallback: &str) -> String {
-    match text.lines().map(str::trim).find(|l| !l.is_empty()) {
+/// none. If that leaves anything out the model writes the title from the
+/// whole text.
+fn title(text: &str, fallback: &str) -> SummarizableString {
+    let first = match text.lines().map(str::trim).find(|l| !l.is_empty()) {
         Some(line) if line.chars().count() > TITLE_LENGTH => {
             format!("{}…", line.chars().take(TITLE_LENGTH).collect::<String>())
         }
         Some(line) => line.to_string(),
-        None => fallback.to_string(),
+        None => return fallback.into(),
+    };
+    if first == text.trim() {
+        first.into()
+    } else {
+        SummarizableString::summarize(text, first)
     }
 }
 
@@ -426,7 +432,7 @@ fn item(message: &Message, done: &str) -> SourceItem {
         icon: None,
         modified: message.time,
         created: Some(message.time),
-        description: Some(description),
+        description: Some(description.into()),
         due: None,
         actions: Vec::new(),
         due_from: None,
@@ -542,8 +548,13 @@ mod tests {
         // The search's copy of the message.
         let item = todo_item(&todo(in_c1.clone(), None), &found, done, None).unwrap();
         assert_eq!(item.id, "T1");
-        assert_eq!(item.title, "The whole message");
-        assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
+        assert_eq!(item.title.summarized, "The whole message");
+        // The first line is all of it.
+        assert!(!item.title.needs_summarizing);
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("#general · from Alice")
+        );
         assert_eq!(item.due, DateTime::from_timestamp(1_797_066_000, 0));
         assert_eq!(item.actions, todo_actions());
 
@@ -556,8 +567,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(item.id, "T1");
-        assert_eq!(item.title, "Read the bug");
-        assert_eq!(item.description.as_deref(), Some("C1"));
+        assert_eq!(item.title.summarized, "Read the bug");
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("C1")
+        );
         assert_eq!(item.url, "https://example.slack.com/archives/C1/p1");
         assert_eq!(
             item.references,
@@ -572,7 +586,7 @@ mod tests {
         assert_eq!(todo_item(&reminder, &found, done, None), None);
         let item = todo_item(&reminder, &found, done, Some("E1")).unwrap();
         assert_eq!(item.url, "https://app.slack.com/client/E1/to-dos#T1");
-        assert_eq!(item.title, "Read the bug");
+        assert_eq!(item.title.summarized, "Read the bug");
         assert_eq!(item.link, None);
         assert_eq!(
             item.references,
@@ -608,8 +622,15 @@ mod tests {
         };
         let item = item(&message, "saved a Slack message");
         assert_eq!(item.id, "C1/1795694773.642799");
-        assert_eq!(item.title, "See the bug");
-        assert_eq!(item.description.as_deref(), Some("#general · from Alice"));
+        // The model writes the title from the whole message, as the first
+        // line leaves some out.
+        assert_eq!(item.title.summarized, "See the bug");
+        assert_eq!(item.title.original, "See the bug\nmore");
+        assert!(item.title.needs_summarizing);
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("#general · from Alice")
+        );
         assert_eq!(
             item.context.as_deref(),
             Some("The user saved a Slack message from Alice in #general: \"See the bug more\"")
@@ -635,8 +656,11 @@ mod tests {
             ..message
         };
         let item = super::item(&empty, "marked a Slack message as a to-do");
-        assert_eq!(item.title, "Message in #general");
-        assert_eq!(item.description.as_deref(), Some("#general"));
+        assert_eq!(item.title.summarized, "Message in #general");
+        assert_eq!(
+            item.description.as_ref().map(|d| d.summarized.as_str()),
+            Some("#general")
+        );
         assert_eq!(
             item.context.as_deref(),
             Some("The user marked a Slack message as a to-do in #general")

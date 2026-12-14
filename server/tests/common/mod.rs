@@ -100,7 +100,7 @@ pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
     SourceItem {
         id: id.to_string(),
         kind: ItemKind::Task,
-        title: format!("Item {id}"),
+        title: format!("Item {id}").into(),
         url: format!("https://example.com/{id}"),
         icon: None,
         modified: time(modified),

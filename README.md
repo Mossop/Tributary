@@ -136,14 +136,24 @@ model = "llama3.2:3b"
 With `[summaries]` set, a group of several items is titled with a short
 summary of what they're about, written by a language model, instead of its
 lead's title. Each item is described to the model by why it needs you (e.g.
-a needinfo request on a bug, a revision ready to land). The summary is made
-again whenever the group's items, or why they need you, change, in the
-background, so groups show their lead's title until it's ready. A title you
-give a group is shown instead.
+a needinfo request on a bug, a revision ready to land). A title you give a
+group is shown instead.
 
-The instructions given to the model are in `server/src/prompt.txt`. They're
-built into the server, so changes take effect when it's rebuilt (`mise run
-dev` restarts it). Existing summaries aren't remade when the prompt changes.
+The model also writes item titles and descriptions where a source can't
+show a useful one itself: a Gmail conversation's description, from its
+latest message, and the title of a Slack message longer than its first line.
+
+Text is written in the background, so groups show their lead's title, and
+items the source's text, until it's ready. It's written again whenever
+anything the model is told changes (the items, the instructions or the
+model), with the previous text shown meanwhile. What the model wrote is
+kept for a day after it was last needed, so the same request isn't made
+twice.
+
+The instructions given to the model are in `server/src/prompts/`
+(`group_titles.txt`, `title.txt` and `description.txt`). They're built into
+the server, so changes take effect when it's rebuilt (`mise run dev`
+restarts it).
 
 The model is served by any OpenAI-compatible chat completions API, such as
 [Ollama](https://ollama.com) or llama.cpp's `llama-server`. A small model
@@ -276,7 +286,8 @@ added show "Needs reconnecting" until reconnected.
 
 **Gmail**: a Google account and any Gmail search (e.g. `is:unread
 in:inbox`). Shows up to 100 matching conversations as tasks, titled by the
-first message's subject and described by the latest message. Conversations
+first message's subject and described by the latest message (written by the
+model with [`[summaries]`](#group-summaries) set). Conversations
 with an unread message have a "Mark as read" quick action, those in the
 inbox an "Archive" one and starred ones an "Unstar" one, all applying to
 the whole conversation; a
@@ -320,7 +331,9 @@ Drive files show as "Google Drive file".
 
 **Slack**: a Slack account and what to show: **Saved messages** or
 **To-dos**. Saved messages come from every channel and DM you can see,
-newest first (up to 100). Each item is the message's first line, links to it
+newest first (up to 100). Each item is the message's first line (or with
+[`[summaries]`](#group-summaries) set, a title the model writes from the
+whole message when there's more), links to it
 in Slack, and is dated by when it was sent. To-dos are your pending and
 snoozed Slack to-dos, with their due dates. Changing a to-do's due date on
 the dashboard changes it in Slack, and **Mark complete** completes it. A
@@ -398,13 +411,22 @@ than its type, e.g. because of its settings, by returning its own from
 `Source::capabilities` (Slack sources showing saved messages can't change
 due dates, but those showing to-dos can).
 
+`title` and `description` are `SummarizableString`s. Plain text converts
+with `.into()`. When a source can't show useful text itself, use
+`SummarizableString::summarize(original, fallback)`: with
+[`[summaries]`](#group-summaries) set, the model writes the text shown from
+`original` (e.g. a whole email), told the item's source type, kind and
+original title and description, and `fallback` is shown until then. The
+model's text is shown across fetches, and written again when any of that
+changes.
+
 Set `context` to a sentence saying why the item needs the user, naming it
 and what they have to do, e.g. `The user has to answer a needinfo request
 from alice on bug 123 "Crash on start".` It's what the model writing
 [group summaries](#group-summaries) is told about the item; without it, the
 model gets only the item's kind, title and description. A group's summary
-is made again when one of its items' context changes, so leave out details
-that change often.
+is made again when what the model is told about its items changes, so
+leave out details that change often.
 
 An item's `url` identifies it, so it must be unique to that item: the
 dashboard shows items with the same URL from several sources once, and

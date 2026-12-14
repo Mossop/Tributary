@@ -11,7 +11,7 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::groups::{self, GroupState};
 use crate::sources::references::{Described, Reference};
-use crate::sources::{ItemKind, QuickAction, SourceItem};
+use crate::sources::{ItemKind, QuickAction, SourceItem, SummarizableString};
 
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(parent) = path.parent() {
@@ -441,6 +441,26 @@ pub async fn item_actions(
     Ok(actions.as_deref().map(parse_actions))
 }
 
+/// An item's stored title and description, which a fetch may keep.
+#[derive(FromRow)]
+struct StoredText {
+    item_id: String,
+    title: String,
+    title_summarizable: bool,
+    description: Option<String>,
+    description_summarizable: bool,
+}
+
+/// What to show for `text` as fetched: what was shown for the item before
+/// (`stored`) if both are to be summarized, so the model's text stays until
+/// [`crate::summaries`] replaces it, otherwise the source's.
+fn shown<'a>(text: &'a SummarizableString, stored: Option<(&'a str, bool)>) -> &'a str {
+    match stored {
+        Some((shown, true)) if text.needs_summarizing => shown,
+        _ => &text.summarized,
+    }
+}
+
 /// Replaces all stored items for a source, groups them again with every
 /// other source's and records a successful fetch. `defaulted` holds the ids
 /// of items whose due date is the source's default.
@@ -452,33 +472,65 @@ pub async fn replace_items(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
+    let stored: Vec<StoredText> = sqlx::query_as(
+        "SELECT item_id, title, title_summarizable, description, description_summarizable
+         FROM items WHERE source_id = ?1",
+    )
+    .bind(source_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let stored: HashMap<String, StoredText> = stored
+        .into_iter()
+        .map(|row| (row.item_id.clone(), row))
+        .collect();
     sqlx::query("DELETE FROM items WHERE source_id = ?1")
         .bind(source_id)
         .execute(&mut *tx)
         .await?;
     for item in items {
+        let stored = stored.get(&item.id);
+        let title = shown(
+            &item.title,
+            stored.map(|s| (s.title.as_str(), s.title_summarizable)),
+        );
+        let description = item.description.as_ref().map(|description| {
+            shown(
+                description,
+                stored.and_then(|s| Some((s.description.as_deref()?, s.description_summarizable))),
+            )
+        });
         sqlx::query(
             r#"
             INSERT OR REPLACE INTO items
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
-                 actions, refs, due_is_default, context)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 actions, refs, due_is_default, context, title_original, title_summarizable,
+                 description_original, description_summarizable)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                    ?18)
             "#,
         )
         .bind(source_id)
         .bind(&item.id)
         .bind(item.kind.as_str())
-        .bind(&item.title)
+        .bind(title)
         .bind(&item.url)
         .bind(&item.link)
         .bind(&item.icon)
-        .bind(&item.description)
+        .bind(description)
         .bind(to_ms(item.modified))
         .bind(item.due.map(to_ms))
         .bind(serde_json::to_string(&item.actions).expect("actions serialize"))
         .bind(serde_json::to_string(&item.references).expect("references serialize"))
         .bind(defaulted.contains(&item.id))
         .bind(&item.context)
+        .bind(&item.title.original)
+        .bind(item.title.needs_summarizing)
+        .bind(item.description.as_ref().map(|d| &d.original))
+        .bind(
+            item.description
+                .as_ref()
+                .is_some_and(|d| d.needs_summarizing),
+        )
         .execute(&mut *tx)
         .await?;
     }
@@ -647,7 +699,7 @@ mod tests {
         SourceItem {
             id: id.to_string(),
             kind: ItemKind::Task,
-            title: format!("Item {id}"),
+            title: format!("Item {id}").into(),
             url: url(id),
             icon: None,
             modified: time(modified),
@@ -801,7 +853,7 @@ mod tests {
     async fn lists_items_several_sources_yield_once() {
         let pool = connect_in_memory().await.unwrap();
         let described = |description: &str, due| SourceItem {
-            description: Some(description.to_string()),
+            description: Some(description.into()),
             ..item("bug", 1, due)
         };
         replace_items(
@@ -985,6 +1037,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refetch_keeps_summarized_text() {
+        let pool = connect_in_memory().await.unwrap();
+        let fetched = |title: &str| SourceItem {
+            title: SummarizableString::summarize(title, "First line"),
+            description: Some(SummarizableString::summarize("Body", "Snippet")),
+            ..item("1", 1, None)
+        };
+        let replace = |items: Vec<SourceItem>| {
+            let pool = pool.clone();
+            async move {
+                replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+                    .await
+                    .unwrap();
+            }
+        };
+        let shown = || async {
+            let item = &items(&pool, &["a"], Filter::Active, 1).await[0];
+            (item.title.clone(), item.description.clone())
+        };
+
+        // The source's text is shown until the model writes some.
+        replace(vec![fetched("Whole message")]).await;
+        assert_eq!(shown().await, ("First line".into(), Some("Snippet".into())));
+        let stored: (String, bool, String, bool) = sqlx::query_as(
+            "SELECT title_original, title_summarizable,
+                    description_original, description_summarizable FROM items",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(stored, ("Whole message".into(), true, "Body".into(), true));
+
+        // As the summarizer stores it.
+        sqlx::query("UPDATE items SET title = 'Summary', description = 'Described'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Refetching keeps it, even with changed text, until the
+        // summarizer replaces it.
+        replace(vec![fetched("Edited message")]).await;
+        assert_eq!(shown().await, ("Summary".into(), Some("Described".into())));
+
+        // Text that isn't summarized any more is the source's.
+        replace(vec![SourceItem {
+            title: "Plain".into(),
+            description: None,
+            ..item("1", 1, None)
+        }])
+        .await;
+        assert_eq!(shown().await, ("Plain".into(), None));
+    }
+
+    #[tokio::test]
     async fn refetch_replaces_items_but_keeps_state() {
         let pool = connect_in_memory().await.unwrap();
         replace_items(
@@ -1003,7 +1109,7 @@ mod tests {
         set_due_override(&pool, two, Some(time(9))).await.unwrap();
 
         let mut updated = item("2", 3, None);
-        updated.title = "Updated".to_string();
+        updated.title = "Updated".into();
         replace_items(
             &pool,
             "a",
