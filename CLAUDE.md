@@ -66,7 +66,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   any other web link (`web` by URL without its fragment; not for Gmail,
   which uses `known_in_text` because emails have too many). The frontend shows a `web` reference as its
   hostname with the site's `/favicon.ico`, falling back to a generic icon
-  (`item-row`'s `failedIcons`). Every item's first reference is to itself
+  (`item-row`'s `failedIcons`), except published Google Forms
+  (`docs.google.com/forms/d/e/...`, where `forms.gle` links lead), named
+  "Google Form" with the Forms icon; their ids aren't Drive file ids. Every item's first reference is to itself
   (by its service's id, so links in other forms convert to it), and
   `groupReferences` leaves those out, so rows never show them. Slack items'
   `link` is their reference's `app.slack.com` URL.

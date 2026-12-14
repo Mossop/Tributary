@@ -454,7 +454,8 @@ without a name. Use the helpers in `server/src/sources/references.rs`:
 `slack_channel` (id the channel's), `gmail_thread`, `google_task` and
 `slack_todo` (ids the API's, without a name, as nothing links to them) and `web` (any other
 web link, id the URL without its fragment, shown as its hostname with the
-site's `/favicon.ico`, or a generic icon if that fails to load).
+site's `/favicon.ico`, or a generic icon if that fails to load; a published
+Google Form's is "Google Form" with the Forms icon).
 `references::in_text` finds them as links in free text, converting links
 to the same id whatever their form (a Slack message's on any workspace's
 host or the app's, with or without a reply's `thread_ts`), and

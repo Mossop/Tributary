@@ -34,6 +34,7 @@ const GITHUB_PR: &str = include_str!("octicons/git-pull-request.svg");
 const GITHUB_NEUTRAL: &str = "#59636e";
 const DRIVE: &str = "google_drive";
 const DRIVE_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png";
+const FORMS_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/forms_2020q4_48dp.png";
 const WEB: &str = "web";
 const SLACK: &str = "slack";
 const SLACK_CHANNEL: &str = "slack_channel";
@@ -88,6 +89,7 @@ impl Reference {
             DRIVE => Some("Google Drive file".to_string()),
             SLACK => Some("Slack message".to_string()),
             SLACK_CHANNEL => Some("Slack channel".to_string()),
+            WEB if self.is_published_form() => Some("Google Form".to_string()),
             WEB => {
                 let (_, host) = self.web_origin()?;
                 // Without the port.
@@ -96,6 +98,18 @@ impl Reference {
             }
             _ => None,
         }
+    }
+
+    /// Whether it's a web link to a published Google Form, which is all a
+    /// form's short link (`forms.gle`) leads to. Its id isn't the form's
+    /// Drive file id, so it can't be looked up.
+    fn is_published_form(&self) -> bool {
+        // `web` lowercases the scheme and host.
+        self.source == WEB
+            && self
+                .id
+                .split_once("://")
+                .is_some_and(|(_, rest)| rest.starts_with("docs.google.com/forms/d/e/"))
     }
 
     /// A web link's scheme and host (with any port).
@@ -148,6 +162,7 @@ impl Reference {
     /// icon if it fails to load.
     pub fn icon(&self) -> Option<String> {
         let icon = match self.source.as_str() {
+            WEB if self.is_published_form() => FORMS_ICON,
             WEB => {
                 let (scheme, host) = self.web_origin()?;
                 return Some(format!("{scheme}://{host}/favicon.ico"));
@@ -804,6 +819,15 @@ mod tests {
                 Some("example.com".into()),
                 Some("https://user@example.com:8443/a/b?c".into())
             )
+        );
+        // Published forms can't be looked up, but are named anyway.
+        let form = "https://docs.google.com/forms/d/e/1FAIpQLSfAbC/viewform?usp=send_form";
+        assert_eq!(web_link(form).icon().as_deref(), Some(FORMS_ICON));
+        assert_eq!(describe(web_link(form)).1.as_deref(), Some("Google Form"));
+        let other = "https://docs.google.com/forms/about";
+        assert_eq!(
+            describe(web_link(other)).1.as_deref(),
+            Some("docs.google.com")
         );
         assert_eq!(
             describe(Reference::new("other", "x".into())),
