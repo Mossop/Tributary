@@ -11,18 +11,19 @@ import type WaTextarea from "@awesome.me/webawesome/dist/components/textarea/tex
 import type { Source } from "../api.ts";
 import { fromDateInput } from "../format.ts";
 
-/** Creates an item: what's done with the title and optional description
- * and due date. */
+/** Creates an item: what's done with the title and optional description,
+ * due date and scheduled date (midday UTC on the dates). */
 export type CreateFn = (
   title: string,
   description: string | null,
   due: Date | null,
+  scheduled: Date | null,
 ) => Promise<unknown>;
 
 /**
- * Asks for a new item's title and optional description and due date, then
- * creates it. If
- * creating fails, its error is shown and the dialog stays open.
+ * Asks for a new item's title and optional description, due date and
+ * scheduled date, then creates it. If creating fails, its error is shown and
+ * the dialog stays open.
  */
 @customElement("create-item-dialog")
 export class CreateItemDialog extends LitElement {
@@ -34,6 +35,7 @@ export class CreateItemDialog extends LitElement {
   @query("wa-textarea[name=description]")
   private descriptionInput!: WaTextarea;
   @query("wa-input[name=due]") private dueInput!: WaInput;
+  @query("wa-input[name=scheduled]") private scheduledInput!: WaInput;
   private create: CreateFn | null = null;
 
   static styles = css`
@@ -41,6 +43,16 @@ export class CreateItemDialog extends LitElement {
       display: flex;
       flex-direction: column;
       gap: var(--wa-space-m);
+    }
+
+    /* The scheduled and due dates side by side. */
+    .dates {
+      display: flex;
+      gap: var(--wa-space-m);
+    }
+
+    .dates wa-input {
+      flex: 1;
     }
 
     wa-callout {
@@ -59,6 +71,7 @@ export class CreateItemDialog extends LitElement {
       this.titleInput.value = "";
       this.descriptionInput.value = "";
       this.dueInput.value = "";
+      this.scheduledInput.value = "";
     });
   }
 
@@ -70,10 +83,11 @@ export class CreateItemDialog extends LitElement {
     }
     let description = String(this.descriptionInput.value ?? "").trim() || null;
     let due = fromDateInput(String(this.dueInput.value ?? ""));
+    let scheduled = fromDateInput(String(this.scheduledInput.value ?? ""));
     this.working = true;
     this.error = null;
     try {
-      await this.create(title, description, due);
+      await this.create(title, description, due, scheduled);
       this.open = false;
     } catch (error) {
       this.error = error instanceof Error ? error.message : `${error}`;
@@ -100,11 +114,18 @@ export class CreateItemDialog extends LitElement {
             label="Description (optional)"
             resize="auto"
           ></wa-textarea>
-          <wa-input
-            name="due"
-            type="date"
-            label="Due date (optional)"
-          ></wa-input>
+          <div class="dates">
+            <wa-input
+              name="scheduled"
+              type="date"
+              label="Scheduled (optional)"
+            ></wa-input>
+            <wa-input
+              name="due"
+              type="date"
+              label="Due date (optional)"
+            ></wa-input>
+          </div>
         </form>
         ${
           this.error

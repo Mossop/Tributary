@@ -8,18 +8,23 @@ list, so you can see everything you need to do in one place.
   (`/c/<context>`). Each source is shown in one or more contexts. A switcher in
   the header moves between them; add `?switcher=hide` to the URL to hide it,
   e.g. for a tab kept on one context.
-- Items are sorted with overdue ones first (longest overdue first), then
-  those due later (soonest first), followed by the rest, most recently
-  modified first.
+- Items are sorted by the later of their due and scheduled dates (or the
+  one they have), earliest first, so overdue ones come first (longest
+  overdue first), then the rest of those with a date (soonest first),
+  followed by those with neither, most recently modified first.
 - **Related items are grouped.** A bug, the patch fixing it and a task linking
   to either are shown together, as are a task assigned in a Google Doc and
   an email linking to that Doc: the group is one row, led by an issue (or
   else a task, then a patch, then a review), with links to the other items.
   Its "N items" badge opens a side drawer listing each item with its own
-  due date and quick actions. Snoozing, due dates and queueing apply to the
-  whole group, which is due on the earliest of its items' due dates unless
-  overridden. Setting a group's due date changes it in sources that can
-  (Google Tasks) and overrides it for the rest. Items that are related but
+  due and scheduled dates and quick actions. Snoozing, due dates and
+  scheduled dates apply to the whole group, which is due on the earliest of
+  its items' due dates and scheduled for the earliest of their scheduled
+  dates. Setting or clearing a group's due or scheduled date changes it in
+  sources that can (Google Tasks). If any of its items can't store it, the
+  group gets your date instead, and the dates its items had then are
+  ignored: it's due (or scheduled) on your date, or an item's that is
+  earlier and joined the group or changed since. Items that are related but
   don't refer to each other can be **grouped by hand** by dragging one row
   onto another, and the group stays where the row dropped on was (in
   Today or not); the drawer's "Remove from group" button takes them out
@@ -32,14 +37,18 @@ list, so you can see everything you need to do in one place.
 - Items can be **snoozed** until a date and time, or forever. The snoozed view
   (`/c/<context>/snoozed`) lists them and lets you unsnooze them.
 - An item's **due date can be overridden**.
-- Items can be **queued for today or tomorrow**. Today's items are shown in
-  a section above the rest of the list and stay there, even after the day
-  ends, until they're taken out of the queue (by choosing the ticked
-  Today or Tomorrow again). Items queued for tomorrow stay
-  in the main list until tomorrow, then move to today. Snoozing an item
-  takes it out of the queue. Dragging an item onto the Today section's
-  title also queues it for today, and dragging it onto the Everything else
-  title takes it out again; both titles are shown even when empty.
+- Items have a **scheduled date** too: the day you mean to work on them,
+  where the due date is when they have to be done by. Google tasks are
+  scheduled for their date in Google Tasks; any item can be scheduled from
+  its menu (today, tomorrow, later or a picked date). A badge shows a date
+  that's still to come. **Today's items** are shown in a section above the
+  rest of the list: those scheduled for today or earlier, and those without
+  a scheduled date that are overdue or due by the end of today (default due
+  dates included). An item scheduled for a later day isn't one of today's,
+  even if it's overdue. Snoozing leaves the scheduled date alone. Dragging
+  an item onto the Today section's title schedules it for today, and
+  dragging it onto the Everything else title schedules it for tomorrow;
+  both titles are shown even when empty.
   The Today and Everything else sections show
   how many items they hold, and clicking a section's title collapses or
   expands it; each context remembers which are collapsed. When only one
@@ -276,11 +285,13 @@ first.
 
 **Google Tasks**: a Google account and a task list, or all lists. Shows
 incomplete tasks; with all lists, each task's description starts with its
-list's name. Tasks are due on their deadline, at midday UTC on that date;
-the date a task is scheduled for is ignored. Setting or clearing a task's
-due date changes its deadline. Tasks assigned from a Google Doc or Chat
-space are included too; they can't have deadlines, so they use their
-scheduled date instead, and open where they were assigned. Tasks have "Mark complete" and "Delete" quick actions, which
+list's name. Tasks are due on their deadline and scheduled for their date
+(the REST API's `due`), each at midday UTC on that date. Setting or
+clearing a task's due date changes its deadline, and its scheduled date its
+date. Tasks assigned from a Google Doc or Chat space are included too; they
+can't have deadlines, so they're due on their date instead and aren't
+scheduled (scheduling them overrides it in the dashboard), and open where
+they were assigned. Tasks have "Mark complete" and "Delete" quick actions, which
 need read and write access to Google Tasks; accounts connected before it was
 added show "Needs reconnecting" until reconnected.
 
@@ -395,8 +406,8 @@ it, so costly lookups can be skipped otherwise.
 
 Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
 `Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
-`description`, `due`, `icon` (used instead of the source's icon) and
-`actions`. Each quick action has an `id` passed to `perform`, a `label` and
+`description`, `due`, `scheduled` (the day the user means to work on it, as
+midday UTC), `icon` (used instead of the source's icon) and `actions`. Each quick action has an `id` passed to `perform`, a `label` and
 an `icon`; the dashboard refreshes the source after performing one. A quick
 action with a `url` is a link instead: the dashboard opens it in a new tab
 and `perform` isn't called. An item's
@@ -405,8 +416,11 @@ Tasks.
 
 Declare what else a type's sources can do with
 `SourceType::with_capabilities`: `EDIT_DUE` (`Source::set_due` changes due
-dates in the source rather than the dashboard overriding them), `CREATE`
-(`Source::create`, with an optional description) and `RENAME`
+dates in the source rather than the dashboard overriding them),
+`EDIT_SCHEDULED` (`Source::set_scheduled`, likewise for scheduled dates; it
+returns false for an item that can't store one, e.g. an assigned Google
+task, which then gets the override), `CREATE` (`Source::create`, with an
+optional description, due date and scheduled date) and `RENAME`
 (`Source::rename`, also changing the description when given; set
 `SourceItem::editable_description` to the text the user edits, which
 `description` may show differently). A source can do less

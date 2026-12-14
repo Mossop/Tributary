@@ -43,6 +43,7 @@ function parts(dialog: CreateItemDialog) {
     title: input("title"),
     description,
     due: input("due"),
+    scheduled: input("scheduled"),
     buttons,
   };
 }
@@ -52,28 +53,31 @@ afterEach(() => {
 });
 
 describe("create-item-dialog", () => {
-  it("creates an item with a title, description and due date", async () => {
+  it("creates an item with a title, description, due and scheduled dates", async () => {
     let dialog = await render();
     let create = vi.fn(async () => {});
     dialog.show(source, create);
     await dialog.updateComplete;
 
-    let { waDialog, title, description, due, buttons } = parts(dialog);
+    let { waDialog, title, description, due, scheduled, buttons } =
+      parts(dialog);
     expect(waDialog.getAttribute("label")).toBe("New item in Inbox");
     expect(waDialog.hasAttribute("open")).toBe(true);
     title.value = " Buy milk ";
     description.value = " Semi-skimmed\n";
     due.value = "2026-03-04";
+    scheduled.value = "2026-03-02";
     buttons[1].click();
     await vi.waitFor(() => expect(waDialog.hasAttribute("open")).toBe(false));
     expect(create).toHaveBeenCalledWith(
       "Buy milk",
       "Semi-skimmed",
       new Date("2026-03-04T12:00:00Z"),
+      new Date("2026-03-02T12:00:00Z"),
     );
   });
 
-  it("creates an item without a description or due date", async () => {
+  it("creates an item without a description or dates", async () => {
     let dialog = await render();
     let create = vi.fn(async () => {});
     dialog.show(source, create);
@@ -83,7 +87,7 @@ describe("create-item-dialog", () => {
     title.value = "Buy milk";
     buttons[1].click();
     await vi.waitFor(() =>
-      expect(create).toHaveBeenCalledWith("Buy milk", null, null),
+      expect(create).toHaveBeenCalledWith("Buy milk", null, null, null),
     );
   });
 
@@ -123,15 +127,17 @@ describe("create-item-dialog", () => {
     let dialog = await render();
     dialog.show(source, async () => {});
     await dialog.updateComplete;
-    let { title, description, due } = parts(dialog);
+    let { title, description, due, scheduled } = parts(dialog);
     title.value = "Old";
     description.value = "Old notes";
     due.value = "2026-03-04";
+    scheduled.value = "2026-03-02";
 
     dialog.show(source, async () => {});
     await dialog.updateComplete;
     expect(title.value).toBe("");
     expect(description.value).toBe("");
     expect(due.value).toBe("");
+    expect(scheduled.value).toBe("");
   });
 });

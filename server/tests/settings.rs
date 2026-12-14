@@ -628,7 +628,9 @@ async fn overrides_beat_default_due_dates() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/default/items").await;
-    assert_eq!(groups[0]["due"], "2026-01-08T00:00:00Z");
+    // The item keeps its default, but the group is due on the user's date.
+    assert_eq!(groups[0]["items"][0]["due"], "2026-01-08T00:00:00Z");
+    assert_eq!(groups[0]["due"], "2026-02-01T00:00:00Z");
     assert_eq!(groups[0]["due_override"], "2026-02-01T00:00:00Z");
 }
 

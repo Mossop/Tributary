@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
+use tracing::info;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
 use crate::Workspace;
@@ -117,6 +118,7 @@ pub async fn join_groups(
     }
     find_group(&ws, group).await?;
     find_group(&ws, body.group).await?;
+    info!(group, dropped = body.group, "user joined two groups");
     db::join_groups(&ws.pool, group, body.group, Utc::now()).await?;
     Ok(state_changed(&ws, group))
 }
@@ -127,6 +129,7 @@ pub async fn remove_from_group(
     Path((source, item)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     find_source(&ws, &source).await?;
+    info!(source, item, "user took an item out of its group");
     let group = db::remove_from_group(&ws.pool, &source, &item, Utc::now())
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item}`")))?;
@@ -165,8 +168,10 @@ pub struct DueBody {
 }
 
 /// Sets a group's due date, or with none removes it. Items whose sources can
-/// edit due dates are changed themselves, and if the group has any other
-/// items it gets an override.
+/// edit due dates are changed themselves. If every item was, the group
+/// tracks its items' dates; otherwise it gets the date (or none) as an
+/// override, which every current item's own date is ignored for (see
+/// [`db::set_due_override`]).
 pub async fn set_due(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
@@ -198,8 +203,13 @@ pub async fn set_due(
             refresh.push(source.clone());
         }
     }
-    // Without other items an override would only hide the change.
-    let due_override = others.then(|| body.due.unwrap_or(groups::NO_DUE));
+    // When every item stored it the group tracks them; otherwise it gets the
+    // date (or none) and every item is marked overridden.
+    let due_override = others.then(|| body.due.unwrap_or(groups::NO_DATE));
+    // The override is `None` when every item stored the date, and
+    // `NO_DATE` (1970) when the user cleared it and some couldn't.
+    info!(group, due = ?body.due, stored_by = ?editable, kept = ?due_override,
+        "user set the group's due date");
     db::set_due_override(&ws.pool, group, due_override).await?;
     for source in refresh {
         if let Some(running) = ws.running(&source) {
@@ -209,38 +219,64 @@ pub async fn set_due(
     Ok(state_changed(&ws, group))
 }
 
-/// Clears the user's override of a group's due date.
-pub async fn clear_due(
-    State(ws): State<AppState>,
-    Path(group): Path<i64>,
-) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    db::set_due_override(&ws.pool, group, None).await?;
-    Ok(state_changed(&ws, group))
-}
-
 #[derive(Deserialize)]
-pub struct QueueBody {
-    /// The start of the day to queue the group for, in the user's time zone.
-    day: DateTime<Utc>,
+pub struct ScheduledBody {
+    /// The day to schedule the group for, as midday UTC on that date. Null
+    /// removes the scheduled date of the group's items whose sources can.
+    scheduled: Option<DateTime<Utc>>,
 }
 
-pub async fn queue_group(
+/// Sets the day a group is scheduled for, or with none removes it, as
+/// [`set_due`] does its due date. Items count as changed only if their
+/// source could store it ([`crate::sources::Source::set_scheduled`]).
+pub async fn set_scheduled(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
-    Json(body): Json<QueueBody>,
+    Json(body): Json<ScheduledBody>,
 ) -> ApiResult<StatusCode> {
     find_group(&ws, group).await?;
-    db::set_queued_for(&ws.pool, group, Some(body.day)).await?;
-    Ok(state_changed(&ws, group))
-}
-
-pub async fn unqueue_group(
-    State(ws): State<AppState>,
-    Path(group): Path<i64>,
-) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    db::set_queued_for(&ws.pool, group, None).await?;
+    let mut editable = Vec::new();
+    let mut others = false;
+    for (source, item) in db::group_items(&ws.pool, group).await? {
+        let record = find_source(&ws, &source).await?;
+        let edits_scheduled = ws
+            .capabilities(&record)
+            .contains(Capabilities::EDIT_SCHEDULED);
+        if edits_scheduled {
+            editable.push((source, item));
+        } else {
+            others = true;
+        }
+    }
+    let mut refresh = Vec::new();
+    for (source, item) in &editable {
+        let running = ws
+            .running(source)
+            .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+        let stored = running
+            .source
+            .set_scheduled(item, body.scheduled)
+            .await
+            .map_err(|error| ApiError::Upstream(error.to_string()))?;
+        if stored {
+            if !refresh.contains(source) {
+                refresh.push(source.clone());
+            }
+        } else {
+            others = true;
+        }
+    }
+    // When every item stored it the group tracks them; otherwise it gets the
+    // date (or none) and every item is marked overridden.
+    let scheduled_override = others.then(|| body.scheduled.unwrap_or(groups::NO_DATE));
+    info!(group, scheduled = ?body.scheduled, asked = ?editable, kept = ?scheduled_override,
+        "user set the group's scheduled date");
+    db::set_scheduled_override(&ws.pool, group, scheduled_override).await?;
+    for source in refresh {
+        if let Some(running) = ws.running(&source) {
+            running.handle.refresh().await;
+        }
+    }
     Ok(state_changed(&ws, group))
 }
 
@@ -302,6 +338,8 @@ pub struct CreateBody {
     title: String,
     description: Option<String>,
     due: Option<DateTime<Utc>>,
+    /// The day to schedule it for, as midday UTC on that date.
+    scheduled: Option<DateTime<Utc>>,
 }
 
 /// Creates an item in a source that can, then refreshes the source so it
@@ -332,7 +370,7 @@ pub async fn create_item(
         .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
     running
         .source
-        .create(title, description, body.due)
+        .create(title, description, body.due, body.scheduled)
         .await
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
     running.handle.refresh().await;

@@ -186,6 +186,10 @@ pub struct SourceItem {
     pub description: Option<SummarizableString>,
     #[serde(default)]
     pub due: Option<DateTime<Utc>>,
+    /// The day the item is scheduled for, i.e. when the user means to work on
+    /// it, as midday UTC on that date.
+    #[serde(default)]
+    pub scheduled: Option<DateTime<Utc>>,
     /// Quick actions offered for this item, performed by [`Source::perform`].
     #[serde(default)]
     pub actions: Vec<QuickAction>,
@@ -278,6 +282,22 @@ pub trait Source: Send + Sync {
         ))
     }
 
+    /// Changes (or with `None` removes) the day an item is scheduled for in
+    /// the source itself (`scheduled` is midday UTC on that date). Only
+    /// called for types with [`Capabilities::EDIT_SCHEDULED`]. Returns
+    /// whether the item could store it: when it can't, its group gets the
+    /// dashboard's override instead, as for sources without the capability.
+    /// The source is refreshed afterwards.
+    async fn set_scheduled(
+        &self,
+        _item_id: &str,
+        _scheduled: Option<DateTime<Utc>>,
+    ) -> Result<bool, SourceError> {
+        Err(SourceError::Message(
+            "this source can't change scheduled dates".to_string(),
+        ))
+    }
+
     /// Changes an item's title in the source itself, and its description
     /// if `description` is given (empty to remove it). Only called for types
     /// with [`Capabilities::RENAME`], for items alone in their group; others
@@ -293,14 +313,16 @@ pub trait Source: Send + Sync {
         ))
     }
 
-    /// Creates an item titled `title`, described by `description` and due
-    /// on `due` if given. Only called for types with
-    /// [`Capabilities::CREATE`]. The source is refreshed afterwards.
+    /// Creates an item titled `title`, described by `description`, due on
+    /// `due` and scheduled for `scheduled` (midday UTC on that date) if
+    /// given. Only called for types with [`Capabilities::CREATE`]. The source
+    /// is refreshed afterwards.
     async fn create(
         &self,
         _title: &str,
         _description: Option<&str>,
         _due: Option<DateTime<Utc>>,
+        _scheduled: Option<DateTime<Utc>>,
     ) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source can't create items".to_string(),
@@ -321,12 +343,16 @@ impl Capabilities {
     /// Items can be renamed, and their descriptions changed, in the source
     /// ([`Source::rename`]).
     pub const RENAME: Self = Self(4);
+    /// The days items are scheduled for can be changed and removed in the
+    /// source ([`Source::set_scheduled`]), at least for some items.
+    pub const EDIT_SCHEDULED: Self = Self(8);
 
     /// Each capability with the name the API gives it.
     const NAMES: &[(Self, &str)] = &[
         (Self::EDIT_DUE, "edit_due"),
         (Self::CREATE, "create"),
         (Self::RENAME, "rename"),
+        (Self::EDIT_SCHEDULED, "edit_scheduled"),
     ];
 
     pub fn contains(self, other: Self) -> bool {

@@ -86,6 +86,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "modified": "2026-01-01T00:00:00Z",
                 "due": "2026-01-10T00:00:00Z",
                 "due_is_default": false,
+                "scheduled": null,
                 "actions": [],
                 "references": [],
                 "manually_grouped": false,
@@ -93,9 +94,9 @@ async fn items_are_filtered_by_context_and_sorted() {
             }],
             "due": "2026-01-10T00:00:00Z",
             "due_is_default": false,
+            "scheduled": null,
             "summary": null,
             "due_override": null,
-            "queued_for": null,
             "title": null,
             "snoozed_until": null,
             "snoozed_forever": false,
@@ -322,7 +323,11 @@ async fn state_changes_require_known_group() {
     assert_eq!(body["error"], "unknown group `999`");
 
     let (status, _) = app
-        .request(Method::DELETE, "/api/groups/999/due", None)
+        .request(
+            Method::PUT,
+            "/api/groups/999/due",
+            Some(json!({ "due": null })),
+        )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -334,6 +339,7 @@ async fn due_override() {
         .set_items(vec![item("1", 1, Some(10)), item("2", 2, None)]);
     app.refresh("home").await;
 
+    // The test source can't store due dates, so the group gets an override.
     let path = group_path(&app, "b", "2", "due").await;
     let (status, _) = app
         .request(
@@ -345,13 +351,11 @@ async fn due_override() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[0]["items"][0]["id"], "2");
+    assert_eq!(groups[0]["due"], "2026-01-05T00:00:00Z");
     assert_eq!(groups[0]["due_override"], "2026-01-05T00:00:00Z");
 
-    let (status, _) = app.request(Method::DELETE, &path, None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
-
-    // Removing a due date the source can't edit overrides it with none.
+    // Clearing a due date the source can't edit overrides it with none,
+    // which hides the item's own.
     let path = group_path(&app, "b", "1", "due").await;
     let (status, _) = app
         .request(Method::PUT, &path, Some(json!({ "due": null })))
@@ -359,36 +363,56 @@ async fn due_override() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
+    assert!(groups[1]["due"].is_null());
     assert_eq!(groups[1]["due_override"], "1970-01-01T00:00:00Z");
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/2", "b/1"]);
 
-    let (status, _) = app.request(Method::DELETE, &path, None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
-}
-
-#[tokio::test]
-async fn queue_and_unqueue() {
-    let app = setup().await;
-    app.source("b").set_items(vec![item("1", 1, None)]);
-    app.refresh("home").await;
-
-    let path = group_path(&app, "b", "1", "queue").await;
+    // Setting one again replaces it.
     let (status, _) = app
         .request(
             Method::PUT,
             &path,
-            Some(json!({ "day": "2026-01-05T08:00:00Z" })),
+            Some(json!({ "due": "2026-01-02T00:00:00Z" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
-    assert_eq!(groups[0]["queued_for"], "2026-01-05T08:00:00Z");
+    assert_eq!(groups[0]["due"], "2026-01-02T00:00:00Z");
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+}
 
-    let (status, _) = app.request(Method::DELETE, &path, None).await;
+#[tokio::test]
+async fn scheduled_override() {
+    let app = setup().await;
+    app.source("b")
+        .set_items(vec![item("1", 1, Some(10)), item("2", 1, Some(12))]);
+    app.refresh("home").await;
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+
+    // The test source can't store scheduled dates, so the group gets an
+    // override, and it's sorted by it when that's later than its due date.
+    let path = group_path(&app, "b", "1", "scheduled").await;
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &path,
+            Some(json!({ "scheduled": "2026-01-15T12:00:00Z" })),
+        )
+        .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
-    assert!(groups[0]["queued_for"].is_null());
+    assert_eq!(groups[1]["items"][0]["id"], "1");
+    assert_eq!(groups[1]["scheduled"], "2026-01-15T12:00:00Z");
+    assert!(groups[1]["items"][0]["scheduled"].is_null());
+
+    // Clearing it overrides it with none.
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "scheduled": null })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let groups = app.get("/api/contexts/home/items").await;
+    assert!(groups[0]["scheduled"].is_null());
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
 }
 
 #[tokio::test]
@@ -455,8 +479,12 @@ async fn events_stream_reports_changes() {
     let group = app.group(&b, "1").await;
     app.request(Method::POST, &format!("/api/sources/{b}/refresh"), None)
         .await;
-    app.request(Method::DELETE, &format!("/api/groups/{group}/due"), None)
-        .await;
+    app.request(
+        Method::PUT,
+        &format!("/api/groups/{group}/due"),
+        Some(json!({ "due": null })),
+    )
+    .await;
     app.add_context("extra").await;
 
     let mut received = String::new();

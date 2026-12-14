@@ -46,9 +46,12 @@ frontend in `frontend/`. See README.md for features and configuration.
   `config` for type specific settings.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
   fn, secret handling, OAuth scopes, select options fn) and `Registry`.
-  `Capabilities` (`EDIT_DUE`, `CREATE`, `RENAME`) are declared per type, and
-  a source can narrow its own with `Source::capabilities` (Slack's saved
-  messages lack `EDIT_DUE`); the API checks `Workspace::capabilities`.
+  `Capabilities` (`EDIT_DUE`, `EDIT_SCHEDULED`, `CREATE`, `RENAME`) are
+  declared per type, and a source can narrow its own with
+  `Source::capabilities` (Slack's saved messages lack `EDIT_DUE`); the API
+  checks `Workspace::capabilities`. Per item, `Source::set_scheduled`
+  returns false for an item that can't store a scheduled date (an assigned
+  Google task), which then gets the override.
   `sources/github.rs`, `sources/google_tasks.rs`, `sources/gmail.rs`,
   `sources/phabricator/`
   (`conduit.rs` is the Conduit client; the review rules are in
@@ -92,10 +95,12 @@ frontend in `frontend/`. See README.md for features and configuration.
     reconnecting" until it's connected again.
   - Google Tasks: items are due on the task's `deadline` (`{date: {year,
     month, day}}`, returned by the REST API but missing from its published
-    schema); `due` is only the scheduled date and is ignored, except for
-    tasks assigned from a Doc or Chat space (`assignmentInfo`, listed only
-    with `showAssigned=true`), which can't have deadlines: those are due on
-    `due`, and `set_due` changes it through REST. The REST API
+    schema) and scheduled for its `due` (the scheduled date), which
+    `set_scheduled` and `create` write through REST. Tasks assigned from a
+    Doc or Chat space (`assignmentInfo`, listed only with
+    `showAssigned=true`) can't have deadlines: those are due on `due`,
+    aren't scheduled (`set_scheduled` returns false), and `set_due` changes
+    `due` through REST. The REST API
     silently ignores writes to `deadline`, so `set_due` calls the Tasks MCP
     server's `update_task` (`[google] tasks_mcp_url`) with the same access
     token. It takes the web id, and REST ids are those base64 encoded
@@ -159,14 +164,27 @@ frontend in `frontend/`. See README.md for features and configuration.
   shows only the copy that sorts first. Items sharing references form a
   group, and the API lists groups (`Group`: its items, lead first, and the
   user's state). `groups` holds the state per group (snooze, due override,
-  `queued_for` for today/tomorrow, a `title` the user gave it), `group_members` maps item URLs to
-  groups, and groups of one item are stored too. Snoozing clears
-  `queued_for`, and unsnoozing doesn't restore it. A group is due on its
-  override (0, `groups::NO_DUE`, means no due date), else the earliest
-  member due date. Sorting lives in
-  `list_groups`: by due date ascending, so overdue groups (longest overdue
-  first) come before upcoming ones, then undated ones by their newest
-  member's `modified` descending.
+  `scheduled_override`, a `title` the user gave it), `group_members` maps item URLs to
+  groups, and groups of one item are stored too. Snoozing doesn't touch
+  the scheduled override. An override is the user's date for the group (0,
+  `groups::NO_DATE`, when they cleared it), or NULL when the group tracks
+  its items. `group_members` marks each member `due_overridden` and
+  `scheduled_overridden`: setting an override marks every member, and
+  marks only exist while that date's override isn't NULL. A group is due
+  on the earliest of its override (not `NO_DATE`) and its unmarked
+  listed members' due dates, or has none; it's scheduled the same way
+  from its members' `scheduled` (dates without a time, as midday UTC).
+  `list_groups` works these out, so the API's `Group.due`/`scheduled` are
+  the group's dates (`scheduled_override` isn't sent; `due_override` is,
+  for the badge's icon). `replace_items` unmarks a member whose date
+  changed, unless the override for that date is `NO_DATE`; members new to
+  a group (including items that left and came back, whose
+  `group_members` rows regrouping deleted) are unmarked. Marks are per
+  URL, so with duplicate URLs a change in any copy unmarks it. Sorting
+  lives in `list_groups`: by the later of the group's scheduled and due
+  dates (or the one it has) ascending, so overdue groups (longest overdue
+  first) come before upcoming ones, then those with neither by their
+  newest member's `modified` descending.
 - `groups.rs` — regrouping, run in `replace_items`'s transaction, after
   `delete_source` and once at startup. It connects items across every
   source by reference (union-find), then assigns each new group a stored
@@ -174,11 +192,18 @@ frontend in `frontend/`. See README.md for features and configuration.
   old group splits, the part with the most items keeps it and the others
   get new ids with a copy of its state. A group whose items came from
   several old groups is a new group with their state merged: the earliest
-  override, queue and snooze end (snoozed only if all were), and the
-  first title (the oldest group's). The lead is
+  due and scheduled overrides (`NO_DATE` only if none gave a date), the
+  earliest snooze end (snoozed only if all were), and the
+  first title (the oldest group's). Members' marks stay with them through
+  merges, splits and joins, and afterwards marks are cleared in groups
+  whose override for that date is NULL (`clear_unused_marks`). The lead is
   a task, else an issue, patch, review (`lead_rank`). `set_due` on a group
-  (`api/items.rs`) changes due dates in sources that can (`EDIT_DUE`:
-  Google Tasks) and sets the override only if some member's source can't.
+  (`api/items.rs`) writes the date (or none) to members whose sources can
+  (`EDIT_DUE`: Google Tasks); if all of them did, the override is set to
+  NULL and the marks cleared, otherwise the override is set to the date
+  (`NO_DATE` to clear it) and every member is marked. `set_scheduled`
+  does the same for scheduled dates (`EDIT_SCHEDULED`, and
+  `Source::set_scheduled` returning true).
   `set_title` renames a group of one item in its source if it can
   (`RENAME`: Google Tasks), clearing the group's title, and changes its
   description if one is given (`SourceItem.editable_description`, the
@@ -189,10 +214,20 @@ frontend in `frontend/`. See README.md for features and configuration.
   connected as if they shared a reference. `join` stores a pair for every
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)
   leaves the rest together; it can't split items sharing references.
-  A joined group's state is merged, except that it keeps the queue of the
-  group dropped on, so it stays in that group's section, and its title if
-  it has one.
+  A joined group's state is merged, except that it keeps the scheduled
+  override of the group dropped on, so it stays in that group's section,
+  and its title if it has one.
   Pairs with URLs no longer stored are deleted when regrouping.
+  Date changes are logged at `info`, to explain how a group got its dates:
+  `replace_items` logs each item whose due or scheduled date changed
+  ("item's due date changed"), new and departed items with dates, and
+  every group whose date differs after the fetch ("group's due date
+  changed", with one of its items' URLs; a group new since the fetch
+  started changes from none). `set_due`/`set_scheduled` log what the user
+  asked for and the override kept (`None` when every item stored it; 1970
+  is `NO_DATE`), and `regroup` logs overrides a new group takes from the
+  groups its items were in. Joining and removing from a group are logged
+  too, but not the dates they leave, nor `delete_source`.
 - `summaries.rs` — text written by an LLM (`[summaries]`: an
   OpenAI-compatible chat completions URL and model; off when unset): titles
   for groups of several items, and item titles and descriptions. The
@@ -264,9 +299,11 @@ frontend in `frontend/`. See README.md for features and configuration.
   references for its row: those on all of its items, once each, never the
   items themselves (`item-row` shows more than three as a "Links" badge
   opening a menu of them), and `drawerReferences`, those on several items
-  shown above them in `group-drawer` and each item's own shown in it; `queue.ts` — today/tomorrow queueing (`groups.queued_for` is the
-  start of the local day chosen; items whose day has started are today's
-  until cleared); `update.ts` — spots a new frontend build by comparing the
+  shown above them in `group-drawer` and each item's own shown in it;
+  `today.ts` — which groups are today's: those with a scheduled date
+  (`format.ts` `effectiveScheduled`) on or before today (local time), even
+  if overdue, and those without one that are overdue or due by the end of
+  today (default due dates included); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
@@ -275,8 +312,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   or middle click shows only that kind), then a "Today" card and an
   "Everything else" card. Both titles are shown even when their card is
   empty, so rows can be dragged onto them (`draggedGroup`): onto Today's
-  to queue them for today, onto Everything else's to take them out of
-  Today. Titles show the item count and collapse or expand the
+  to schedule them for today, onto Everything else's for tomorrow. Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
   When only one card has items, neither collapses and their titles
@@ -284,19 +320,22 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`inert`) so the height change animates (a grid row from `1fr` to
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
   installed Material Symbols). There is one `item-row` per group,
-  showing its lead and the lead's quick actions; snooze, due and queue
-  act on the group. A group with several items has an "N items" badge
-  that opens `group-drawer`, a side drawer listing each item with its own
-  due date and quick actions (and "Remove from group" for items with
+  showing its lead and the lead's quick actions; snooze, due and scheduled
+  dates act on the group. The due date menu has one clear item, "Clear
+  due date", shown when the group has a due date; the scheduled date menu
+  works like it ("Clear scheduled date"), and a future scheduled date shows as a badge (`event_upcoming`
+  icon and a short date) opening it. Scheduled dates are sent as midday
+  UTC on the local date (`toScheduled`). A group with several items has an
+  "N items" badge that opens `group-drawer`, a side drawer listing each
+  item with its own due and scheduled dates and quick actions (and "Remove from group" for items with
   `manually_grouped`). Rows are `draggable` outside the Snoozed view:
   dropping one on another fires `join`. The dragged group is kept in a
   module variable, because drag data can't be read before the drop.
   `app-shell` keeps the open group's id and
   looks it up again after each reload. Rows are keyed by group id with
   `repeat`, so state like an open menu stays with its group. Checkbox
-  dropdown items (the queue menu) bind `.checked=${live(..)}`, because
-  choosing one ticks it inside Web Awesome without Lit knowing. Choosing
-  the ticked queue choice clears it; there is no separate Clear item.
+  dropdown items would need `.checked=${live(..)}`, because choosing one
+  ticks it inside Web Awesome without Lit knowing.
 - `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
   `settings-page`, `context-dialog`, `source-dialog` (form generated from the
   source type's fields), `confirm-dialog` (asks before an action and shows its
@@ -328,10 +367,11 @@ frontend in `frontend/`. See README.md for features and configuration.
 ## Scope notes
 
 - Creating items: source types with `Capabilities::CREATE` implement
-  `Source::create` (title, optional description and due date), called by `POST
-  /api/sources/{source}/items`, which refreshes the source before
-  responding. Only Google Tasks can (into its list, or `@default` when it
-  shows every list; the deadline is set through MCP afterwards, as REST
+  `Source::create` (title, optional description, due date and scheduled
+  date), called by `POST /api/sources/{source}/items`, which refreshes the
+  source before responding. Only Google Tasks can (into its list, or
+  `@default` when it shows every list, scheduled through REST's `due` in
+  the same request; the deadline is set through MCP afterwards, as REST
   ignores it). The `+` button at the right of the filter bar opens
   `create-item-dialog`, through a menu of sources when the context has
   several that can create.

@@ -4,6 +4,8 @@
 # sources write it, for the group summaries; the rest show the fallback.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
+# A day to schedule an item for, `days` from today, as midday UTC.
+def on(days): (now | floor) + days * 86400 | strftime("%Y-%m-%dT12:00:00Z");
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
 def github_issue(repo; number): {source: "github_issue", id: "\(repo)#\(number)"};
@@ -170,16 +172,17 @@ def gmail(id): {source: "gmail", id: id};
   {
     id: "today",
     kind: "task",
-    title: "Queued for today",
+    title: "Scheduled for today",
     url: "https://tasks.google.com/task/today",
     modified: at(-4),
     description: "Shown in the Today card",
-    due: at(6)
+    scheduled: on(0),
+    due: at(24 * 3)
   },
   {
     id: "today-2",
     kind: "issue",
-    title: "Also queued for today",
+    title: "Also scheduled for today",
     url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1900000",
     icon: "symbol:bug_report",
     modified: at(-48),
@@ -188,9 +191,20 @@ def gmail(id): {source: "gmail", id: id};
   {
     id: "tomorrow",
     kind: "task",
-    title: "Queued for tomorrow",
+    title: "Scheduled for tomorrow",
     url: "https://tasks.google.com/task/tomorrow",
-    modified: at(-10)
+    modified: at(-10),
+    scheduled: on(1)
+  },
+  {
+    id: "scheduled-later",
+    kind: "task",
+    title: "Overdue, but scheduled for later",
+    url: "https://tasks.google.com/task/scheduled-later",
+    modified: at(-20),
+    description: "Not in the Today card until the day it's scheduled for",
+    scheduled: on(4),
+    due: at(-30)
   },
   {
     id: "overridden",

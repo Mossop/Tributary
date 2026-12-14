@@ -7,7 +7,8 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
+use tracing::info;
 
 use crate::groups::{self, GroupState};
 use crate::sources::references::{Described, Reference};
@@ -63,6 +64,8 @@ pub struct Item {
     pub due: Option<DateTime<Utc>>,
     /// Whether `due` is the source's default rather than the item's own.
     pub due_is_default: bool,
+    /// The day the source says the item is scheduled for.
+    pub scheduled: Option<DateTime<Utc>>,
     pub actions: Vec<QuickAction>,
     pub references: Vec<Described>,
     /// Whether the user grouped the item with others by hand.
@@ -79,10 +82,14 @@ pub struct Group {
     /// The group's items in the listed sources, the lead first, then the rest
     /// in list order.
     pub items: Vec<Item>,
-    /// The earliest due date of its items.
+    /// The group's due date: the earliest of the user's (its
+    /// `due_override`, unless that's [`groups::NO_DATE`]) and its listed
+    /// items' that aren't overridden (see [`groups`]).
     pub due: Option<DateTime<Utc>>,
-    /// Whether `due` is a source's default rather than the item's own.
+    /// Whether its earliest due item's date is a source's default.
     pub due_is_default: bool,
+    /// The day the group is scheduled for, worked out like `due`.
+    pub scheduled: Option<DateTime<Utc>>,
     /// The title generated for the group from its items (see
     /// [`crate::summaries`]), if it has several.
     pub summary: Option<String>,
@@ -90,15 +97,17 @@ pub struct Group {
     pub state: GroupState,
 }
 
-impl Group {
-    /// The override if there is one, otherwise the earliest of its items'.
-    fn effective_due(&self) -> Option<DateTime<Utc>> {
-        match self.state.due_override {
-            Some(due) if due == groups::NO_DUE => None,
-            Some(due) => Some(due),
-            None => self.due,
-        }
+/// The earlier of two dates, or the one there is.
+fn earliest(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
+}
+
+/// The date a user's override gives: none for [`groups::NO_DATE`].
+fn user_date(overridden: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    overridden.filter(|&date| date != groups::NO_DATE)
 }
 
 #[derive(FromRow)]
@@ -114,15 +123,18 @@ struct ItemRow {
     modified: i64,
     due: Option<i64>,
     due_is_default: bool,
+    scheduled: Option<i64>,
     actions: String,
     refs: String,
     manually_grouped: bool,
     editable_description: Option<String>,
     group_id: i64,
+    due_overridden: bool,
+    scheduled_overridden: bool,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
     due_override: Option<i64>,
-    queued_for: Option<i64>,
+    scheduled_override: Option<i64>,
     group_title: Option<String>,
     summary: Option<String>,
 }
@@ -133,7 +145,7 @@ impl ItemRow {
             snoozed_until: self.snoozed_until.map(from_ms),
             snoozed_forever: self.snoozed_forever,
             due_override: self.due_override.map(from_ms),
-            queued_for: self.queued_for.map(from_ms),
+            scheduled_override: self.scheduled_override.map(from_ms),
             title: self.group_title.clone(),
         }
     }
@@ -154,6 +166,7 @@ impl ItemRow {
             modified: from_ms(row.modified),
             due: row.due.map(from_ms),
             due_is_default: row.due_is_default,
+            scheduled: row.scheduled.map(from_ms),
             actions: parse_actions(&row.actions),
             // Rows from before references were structured don't parse; the
             // next poll rewrites them.
@@ -309,11 +322,11 @@ pub enum Filter {
 
 /// Lists the groups of items from the given sources, with only those items.
 ///
-/// Groups with a due date (the override if set, otherwise the earliest of
-/// their items') come first, earliest first: overdue ones, longest overdue
-/// first, then upcoming ones, soonest first. Then come groups without a due
-/// date, most recently modified first. A group's items are ordered the same
-/// way by their own due dates, after its lead (see [`groups::lead_rank`]).
+/// Groups with a due or scheduled date (see [`Group`]) come first, by the later of the two (or the
+/// one they have), earliest first: overdue ones, longest overdue first, then
+/// upcoming ones, soonest first. Then come groups with neither, most
+/// recently modified first. A group's items are ordered by their own due
+/// dates, after its lead (see [`groups::lead_rank`]).
 ///
 /// Items are identified by their URL: when several sources yield the same
 /// one, only the copy that would be listed first is.
@@ -327,13 +340,13 @@ pub async fn list_groups(
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
-               i.modified, i.due, i.due_is_default, i.actions, i.refs,
+               i.modified, i.due, i.due_is_default, i.scheduled, i.actions, i.refs,
                EXISTS (
                    SELECT 1 FROM manual_links l WHERE l.a = i.url OR l.b = i.url
                ) AS manually_grouped,
                i.editable_description,
-               m.group_id,
-               g.snoozed_until, g.snoozed_forever, g.due_override, g.queued_for,
+               m.group_id, m.due_overridden, m.scheduled_overridden,
+               g.snoozed_until, g.snoozed_forever, g.due_override, g.scheduled_override,
                g.title AS group_title, g.summary
         FROM (
             SELECT *, ROW_NUMBER() OVER (
@@ -373,21 +386,29 @@ pub async fn list_groups(
         let id = row.group_id;
         let state = row.state();
         let summary = row.summary.clone();
+        let (due_overridden, scheduled_overridden) = (row.due_overridden, row.scheduled_overridden);
         let item = row.into_item(&files);
-        match positions.get(&id) {
-            Some(&position) => groups[position].items.push(item),
-            None => {
-                positions.insert(id, groups.len());
-                groups.push(Group {
-                    id,
-                    due: item.due,
-                    due_is_default: item.due_is_default,
-                    items: vec![item],
-                    summary,
-                    state,
-                });
-            }
+        let position = *positions.entry(id).or_insert_with(|| {
+            groups.push(Group {
+                id,
+                // The user's dates, until its items' are added below.
+                due: user_date(state.due_override),
+                due_is_default: item.due_is_default,
+                scheduled: user_date(state.scheduled_override),
+                items: Vec::new(),
+                summary,
+                state,
+            });
+            groups.len() - 1
+        });
+        let group = &mut groups[position];
+        if !due_overridden {
+            group.due = earliest(group.due, item.due);
         }
+        if !scheduled_overridden {
+            group.scheduled = earliest(group.scheduled, item.scheduled);
+        }
+        group.items.push(item);
     }
     groups.retain(|group| group.state.is_snoozed(now) == (filter == Filter::Snoozed));
     for group in &mut groups {
@@ -399,12 +420,15 @@ pub async fn list_groups(
         group.items.insert(0, lead);
     }
     let modified = |group: &Group| group.items.iter().map(|item| item.modified).max();
+    // The later of the two dates, or the one there is: `None` is less than
+    // any date.
+    let date = |group: &Group| group.scheduled.max(group.due);
     groups.sort_by(|a, b| {
-        let (due_a, due_b) = (a.effective_due(), b.effective_due());
-        due_a
+        let (date_a, date_b) = (date(a), date(b));
+        date_a
             .is_none()
-            .cmp(&due_b.is_none())
-            .then(due_a.cmp(&due_b))
+            .cmp(&date_b.is_none())
+            .then(date_a.cmp(&date_b))
             .then(modified(b).cmp(&modified(a)))
             .then_with(|| a.items[0].source_id.cmp(&b.items[0].source_id))
             .then_with(|| a.items[0].id.cmp(&b.items[0].id))
@@ -495,10 +519,73 @@ pub async fn item_actions(
     Ok(actions.as_deref().map(parse_actions))
 }
 
-/// An item's stored title and description, which a fetch may keep.
+/// A group's due and scheduled dates, with one of its items' URLs to tell
+/// which group it is.
+type GroupDates = (String, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// Every group's dates, to log how a fetch changes them.
+async fn group_dates(conn: &mut SqliteConnection) -> sqlx::Result<HashMap<i64, GroupDates>> {
+    type Row = (
+        i64,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT m.group_id, MIN(m.url), g.due_override, g.scheduled_override,
+                MIN(CASE WHEN NOT m.due_overridden THEN i.due END),
+                MIN(CASE WHEN NOT m.scheduled_overridden THEN i.scheduled END)
+         FROM group_members m
+         JOIN groups g ON g.id = m.group_id
+         JOIN items i ON i.url = m.url
+         GROUP BY m.group_id",
+    )
+    .fetch_all(conn)
+    .await?;
+    let date = |overridden: Option<i64>, items: Option<i64>| {
+        earliest(user_date(overridden.map(from_ms)), items.map(from_ms))
+    };
+    Ok(rows
+        .into_iter()
+        .map(|(id, url, due, scheduled, items_due, items_scheduled)| {
+            let dates = (url, date(due, items_due), date(scheduled, items_scheduled));
+            (id, dates)
+        })
+        .collect())
+}
+
+/// Logs the groups whose dates a fetch from `source_id` changed. Groups new
+/// since `before` (new items, or others merged or split) changed from none.
+fn log_date_changes(
+    source_id: &str,
+    before: &HashMap<i64, GroupDates>,
+    after: &HashMap<i64, GroupDates>,
+) {
+    for (&group, (url, due, scheduled)) in after {
+        let (old_due, old_scheduled) = match before.get(&group) {
+            Some((_, due, scheduled)) => (*due, *scheduled),
+            None => (None, None),
+        };
+        if old_due != *due {
+            info!(group, item = %url, source = source_id, from = ?old_due, to = ?due,
+                "group's due date changed");
+        }
+        if old_scheduled != *scheduled {
+            info!(group, item = %url, source = source_id, from = ?old_scheduled,
+                to = ?scheduled, "group's scheduled date changed");
+        }
+    }
+}
+
+/// An item's stored title and description, which a fetch may keep, and its
+/// dates, which a fetch may change.
 #[derive(FromRow)]
 struct StoredText {
     item_id: String,
+    due: Option<i64>,
+    scheduled: Option<i64>,
     title: String,
     title_summarizable: bool,
     description: Option<String>,
@@ -526,8 +613,10 @@ pub async fn replace_items(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
+    let before = group_dates(&mut tx).await?;
     let stored: Vec<StoredText> = sqlx::query_as(
-        "SELECT item_id, title, title_summarizable, description, description_summarizable
+        "SELECT item_id, due, scheduled, title, title_summarizable, description,
+                description_summarizable
          FROM items WHERE source_id = ?1",
     )
     .bind(source_id)
@@ -558,9 +647,10 @@ pub async fn replace_items(
             INSERT OR REPLACE INTO items
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
                  actions, refs, due_is_default, context, title_original, title_summarizable,
-                 description_original, description_summarizable, editable_description)
+                 description_original, description_summarizable, editable_description,
+                 scheduled)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19)
+                    ?18, ?19, ?20)
             "#,
         )
         .bind(source_id)
@@ -586,10 +676,58 @@ pub async fn replace_items(
                 .is_some_and(|d| d.needs_summarizing),
         )
         .bind(&item.editable_description)
+        .bind(item.scheduled.map(to_ms))
         .execute(&mut *tx)
         .await?;
     }
     groups::regroup(&mut tx, now).await?;
+    // An item whose date changed counts towards its group's again, except
+    // in a group the user said has no date.
+    for item in items {
+        let Some(stored) = stored.get(&item.id) else {
+            if item.due.is_some() || item.scheduled.is_some() {
+                info!(source = source_id, item = %item.url, due = ?item.due,
+                    scheduled = ?item.scheduled, "new item with dates");
+            }
+            continue;
+        };
+        if stored.due != item.due.map(to_ms) {
+            info!(source = source_id, item = %item.url, from = ?stored.due.map(from_ms),
+                to = ?item.due, "item's due date changed");
+            sqlx::query(
+                "UPDATE group_members SET due_overridden = 0
+                 WHERE url = ?1
+                   AND group_id NOT IN (SELECT id FROM groups WHERE due_override = ?2)",
+            )
+            .bind(&item.url)
+            .bind(to_ms(groups::NO_DATE))
+            .execute(&mut *tx)
+            .await?;
+        }
+        if stored.scheduled != item.scheduled.map(to_ms) {
+            info!(source = source_id, item = %item.url,
+                from = ?stored.scheduled.map(from_ms), to = ?item.scheduled,
+                "item's scheduled date changed");
+            sqlx::query(
+                "UPDATE group_members SET scheduled_overridden = 0
+                 WHERE url = ?1
+                   AND group_id NOT IN (SELECT id FROM groups WHERE scheduled_override = ?2)",
+            )
+            .bind(&item.url)
+            .bind(to_ms(groups::NO_DATE))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    let fetched: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    for gone in stored.values() {
+        let dated = gone.due.is_some() || gone.scheduled.is_some();
+        if dated && !fetched.contains(gone.item_id.as_str()) {
+            info!(source = source_id, item = %gone.item_id, due = ?gone.due.map(from_ms),
+                scheduled = ?gone.scheduled.map(from_ms), "item with dates is gone");
+        }
+    }
+    log_date_changes(source_id, &before, &group_dates(&mut tx).await?);
     sqlx::query(
         r#"
         INSERT INTO source_status (source_id, last_attempt, last_success, last_error)
@@ -670,21 +808,17 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
 // The user's state is kept per group.
 
 /// Snoozes a group until the given time, or forever if `until` is `None`.
-/// This takes it out of the today/tomorrow queue.
 pub async fn set_snooze(
     pool: &SqlitePool,
     group: i64,
     until: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3, queued_for = NULL
-         WHERE id = ?1",
-    )
-    .bind(group)
-    .bind(until.map(to_ms))
-    .bind(until.is_none())
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3 WHERE id = ?1")
+        .bind(group)
+        .bind(until.map(to_ms))
+        .bind(until.is_none())
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -696,34 +830,48 @@ pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Sets (or with `None` clears) the user's override of a group's due date
-/// ([`groups::NO_DUE`] for none).
+/// Sets the user's due date for a group ([`groups::NO_DATE`] for none),
+/// marking every current member overridden, so only members joining later,
+/// or whose dates change, count alongside it. With `None` the group tracks
+/// its items' dates again, and its members are unmarked.
 pub async fn set_due_override(
     pool: &SqlitePool,
     group: i64,
     due: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE groups SET due_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(due.map(to_ms))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    sqlx::query("UPDATE group_members SET due_overridden = ?2 WHERE group_id = ?1")
+        .bind(group)
+        .bind(due.is_some())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
-/// Queues a group for the day starting at `day`, or with `None` takes it out
-/// of the queue.
-pub async fn set_queued_for(
+/// Sets the user's scheduled date for a group, as [`set_due_override`] does
+/// its due date.
+pub async fn set_scheduled_override(
     pool: &SqlitePool,
     group: i64,
     day: Option<DateTime<Utc>>,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE groups SET queued_for = ?2 WHERE id = ?1")
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE groups SET scheduled_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(day.map(to_ms))
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    sqlx::query("UPDATE group_members SET scheduled_overridden = ?2 WHERE group_id = ?1")
+        .bind(group)
+        .bind(day.is_some())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 /// Sets (or with `None` clears) the title the user gave a group.
@@ -762,6 +910,7 @@ mod tests {
             created: None,
             description: None,
             due: due.map(time),
+            scheduled: None,
             actions: Vec::new(),
             due_from: None,
             references: Vec::new(),
@@ -970,60 +1119,185 @@ mod tests {
         let groups = list_groups(&pool, &["a"], Filter::Active, time(1))
             .await
             .unwrap();
-        assert_eq!(groups[0].due, None);
+        // The group's due date is the override.
+        assert_eq!(groups[0].due, Some(time(5)));
         assert_eq!(groups[0].state.due_override, Some(time(5)));
 
         set_due_override(&pool, two, None).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/1", "a/2"]);
     }
 
+    /// An item scheduled for `scheduled` (a day) by its source.
+    fn scheduled(id: &str, due: Option<u32>, scheduled: Option<u32>) -> SourceItem {
+        SourceItem {
+            scheduled: scheduled.map(time),
+            ..item(id, 1, due)
+        }
+    }
+
     #[tokio::test]
-    async fn queues_items() {
+    async fn sorts_by_the_later_of_scheduled_and_due() {
+        let pool = connect_in_memory().await.unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[
+                // Sorted on the 20th, when it's due.
+                scheduled("scheduled-before-due", Some(20), Some(5)),
+                // On the 15th, when it's scheduled.
+                scheduled("scheduled-after-due", Some(10), Some(15)),
+                scheduled("only-scheduled", None, Some(12)),
+                scheduled("only-due", Some(18), None),
+                scheduled("neither", None, None),
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ids(&pool, &["a"], Filter::Active, 1).await,
+            [
+                "a/only-scheduled",
+                "a/scheduled-after-due",
+                "a/only-due",
+                "a/scheduled-before-due",
+                "a/neither"
+            ]
+        );
+        let groups = list_groups(&pool, &["a"], Filter::Active, time(1))
+            .await
+            .unwrap();
+        assert_eq!(groups[0].scheduled, Some(time(12)));
+        assert_eq!(groups[0].items[0].scheduled, Some(time(12)));
+
+        // Overrides count instead of the items' dates, and no scheduled date
+        // leaves the due date.
+        set_scheduled_override(&pool, group(&pool, "only-due").await, Some(time(25)))
+            .await
+            .unwrap();
+        set_scheduled_override(
+            &pool,
+            group(&pool, "scheduled-after-due").await,
+            Some(groups::NO_DATE),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ids(&pool, &["a"], Filter::Active, 1).await,
+            [
+                "a/scheduled-after-due",
+                "a/only-scheduled",
+                "a/scheduled-before-due",
+                "a/only-due",
+                "a/neither"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sets_and_clears_scheduled_overrides() {
         let pool = connect_in_memory().await.unwrap();
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         let one = group(&pool, "1").await;
-        let queued_for = async || {
+        let scheduled = async || {
             list_groups(&pool, &["a"], Filter::Active, time(1))
                 .await
                 .unwrap()[0]
                 .state
-                .queued_for
+                .scheduled_override
         };
-        assert_eq!(queued_for().await, None);
+        assert_eq!(scheduled().await, None);
 
-        set_queued_for(&pool, one, Some(time(2))).await.unwrap();
-        assert_eq!(queued_for().await, Some(time(2)));
+        set_scheduled_override(&pool, one, Some(time(2)))
+            .await
+            .unwrap();
+        assert_eq!(scheduled().await, Some(time(2)));
         // Other state is kept.
         set_due_override(&pool, one, Some(time(5))).await.unwrap();
-        assert_eq!(queued_for().await, Some(time(2)));
+        assert_eq!(scheduled().await, Some(time(2)));
 
-        set_queued_for(&pool, one, None).await.unwrap();
-        assert_eq!(queued_for().await, None);
+        set_scheduled_override(&pool, one, None).await.unwrap();
+        assert_eq!(scheduled().await, None);
     }
 
     #[tokio::test]
-    async fn snoozing_clears_the_queue() {
+    async fn snoozing_keeps_the_scheduled_date() {
         let pool = connect_in_memory().await.unwrap();
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
         let one = group(&pool, "1").await;
+        set_scheduled_override(&pool, one, Some(time(1)))
+            .await
+            .unwrap();
         for until in [Some(time(5)), None] {
-            set_queued_for(&pool, one, Some(time(1))).await.unwrap();
             set_snooze(&pool, one, until).await.unwrap();
             let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(2))
                 .await
                 .unwrap();
-            assert_eq!(snoozed[0].state.queued_for, None, "snoozed until {until:?}");
-            // Unsnoozing doesn't queue it again.
+            assert_eq!(
+                snoozed[0].state.scheduled_override,
+                Some(time(1)),
+                "snoozed until {until:?}"
+            );
             clear_snooze(&pool, one).await.unwrap();
             let active = list_groups(&pool, &["a"], Filter::Active, time(2))
                 .await
                 .unwrap();
-            assert_eq!(active[0].state.queued_for, None);
+            assert_eq!(active[0].state.scheduled_override, Some(time(1)));
         }
+    }
+
+    #[tokio::test]
+    async fn migration_leaves_queued_groups_unscheduled() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(22, &pool).await.unwrap();
+        sqlx::query("INSERT INTO groups (id, queued_for) VALUES (1, ?1), (2, NULL)")
+            .bind(to_ms(time(5)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE groups SET due_override = ?1 WHERE id = 1")
+            .bind(to_ms(time(9)))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO group_members (url, group_id) VALUES ('a', 1), ('b', 1), ('c', 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrator.run(&pool).await.unwrap();
+        let scheduled: Vec<Option<i64>> =
+            sqlx::query_scalar("SELECT scheduled_override FROM groups ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(scheduled, [None, None]);
+        // Members of groups with a due override were overridden.
+        let marks: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT url, due_overridden, scheduled_overridden FROM group_members ORDER BY url",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            marks,
+            [
+                ("a".into(), true, false),
+                ("b".into(), true, false),
+                ("c".into(), false, false)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1262,7 +1536,8 @@ mod tests {
             .unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].items.len(), 1);
-        assert_eq!(groups[0].due, None);
+        // Due on the override, the task having none of its own.
+        assert_eq!(groups[0].due, Some(time(18)));
     }
 
     #[tokio::test]
@@ -1438,7 +1713,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn joined_groups_are_queued_as_the_one_joined() {
+    async fn joined_groups_are_scheduled_as_the_one_joined() {
         let pool = connect_in_memory().await.unwrap();
         let items = [
             item("today", 1, None),
@@ -1449,20 +1724,24 @@ mod tests {
             .await
             .unwrap();
         let today = group(&pool, "today").await;
-        set_queued_for(&pool, today, Some(time(1))).await.unwrap();
-        let queued = |state: &GroupState| state.queued_for;
+        set_scheduled_override(&pool, today, Some(time(1)))
+            .await
+            .unwrap();
+        let scheduled = |state: &GroupState| state.scheduled_override;
 
-        // Today's item dropped on one that isn't: the group isn't queued.
+        // Today's item dropped on one that isn't: the group isn't scheduled.
         join_groups(&pool, group(&pool, "rest").await, today, time(1))
             .await
             .unwrap();
         let joined = states(&pool, 1).await;
         let joined = joined.iter().find(|(id, _)| id == "rest").unwrap();
-        assert_eq!(queued(&joined.1), None);
+        assert_eq!(scheduled(&joined.1), None);
 
-        // Dropped on today's group: it's queued for today.
+        // Dropped on today's group: it's scheduled for today.
         let today = group(&pool, "today").await;
-        set_queued_for(&pool, today, Some(time(1))).await.unwrap();
+        set_scheduled_override(&pool, today, Some(time(1)))
+            .await
+            .unwrap();
         join_groups(&pool, today, group(&pool, "other").await, time(1))
             .await
             .unwrap();
@@ -1470,7 +1749,7 @@ mod tests {
             states(&pool, 1)
                 .await
                 .into_iter()
-                .map(|(_, state)| state.queued_for)
+                .map(|(_, state)| state.scheduled_override)
                 .collect::<Vec<_>>(),
             [Some(time(1))]
         );
@@ -1529,6 +1808,282 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(title("one").await, None);
+    }
+
+    /// The listed group with the item `id`.
+    async fn group_of(pool: &SqlitePool, id: &str) -> Group {
+        list_groups(pool, &["a", "b"], Filter::Active, time(1))
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|group| group.items.iter().any(|item| item.id == id))
+            .unwrap()
+    }
+
+    /// Stores source `a`'s items, all referring to bug 1 so they're one
+    /// group, each `(id, due)`.
+    async fn fetch_group(pool: &SqlitePool, items: &[(&str, Option<u32>)]) {
+        let items: Vec<SourceItem> = items
+            .iter()
+            .map(|(id, due)| referring(id, 1, *due, &[1]))
+            .collect();
+        replace_items(pool, "a", &items, &HashSet::new(), time(1))
+            .await
+            .unwrap();
+    }
+
+    /// Every member's id and its due and scheduled marks, by id.
+    async fn marks(pool: &SqlitePool) -> Vec<(String, bool, bool)> {
+        let mut marks: Vec<(String, bool, bool)> =
+            sqlx::query_as("SELECT url, due_overridden, scheduled_overridden FROM group_members")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        for (url, _, _) in &mut marks {
+            *url = url.trim_start_matches("https://example.com/").to_string();
+        }
+        marks.sort();
+        marks
+    }
+
+    #[tokio::test]
+    async fn groups_without_an_override_are_due_with_their_earliest_item() {
+        let pool = connect_in_memory().await.unwrap();
+        fetch_group(&pool, &[("x", Some(10)), ("y", Some(15))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(10)));
+        // It follows its items, later or earlier.
+        fetch_group(&pool, &[("x", Some(20)), ("y", Some(15))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(15)));
+        fetch_group(&pool, &[("x", Some(5)), ("y", Some(15))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(5)));
+        // The earliest leaving leaves the next earliest.
+        fetch_group(&pool, &[("y", Some(15))]).await;
+        assert_eq!(group_of(&pool, "y").await.due, Some(time(15)));
+    }
+
+    #[tokio::test]
+    async fn an_override_ignores_the_items_there_were() {
+        let pool = connect_in_memory().await.unwrap();
+        // An email with a default due date that has passed.
+        fetch_group(&pool, &[("email", Some(3)), ("task", None)]).await;
+        let id = group(&pool, "email").await;
+        set_due_override(&pool, id, Some(time(25))).await.unwrap();
+        assert_eq!(group_of(&pool, "email").await.due, Some(time(25)));
+        assert_eq!(
+            marks(&pool).await,
+            [("email".into(), true, false), ("task".into(), true, false)]
+        );
+
+        // A new item due earlier counts.
+        fetch_group(
+            &pool,
+            &[("email", Some(3)), ("task", None), ("new", Some(12))],
+        )
+        .await;
+        assert_eq!(group_of(&pool, "email").await.due, Some(time(12)));
+        // When it leaves, the override is the date again, not the others'.
+        fetch_group(&pool, &[("email", Some(3)), ("task", None)]).await;
+        assert_eq!(group_of(&pool, "email").await.due, Some(time(25)));
+
+        // The user's date outlives items leaving.
+        fetch_group(&pool, &[("email", Some(3))]).await;
+        assert_eq!(group_of(&pool, "email").await.due, Some(time(25)));
+    }
+
+    #[tokio::test]
+    async fn items_whose_dates_change_count_again() {
+        let pool = connect_in_memory().await.unwrap();
+        fetch_group(&pool, &[("x", Some(3)), ("y", Some(4))]).await;
+        let id = group(&pool, "x").await;
+        set_due_override(&pool, id, Some(time(25))).await.unwrap();
+
+        // Moved later than it was, but earlier than the group: it applies.
+        fetch_group(&pool, &[("x", Some(8)), ("y", Some(4))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(8)));
+        assert_eq!(
+            marks(&pool).await,
+            [("x".into(), false, false), ("y".into(), true, false)]
+        );
+        // Later than the group: the group's date stays.
+        fetch_group(&pool, &[("x", Some(30)), ("y", Some(4))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(25)));
+    }
+
+    #[tokio::test]
+    async fn cleared_groups_only_count_new_items() {
+        let pool = connect_in_memory().await.unwrap();
+        fetch_group(&pool, &[("x", Some(3)), ("y", Some(4))]).await;
+        let id = group(&pool, "x").await;
+        set_due_override(&pool, id, Some(groups::NO_DATE))
+            .await
+            .unwrap();
+        assert_eq!(group_of(&pool, "x").await.due, None);
+
+        // Existing items changing don't give it a date.
+        fetch_group(&pool, &[("x", Some(5)), ("y", Some(4))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, None);
+        // A new item does, until it leaves.
+        fetch_group(&pool, &[("x", Some(5)), ("y", Some(4)), ("z", Some(6))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(6)));
+        fetch_group(&pool, &[("x", Some(5)), ("y", Some(4))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, None);
+    }
+
+    #[tokio::test]
+    async fn setting_an_override_again_marks_everyone() {
+        let pool = connect_in_memory().await.unwrap();
+        fetch_group(&pool, &[("x", Some(3))]).await;
+        let id = group(&pool, "x").await;
+        set_due_override(&pool, id, Some(time(25))).await.unwrap();
+        fetch_group(&pool, &[("x", Some(3)), ("new", Some(12))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(12)));
+
+        set_due_override(&pool, id, Some(time(26))).await.unwrap();
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(26)));
+
+        // Without an override, the group tracks its items, unmarked.
+        set_due_override(&pool, id, None).await.unwrap();
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(3)));
+        assert_eq!(
+            marks(&pool).await,
+            [("new".into(), false, false), ("x".into(), false, false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn items_that_return_are_new() {
+        let pool = connect_in_memory().await.unwrap();
+        fetch_group(&pool, &[("x", Some(3)), ("y", None)]).await;
+        let id = group(&pool, "x").await;
+        set_due_override(&pool, id, Some(time(25))).await.unwrap();
+
+        fetch_group(&pool, &[("y", None)]).await;
+        fetch_group(&pool, &[("x", Some(3)), ("y", None)]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(time(3)));
+        assert_eq!(
+            marks(&pool).await,
+            [("x".into(), false, false), ("y".into(), true, false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn scheduled_dates_are_worked_out_like_due_dates() {
+        let pool = connect_in_memory().await.unwrap();
+        let fetch = |items: Vec<SourceItem>| {
+            let pool = pool.clone();
+            async move {
+                let items: Vec<SourceItem> = items
+                    .into_iter()
+                    .map(|item| SourceItem {
+                        references: vec![crate::sources::references::bugzilla(1)],
+                        ..item
+                    })
+                    .collect();
+                replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+                    .await
+                    .unwrap();
+            }
+        };
+        fetch(vec![
+            scheduled("x", None, Some(3)),
+            scheduled("y", None, Some(5)),
+        ])
+        .await;
+        assert_eq!(group_of(&pool, "x").await.scheduled, Some(time(3)));
+        let id = group(&pool, "x").await;
+        set_scheduled_override(&pool, id, Some(time(20)))
+            .await
+            .unwrap();
+        assert_eq!(group_of(&pool, "x").await.scheduled, Some(time(20)));
+        // A change unmarks the item.
+        fetch(vec![
+            scheduled("x", None, Some(4)),
+            scheduled("y", None, Some(5)),
+        ])
+        .await;
+        assert_eq!(group_of(&pool, "x").await.scheduled, Some(time(4)));
+        // Cleared, changes don't count.
+        set_scheduled_override(&pool, id, Some(groups::NO_DATE))
+            .await
+            .unwrap();
+        fetch(vec![
+            scheduled("x", None, Some(2)),
+            scheduled("y", None, Some(5)),
+        ])
+        .await;
+        assert_eq!(group_of(&pool, "x").await.scheduled, None);
+    }
+
+    #[tokio::test]
+    async fn marks_move_with_their_items() {
+        let pool = connect_in_memory().await.unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[
+                referring("one", 1, Some(3), &[1]),
+                referring("two", 1, Some(5), &[2]),
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let one = group(&pool, "one").await;
+        set_due_override(&pool, one, Some(time(20))).await.unwrap();
+
+        // Merged by a patch for both bugs: the override is kept, as is
+        // "one"'s mark, and "two" counts.
+        let patch = |bugs: &[u32]| referring("patch", 1, None, bugs);
+        replace_items(&pool, "b", &[patch(&[1, 2])], &HashSet::new(), time(2))
+            .await
+            .unwrap();
+        assert_eq!(group(&pool, "two").await, group(&pool, "one").await);
+        assert_eq!(group_of(&pool, "one").await.due, Some(time(5)));
+        assert_eq!(
+            marks(&pool).await,
+            [
+                ("one".into(), true, false),
+                ("patch".into(), false, false),
+                ("two".into(), false, false)
+            ]
+        );
+
+        // Split again: "one" keeps its mark in its group with the override.
+        replace_items(&pool, "b", &[patch(&[1])], &HashSet::new(), time(3))
+            .await
+            .unwrap();
+        assert_eq!(group_of(&pool, "one").await.due, Some(time(20)));
+        assert_eq!(marks(&pool).await[0], ("one".into(), true, false));
+    }
+
+    #[tokio::test]
+    async fn joining_a_group_without_an_override_clears_marks() {
+        let pool = connect_in_memory().await.unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[scheduled("a", None, Some(3)), scheduled("b", None, Some(5))],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let a = group(&pool, "a").await;
+        set_scheduled_override(&pool, a, Some(time(10)))
+            .await
+            .unwrap();
+        assert_eq!(group_of(&pool, "a").await.scheduled, Some(time(10)));
+
+        // Dropped on "b"'s group, which isn't scheduled by hand.
+        join_groups(&pool, group(&pool, "b").await, a, time(1))
+            .await
+            .unwrap();
+        assert_eq!(group_of(&pool, "a").await.scheduled, Some(time(3)));
+        assert_eq!(
+            marks(&pool).await,
+            [("a".into(), false, false), ("b".into(), false, false)]
+        );
     }
 
     /// Every item's id and whether it's grouped by hand, by id.

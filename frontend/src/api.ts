@@ -44,7 +44,9 @@ export interface Source {
   /** What the source can do: `edit_due` if items' due dates are
    * changed and removed in the source rather than overridden, `create` if
    * items can be created with `createItem`, `rename` if an item alone in
-   * its group is renamed in the source by `setTitle`. */
+   * its group is renamed in the source by `setTitle`, `edit_scheduled` if
+   * items' scheduled dates can be changed in the source, at least for some
+   * items. */
   capabilities: string[];
 }
 
@@ -158,6 +160,8 @@ export interface Item {
   due: string | null;
   /** Whether `due` is the source's default rather than the item's own. */
   due_is_default: boolean;
+  /** The day its source says it's scheduled for, as midday UTC. */
+  scheduled: string | null;
   actions: QuickAction[];
   /** What the item is about, including itself (first). Items sharing one
    * are grouped. */
@@ -175,14 +179,16 @@ export interface Group {
   id: number;
   /** Its items in the context's sources, the lead first. */
   items: Item[];
-  /** The earliest due date of its items. */
+  /** Its due date: the earliest of the user's date and its items' that
+   * the user's doesn't override. */
   due: string | null;
-  /** Whether `due` is a source's default rather than the item's own. */
+  /** Whether its earliest due item's date is a source's default. */
   due_is_default: boolean;
+  /** The due date the user gave it, the epoch for none, or null when it
+   * tracks its items. */
   due_override: string | null;
-  /** The start of the day the group is queued for. From then on it's one of
-   * today's until the queue is cleared. */
-  queued_for: string | null;
+  /** The day it's scheduled for, as midday UTC, worked out like `due`. */
+  scheduled: string | null;
   /** The title the user gave the group, shown instead of its lead's. */
   title: string | null;
   /** A title generated from its items, if it has several. Shown when the
@@ -292,28 +298,20 @@ export function unsnooze(group: Group) {
 }
 
 /** Sets a group's due date: its items from sources that can edit due dates
- * are changed, and the group gets an override if it has any others. With
- * null, removes the due date. */
+ * are changed, and if it has any others the group gets the date as an
+ * override of its items' current ones. With null, removes the due date. */
 export function setDue(group: Group, due: Date | null) {
   return request<void>("PUT", `${groupPath(group)}/due`, {
     due: due?.toISOString() ?? null,
   });
 }
 
-/** Clears the user's override of a group's due date. */
-export function clearDue(group: Group) {
-  return request<void>("DELETE", `${groupPath(group)}/due`);
-}
-
-/** Queues a group for the day starting at `day`. */
-export function queue(group: Group, day: Date) {
-  return request<void>("PUT", `${groupPath(group)}/queue`, {
-    day: day.toISOString(),
+/** Sets the day a group is scheduled for (midday UTC on that date), like
+ * `setDue`. With null, removes the scheduled date. */
+export function setScheduled(group: Group, scheduled: Date | null) {
+  return request<void>("PUT", `${groupPath(group)}/scheduled`, {
+    scheduled: scheduled?.toISOString() ?? null,
   });
-}
-
-export function unqueue(group: Group) {
-  return request<void>("DELETE", `${groupPath(group)}/queue`);
 }
 
 /** Gives a group a title, or with null clears it so it shows its lead's.
@@ -464,10 +462,12 @@ export function createItem(
   title: string,
   description: string | null,
   due: Date | null,
+  scheduled: Date | null,
 ) {
   return request<void>("POST", `${sourcePath(source)}/items`, {
     title,
     description,
     due: due?.toISOString() ?? null,
+    scheduled: scheduled?.toISOString() ?? null,
   });
 }

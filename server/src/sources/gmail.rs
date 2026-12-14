@@ -314,6 +314,7 @@ impl Thread {
             description,
             due: None,
             actions,
+            scheduled: None,
             due_from: None,
             references: refs,
             context: Some(context),

@@ -286,8 +286,9 @@ export class Store extends EventTarget {
     title: string,
     description: string | null,
     due: Date | null,
+    scheduled: Date | null,
   ) {
-    await api.createItem(source.id, title, description, due);
+    await api.createItem(source.id, title, description, due, scheduled);
     await this.loadItems();
   }
 
@@ -383,14 +384,10 @@ export class Store extends EventTarget {
     return this.mutate(api.setDue(group, due));
   }
 
-  clearDue(group: Group) {
-    return this.mutate(api.clearDue(group));
-  }
-
-  /** Queues a group for the day starting at `day`, or with null takes it
-   * out of the queue. */
-  queue(group: Group, day: Date | null) {
-    return this.mutate(day ? api.queue(group, day) : api.unqueue(group));
+  /** Schedules a group for a day (midday UTC on that date), or with null
+   * removes its scheduled date. */
+  setScheduled(group: Group, scheduled: Date | null) {
+    return this.mutate(api.setScheduled(group, scheduled));
   }
 
   /** Gives a group a title, or with null clears it. `description` is for

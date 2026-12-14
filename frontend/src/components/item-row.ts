@@ -1,6 +1,5 @@
 import { LitElement, type TemplateResult, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { live } from "lit/directives/live.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
 import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
@@ -17,18 +16,22 @@ import type {
   Source,
 } from "../api.ts";
 import {
+  absoluteDate,
   absoluteTime,
   effectiveDue,
+  effectiveScheduled,
   isOverdue,
   linkify,
   relativeTime,
   duePresets,
+  shortDate,
   snoozePresets,
+  toScheduled,
 } from "../format.ts";
 import { defaultTitle, groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS } from "../kinds.ts";
-import { isQueuedLater, isToday, startOfDay } from "../queue.ts";
+import { isScheduledLater } from "../today.ts";
 
 export type ItemAction =
   | { action: "snooze"; group: Group; until: Date | null }
@@ -37,10 +40,10 @@ export type ItemAction =
   /** A null `due` removes the group's due date. */
   | { action: "due"; group: Group; due: Date | null }
   | { action: "due-custom"; group: Group }
-  | { action: "clear-due"; group: Group }
-  /** Queue for the day starting at `day`, or with null take out of the
-   * queue. */
-  | { action: "queue"; group: Group; day: Date | null }
+  /** Schedule for a day (midday UTC on that date), or with null remove
+   * the group's scheduled date. */
+  | { action: "scheduled"; group: Group; scheduled: Date | null }
+  | { action: "scheduled-custom"; group: Group }
   /** Show the group's items. */
   | { action: "open-group"; group: Group }
   /** Ask for a new title for the group. */
@@ -69,6 +72,18 @@ const MAX_REFERENCES = 3;
 /** Shown for a reference whose icon fails to load, e.g. a web link's site
  * without a `/favicon.ico`. */
 const FALLBACK_REFERENCE_ICON = "language";
+
+/** The icon of a scheduled date, beside it. */
+const SCHEDULED_ICON = "event_upcoming";
+
+/** An item's or group's scheduled date: the icon and a brief date, for
+ * inside a tag. */
+export function renderScheduledDate(scheduled: Date, now: Date) {
+  return html`<span class="tag-content">
+    <wa-icon name=${SCHEDULED_ICON}></wa-icon>
+    ${shortDate(scheduled, now)}
+  </span>`;
+}
 
 /** The icon of a row showing a group, rather than a single item. */
 const GROUP_ICON = "stacks";
@@ -427,7 +442,7 @@ export class ItemActionEvent extends Event {
  * A row for a group of items, which are mostly different views of the same
  * thing (a bug, its patches, a conversation about it). It shows the group's
  * lead, links to the rest among its references, and a badge opening all of
- * them. Snoozing, due dates and queueing apply to the whole group.
+ * them. Snoozing, due dates and scheduled dates apply to the whole group.
  */
 @customElement("item-row")
 export class ItemRow extends LitElement {
@@ -514,7 +529,8 @@ export class ItemRow extends LitElement {
         outline-offset: var(--wa-focus-ring-offset);
       }
 
-      /* The due date badge is a button opening the due date menu. */
+      /* The due and scheduled date badges are buttons opening their
+         menus. */
       .due-trigger {
         all: unset;
         cursor: pointer;
@@ -659,9 +675,7 @@ export class ItemRow extends LitElement {
     let presets = duePresets(this.now);
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
-      if (value == "clear") {
-        this.fire({ action: "clear-due", group: this.group });
-      } else if (value == "remove") {
+      if (value == "remove") {
         this.fire({ action: "due", group: this.group, due: null });
       } else if (value == "custom") {
         this.fire({ action: "due-custom", group: this.group });
@@ -687,28 +701,13 @@ export class ItemRow extends LitElement {
     </wa-dropdown>`;
   }
 
-  /** Removes the group's due date if it has one, and clears the override if
-   * there is one. */
+  /** Removes the group's due date, if it has one. */
   private renderClearDue() {
-    let removable = effectiveDue(this.group) != null;
-    let overridden = this.group.due_override != null;
-    if (!removable && !overridden) {
+    if (effectiveDue(this.group) == null) {
       return nothing;
     }
-    return html`<wa-divider></wa-divider> ${
-        removable
-          ? html`<wa-dropdown-item value="remove"
-              >Clear due date</wa-dropdown-item
-            >`
-          : nothing
-      }
-      ${
-        overridden
-          ? html`<wa-dropdown-item value="clear"
-              >Clear due date override</wa-dropdown-item
-            >`
-          : nothing
-      }`;
+    return html`<wa-divider></wa-divider>
+      <wa-dropdown-item value="remove">Clear due date</wa-dropdown-item>`;
   }
 
   private renderSnoozedUntil() {
@@ -724,33 +723,75 @@ export class ItemRow extends LitElement {
     return nothing;
   }
 
-  /** The menu queueing the group for today or tomorrow. Choosing the one
-   * it's queued for takes it out of the queue. */
-  private renderQueueMenu() {
-    let today = isToday(this.group, this.now);
-    let later = isQueuedLater(this.group, this.now);
+  /** The group's scheduled date, if it's after today: today's (and
+   * earlier) groups are under Today. */
+  private renderScheduled() {
+    let scheduled = effectiveScheduled(this.group);
+    if (!scheduled || !isScheduledLater(this.group, this.now)) {
+      return nothing;
+    }
+    // Clicking the badge opens the scheduled date menu.
+    return this.renderScheduledMenu(
+      html`<button
+        slot="trigger"
+        class="due-trigger scheduled"
+        title="Scheduled for ${absoluteDate(scheduled)}. Change the scheduled date"
+      >
+        <wa-tag size="s" variant="neutral">
+          ${renderScheduledDate(scheduled, this.now)}
+        </wa-tag>
+      </button>`,
+      "bottom-start",
+    );
+  }
+
+  /** The scheduled date menu, opened by `trigger` (which has
+   * `slot="trigger"`). */
+  private renderScheduledMenu(trigger: TemplateResult, placement: string) {
+    // Days, as their dates' local dates.
+    let presets = [
+      { label: "Today", date: this.now },
+      ...duePresets(this.now),
+    ].map(({ label, date }) => ({ label, date: toScheduled(date) }));
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
-      let tomorrow = event.detail.item.value == "tomorrow";
-      let queued = tomorrow ? later : today;
-      this.fire({
-        action: "queue",
-        group: this.group,
-        day: queued ? null : startOfDay(this.now, tomorrow ? 1 : 0),
-      });
+      let value = event.detail.item.value;
+      if (value == "remove") {
+        this.fire({ action: "scheduled", group: this.group, scheduled: null });
+      } else if (value == "custom") {
+        this.fire({ action: "scheduled-custom", group: this.group });
+      } else {
+        this.fire({
+          action: "scheduled",
+          group: this.group,
+          scheduled: presets[Number(value)].date,
+        });
+      }
     };
-    return html`<wa-dropdown placement="bottom-end" @wa-select=${onSelect}>
-      <wa-button slot="trigger" appearance="plain" title="Queue">
-        <wa-icon name="today" label="Queue"></wa-icon>
-      </wa-button>
-      <!-- Choosing a checkbox item ticks it, and rows are reused for other
-        groups, so always set the live state. -->
-      <wa-dropdown-item value="today" type="checkbox" .checked=${live(today)}
-        >Today</wa-dropdown-item
-      >
-      <wa-dropdown-item value="tomorrow" type="checkbox" .checked=${live(later)}
-        >Tomorrow</wa-dropdown-item
-      >
+    return html`<wa-dropdown placement=${placement} @wa-select=${onSelect}>
+      ${trigger}
+      ${presets.map(
+        (preset, index) =>
+          html`<wa-dropdown-item value=${String(index)}>
+            ${preset.label}
+            <span slot="details"
+              >${preset.date.toLocaleDateString(undefined, {
+                dateStyle: "medium",
+              })}</span
+            >
+          </wa-dropdown-item>`,
+      )}
+      <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
+      ${this.renderClearScheduled()}
     </wa-dropdown>`;
+  }
+
+  /** Removes the group's scheduled date, if it has one. */
+  private renderClearScheduled() {
+    if (effectiveScheduled(this.group) == null) {
+      return nothing;
+    }
+    return html`<wa-divider></wa-divider>
+      <wa-dropdown-item value="remove">Clear scheduled date</wa-dropdown-item>`;
   }
 
   private renderActions() {
@@ -787,7 +828,16 @@ export class ItemRow extends LitElement {
           this.fire({ action: "quick", item: lead, id: action.id }),
         ),
       )}
-      ${this.renderQueueMenu()}
+      ${this.renderScheduledMenu(
+        html`<wa-button
+          slot="trigger"
+          appearance="plain"
+          title="Scheduled date"
+        >
+          <wa-icon name="today" label="Scheduled date"></wa-icon>
+        </wa-button>`,
+        "bottom-end",
+      )}
       <wa-dropdown placement="bottom-end" @wa-select=${onSnooze}>
         <wa-button slot="trigger" appearance="plain" title="Snooze">
           <wa-icon name="snooze" label="Snooze"></wa-icon>
@@ -920,18 +970,16 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The group's items and references beside the due date and queue or
-   * snooze state, if there are any. */
+  /** The group's items and references beside its scheduled and due dates
+   * and snooze state, if there are any. */
   private renderBottom() {
     let references = [
       this.renderMembers(),
       ...renderReferences(this.shownReferences(), this.iconFailed),
     ].filter((part) => part != nothing);
     let meta = [
+      this.renderScheduled(),
       this.renderDue(),
-      isQueuedLater(this.group, this.now)
-        ? html`<span>Queued for tomorrow</span>`
-        : nothing,
       this.snoozed ? this.renderSnoozedUntil() : nothing,
     ].filter((part) => part != nothing);
     if (references.length == 0 && meta.length == 0) {

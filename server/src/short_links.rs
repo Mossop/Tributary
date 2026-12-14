@@ -182,6 +182,7 @@ mod tests {
             description: None,
             due: None,
             actions: Vec::new(),
+            scheduled: None,
             due_from: None,
             references,
             link: None,

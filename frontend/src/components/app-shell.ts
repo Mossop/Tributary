@@ -17,9 +17,9 @@ import {
   routeUrl,
   takeHideSwitcher,
 } from "../route.ts";
-import { effectiveDue } from "../format.ts";
+import { effectiveDue, effectiveScheduled, toScheduled } from "../format.ts";
 import { defaultTitle } from "../groups.ts";
-import { isToday, splitToday, startOfDay } from "../queue.ts";
+import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
@@ -353,11 +353,8 @@ export class AppShell extends LitElement {
       case "due":
         await this.store.setDue(detail.group, detail.due);
         break;
-      case "clear-due":
-        await this.store.clearDue(detail.group);
-        break;
-      case "queue":
-        await this.store.queue(detail.group, detail.day);
+      case "scheduled":
+        await this.store.setScheduled(detail.group, detail.scheduled);
         break;
       case "open-group":
         this.openGroup = detail.group.id;
@@ -426,6 +423,21 @@ export class AppShell extends LitElement {
         let due = await this.dateDialog.pick("Due date", initial);
         if (due) {
           await this.store.setDue(group, due);
+        }
+        break;
+      }
+      case "scheduled-custom": {
+        let { group } = detail;
+        let initial =
+          effectiveScheduled(group) ??
+          new Date(Date.now() + 24 * 60 * 60 * 1000);
+        let scheduled = await this.dateDialog.pick(
+          "Scheduled date",
+          initial,
+          true,
+        );
+        if (scheduled) {
+          await this.store.setScheduled(group, scheduled);
         }
         break;
       }
@@ -614,8 +626,8 @@ export class AppShell extends LitElement {
       return nothing;
     }
     let create = (source: Source) =>
-      this.createDialog.show(source, (title, description, due) =>
-        this.store.createItem(source, title, description, due),
+      this.createDialog.show(source, (title, description, due, scheduled) =>
+        this.store.createItem(source, title, description, due, scheduled),
       );
     if (sources.length == 1) {
       return html`<wa-button
@@ -810,8 +822,8 @@ export class AppShell extends LitElement {
     this.dropTarget = null;
   };
 
-  /** Queues a group dropped on Today's title for today, or takes one
-   * dropped on Everything else's out of the queue. */
+  /** Schedules a group dropped on Today's title for today, or one dropped
+   * on Everything else's for tomorrow. */
   private async onSectionDrop(event: DragEvent, section: Section, now: Date) {
     this.dropTarget = null;
     let group = this.droppable(event, section, now);
@@ -819,8 +831,11 @@ export class AppShell extends LitElement {
       return;
     }
     event.preventDefault();
-    let day = section == "today" ? startOfDay(new Date()) : null;
-    await this.store.queue(group, day);
+    let day = new Date();
+    if (section == "rest") {
+      day.setDate(day.getDate() + 1);
+    }
+    await this.store.setScheduled(group, toScheduled(day));
   }
 
   private sourcesById() {

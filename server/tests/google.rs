@@ -800,8 +800,10 @@ async fn sets_due_dates_on_tasks() {
         .iter()
         .find(|g| g["items"][0]["id"] == "inbox/dDE")
         .unwrap();
-    // Nothing else in the group needs an override.
+    // Nothing else in the group needs an override, so the group shows the
+    // task's due date as the source has it (the mock doesn't change it).
     assert_eq!(task["due_override"], Value::Null);
+    assert_eq!(task["due"], "2026-02-01T12:00:00Z");
 }
 
 #[tokio::test]
@@ -908,7 +910,7 @@ async fn removes_due_dates_from_tasks() {
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     assert_eq!(
         source["capabilities"],
-        json!(["edit_due", "create", "rename"])
+        json!(["edit_due", "create", "rename", "edit_scheduled"])
     );
     app.refresh("default").await;
     let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
@@ -968,9 +970,168 @@ async fn removes_due_dates_from_assigned_tasks() {
     set_due_on_assigned_task(Value::Null, Value::Null).await;
 }
 
-/// Mocks creating a task titled "New task" in `list`, which gets the id
+#[tokio::test]
+async fn tasks_are_scheduled_for_their_due_dates() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/lists/inbox/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items": [{
+                "id": "dDE",
+                "title": "First",
+                "status": "needsAction",
+                "due": "2026-03-02T00:00:00.000Z",
+                "deadline": { "date": { "year": 2026, "month": 3, "day": 6 } },
+                "updated": "2026-01-01T00:00:00Z",
+            }],
+        })))
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let groups = app.get("/api/contexts/default/items").await;
+    assert_eq!(groups[0]["items"][0]["due"], "2026-03-06T12:00:00Z");
+    assert_eq!(groups[0]["items"][0]["scheduled"], "2026-03-02T12:00:00Z");
+    assert_eq!(groups[0]["scheduled"], "2026-03-02T12:00:00Z");
+}
+
+/// Schedules the task `dDE`, assigned from a Doc if `assigned`, for
+/// `scheduled`, with the REST API expecting to be asked to change its due
+/// date to `expected` unless it's `None`. Returns the task's group.
+async fn schedule_task(assigned: bool, scheduled: Value, expected: Option<Value>) -> Value {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    mock_task(&google, assigned).await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(
+            json!({ "due": expected.clone().unwrap_or_default() }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(u64::from(expected.is_some()))
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let source = source["id"].as_str().unwrap();
+    let group = app.group(source, "inbox/dDE").await;
+    let fetches_before = task_fetches(&google).await;
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/scheduled"),
+            Some(json!({ "scheduled": scheduled })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // The source was refreshed only if the task was changed.
+    assert_eq!(
+        task_fetches(&google).await > fetches_before,
+        expected.is_some()
+    );
+    let groups = app.get("/api/contexts/default/items").await;
+    groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["items"][0]["id"] == "inbox/dDE")
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn schedules_tasks() {
+    let group = schedule_task(
+        false,
+        json!("2026-03-04T12:00:00Z"),
+        Some(json!("2026-03-04T00:00:00.000Z")),
+    )
+    .await;
+    // Nothing else in the group needs an override, so the group shows the
+    // task's scheduled date as the source has it, which the mock doesn't
+    // change.
+    assert_eq!(group["scheduled"], Value::Null);
+}
+
+#[tokio::test]
+async fn unschedules_tasks() {
+    let group = schedule_task(false, Value::Null, Some(Value::Null)).await;
+    assert_eq!(group["scheduled"], Value::Null);
+}
+
+#[tokio::test]
+async fn assigned_tasks_are_scheduled_by_override() {
+    // Their due date is their deadline, so it isn't changed.
+    let group = schedule_task(true, json!("2026-03-04T12:00:00Z"), None).await;
+    assert_eq!(group["scheduled"], "2026-03-04T12:00:00Z");
+    let group = schedule_task(true, Value::Null, None).await;
+    assert_eq!(group["scheduled"], Value::Null);
+}
+
+#[tokio::test]
+async fn groups_with_other_items_are_scheduled_by_override_too() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    mock_task(&google, false).await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(body_json(json!({ "due": "2026-03-04T00:00:00.000Z" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    let tasks = source["id"].as_str().unwrap();
+    // The test source can't store scheduled dates.
+    let other = app.add_source("a", &["default"]).await;
+    app.source("a")
+        .set_items(vec![common::item("other", 1, None)]);
+    app.refresh("default").await;
+    let task = app.group(tasks, "inbox/dDE").await;
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{task}/join"),
+            Some(json!({ "group": app.group(&other, "other").await })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let group = app.group(tasks, "inbox/dDE").await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/scheduled"),
+            Some(json!({ "scheduled": "2026-03-04T12:00:00Z" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let groups = app.get("/api/contexts/default/items").await;
+    let joined = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["items"].as_array().unwrap().len() == 2)
+        .unwrap();
+    // Unlike a task on its own, the group is scheduled by override.
+    assert_eq!(joined["scheduled"], "2026-03-04T12:00:00Z");
+}
+
+/// Mocks creating a task in `list`, with the body `task`, which gets the id
 /// `dDQ` (`t4` base64 encoded).
-/// Mocks creating a task in `list`, with the body `task`.
 async fn mock_insert_task(google: &MockServer, list: &str, task: Value) {
     Mock::given(method("POST"))
         .and(path(format!("/tasks/v1/lists/{list}/tasks")))
@@ -1035,6 +1196,42 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
             &format!("/api/sources/{source}/items"),
             // A blank description is none.
             Some(json!({ "title": "New task", "description": " ", "due": "2026-03-04T12:00:00Z" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn creates_scheduled_tasks() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    // Scheduled in the request creating it; the deadline is set afterwards.
+    mock_insert_task(
+        &google,
+        "inbox",
+        json!({ "title": "New task", "due": "2026-03-02T00:00:00.000Z" }),
+    )
+    .await;
+    mock_update_task(
+        &google,
+        json!({ "taskId": "t4", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+    )
+    .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{source}/items"),
+            Some(json!({
+                "title": "New task",
+                "due": "2026-03-04T12:00:00Z",
+                "scheduled": "2026-03-02T12:00:00Z",
+            })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");

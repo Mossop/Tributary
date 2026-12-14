@@ -245,6 +245,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         description: Some(description.into()),
         due: None,
         actions: Vec::new(),
+        scheduled: None,
         due_from: None,
         references: refs,
         link: None,

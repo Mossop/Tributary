@@ -10,7 +10,7 @@ export function makeGroup(fields: Partial<Group> = {}): Group {
     due: null,
     due_is_default: false,
     due_override: null,
-    queued_for: null,
+    scheduled: null,
     title: null,
     summary: null,
     snoozed_until: null,
@@ -32,6 +32,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     modified: "2026-01-01T00:00:00Z",
     due: null,
     due_is_default: false,
+    scheduled: null,
     actions: [],
     references: [],
     manually_grouped: false,
@@ -54,6 +55,28 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     capabilities: [],
     ...fields,
   };
+}
+
+/** A drag event of `type` carrying `data`, as happy-dom's lack a
+ * DataTransfer. `relatedTarget` is where a `dragleave` goes. */
+export function dragEvent(
+  type: string,
+  data: Map<string, string>,
+  relatedTarget: EventTarget | null = null,
+): Event {
+  let event = new Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, {
+    relatedTarget,
+    dataTransfer: {
+      get types() {
+        return [...data.keys()];
+      },
+      setData: (key: string, value: string) => data.set(key, value),
+      effectAllowed: "none",
+      dropEffect: "none",
+    },
+  });
+  return event;
 }
 
 export interface Call {

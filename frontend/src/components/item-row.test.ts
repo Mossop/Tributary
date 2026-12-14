@@ -19,7 +19,7 @@ vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 
 import type { Group, Item, Reference, Source } from "../api.ts";
-import { makeGroup, makeItem, makeSource } from "../test-helpers.ts";
+import { dragEvent, makeGroup, makeItem, makeSource } from "../test-helpers.ts";
 import type { ItemAction, ItemRow } from "./item-row.ts";
 import "./item-row.ts";
 
@@ -93,6 +93,11 @@ function dueMenu(row: ItemRow): Element {
   return menu(row, "Due date");
 }
 
+/** The scheduled date menu. */
+function scheduledMenu(row: ItemRow): Element {
+  return menu(row, "Scheduled date");
+}
+
 function select(menu: Element, value: string) {
   menu.dispatchEvent(
     new CustomEvent("wa-select", { detail: { item: { value } } }),
@@ -119,7 +124,7 @@ describe("item-row", () => {
       "owner/repo #1 · PR by alice",
     );
     expect(root.querySelector("wa-tag")).toBeNull();
-    // No references, due date or queue state, and when it was updated isn't
+    // No references, due or scheduled date, and when it was updated isn't
     // shown, so there's no bottom row.
     expect(root.querySelector(".bottom")).toBeNull();
     expect(root.querySelector(".main")!.textContent).not.toContain("Updated");
@@ -467,71 +472,108 @@ describe("item-row", () => {
     expect((actions[2] as { until: Date }).until.getHours()).toBe(9);
   });
 
-  it("queues groups for today and tomorrow", async () => {
+  it("fires scheduled date actions from the menu", async () => {
+    let row = await render({});
+    let { group } = row;
+    let actions = listen(row);
+
+    let scheduled = scheduledMenu(row);
+    let labels = [...scheduled.querySelectorAll("wa-dropdown-item")].map(
+      (i) => i.textContent!.trim().split("\n")[0],
+    );
+    // A Saturday: today, tomorrow, then next week, then next weekend. Nothing
+    // to clear.
+    expect(labels).toEqual([
+      "Today",
+      "Tomorrow",
+      "Next week",
+      "Next weekend",
+      "Pick a date…",
+    ]);
+
+    select(scheduled, "0");
+    select(scheduled, "1");
+    select(scheduled, "custom");
+    // Days, as midday UTC on their local dates.
     let local = new Date(now);
-    let today = new Date(
-      local.getFullYear(),
-      local.getMonth(),
-      local.getDate(),
-    );
-    let tomorrow = new Date(
-      local.getFullYear(),
-      local.getMonth(),
-      local.getDate() + 1,
-    );
-    // Choices for a group queued for `queuedFor`.
-    let choose = async (queuedFor: Date | null) => {
-      let row = await render({
-        group: { queued_for: queuedFor?.toISOString() ?? null },
-      });
-      let actions = listen(row);
-      let queue = menu(row, "Queue");
-      expect(
-        [...queue.querySelectorAll("wa-dropdown-item")].map((i) =>
-          i.textContent!.trim(),
+    let day = (days: number) =>
+      new Date(
+        Date.UTC(
+          local.getFullYear(),
+          local.getMonth(),
+          local.getDate() + days,
+          12,
         ),
-      ).toEqual(["Today", "Tomorrow"]);
-      for (let value of ["today", "tomorrow"]) {
-        select(queue, value);
-      }
-      return actions.map((a) => (a as { day: Date | null }).day);
-    };
-
-    expect(await choose(null)).toEqual([today, tomorrow]);
-    // Choosing the ticked one takes the group out of the queue.
-    expect(await choose(today)).toEqual([null, tomorrow]);
-    expect(await choose(tomorrow)).toEqual([today, null]);
+      );
+    expect(actions).toEqual([
+      { action: "scheduled", group, scheduled: day(0) },
+      { action: "scheduled", group, scheduled: day(1) },
+      { action: "scheduled-custom", group },
+    ]);
   });
 
-  it("shows where a group is queued", async () => {
-    let row = await render({ group: { queued_for: "2026-01-01T00:00:00Z" } });
-    let checked = () =>
-      [...menu(row, "Queue").querySelectorAll("wa-dropdown-item")]
-        .filter((i) => (i as HTMLElement & { checked: boolean }).checked)
-        .map((i) => i.textContent!.trim());
-    expect(checked()).toEqual(["Today"]);
-    expect(row.shadowRoot!.textContent).not.toContain("Queued for tomorrow");
+  it("offers clearing scheduled dates", async () => {
+    let scheduled = "2026-01-20T12:00:00Z";
+    let items = (row: ItemRow) =>
+      [...scheduledMenu(row).querySelectorAll("wa-dropdown-item")].filter(
+        (item) => item.textContent!.includes("Clear"),
+      );
 
-    row = await render({ group: { queued_for: "2026-01-11T00:00:00Z" } });
-    expect(checked()).toEqual(["Tomorrow"]);
-    expect(row.shadowRoot!.textContent).toContain("Queued for tomorrow");
+    let row = await render({ group: { scheduled } });
+    let actions = listen(row);
+    expect(items(row).map((item) => item.getAttribute("value"))).toEqual([
+      "remove",
+    ]);
+    expect(items(row)[0].textContent).toContain("Clear scheduled date");
+    select(scheduledMenu(row), "remove");
+    expect(actions).toEqual([
+      { action: "scheduled", group: row.group, scheduled: null },
+    ]);
+
+    // Not without a scheduled date.
+    expect(items(await render({}))).toEqual([]);
   });
 
-  it("doesn't keep a ticked queue choice when showing another group", async () => {
-    let row = await render({ group: { id: 1 } });
-    // Choosing Today ticks it, then the row is reused for an unqueued group.
-    let today = menu(row, "Queue").querySelector(
-      "wa-dropdown-item",
-    )! as HTMLElement & { checked: boolean };
-    today.checked = true;
-    row.group = makeGroup({ id: 2 });
-    await row.updateComplete;
-    expect(today.checked).toBe(false);
+  it("shows scheduled dates after today", async () => {
+    // Today's and earlier aren't shown: they're under Today.
+    for (let scheduled of ["2026-01-10T12:00:00Z", "2026-01-05T12:00:00Z"]) {
+      let row = await render({ group: { scheduled } });
+      expect(row.shadowRoot!.querySelector("button.scheduled")).toBeNull();
+    }
+
+    let row = await render({ group: { scheduled: "2026-01-13T12:00:00Z" } });
+    let actions = listen(row);
+    let trigger = row.shadowRoot!.querySelector("button.scheduled")!;
+    expect(trigger.getAttribute("title")).toContain(
+      `Scheduled for ${new Date("2026-01-13T12:00:00Z").toLocaleDateString(undefined, { dateStyle: "full" })}`,
+    );
+    let tag = trigger.querySelector("wa-tag")!;
+    expect(tag.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "event_upcoming",
+    );
+    // The bare date: a Tuesday.
+    expect(tag.textContent!.trim()).toBe(
+      new Date("2026-01-13T12:00:00Z").toLocaleDateString(undefined, {
+        weekday: "short",
+      }),
+    );
+    // Clicking it opens the scheduled date menu.
+    let badgeMenu = trigger.parentElement!;
+    expect(badgeMenu.localName).toBe("wa-dropdown");
+    select(badgeMenu, "custom");
+    expect(actions).toEqual([{ action: "scheduled-custom", group: row.group }]);
+
+    // In the snoozed view too.
+    row = await render({
+      group: { scheduled: "2026-01-13T12:00:00Z", snoozed_forever: true },
+      snoozed: true,
+    });
+    expect(row.shadowRoot!.querySelector("button.scheduled")).not.toBeNull();
   });
 
   it("offers snoozing until before the due date", async () => {
     // Midday UTC: the 20th in practically every time zone.
-    let row = await render({ group: { due_override: "2026-01-20T12:00:00Z" } });
+    let row = await render({ group: { due: "2026-01-20T12:00:00Z" } });
     let actions = listen(row);
 
     let snooze = menu(row, "Snooze");
@@ -601,43 +643,31 @@ describe("item-row", () => {
     expect(actions).toEqual([{ action: "due-custom", group: row.group }]);
   });
 
-  it("offers clearing an overridden due date", async () => {
-    let row = await render({ group: { due_override: "2026-01-20T00:00:00Z" } });
-    let actions = listen(row);
-    let due = dueMenu(row);
-    expect(due.querySelector("wa-dropdown-item[value='clear']")).not.toBeNull();
-    select(due, "clear");
-    expect(actions).toEqual([{ action: "clear-due", group: row.group }]);
-  });
-
-  it("offers removing the due date of groups with one", async () => {
+  it("offers clearing the due date of groups with one", async () => {
     let due = "2026-01-20T12:00:00Z";
-    let remove = (row: ItemRow) =>
-      dueMenu(row).querySelector("wa-dropdown-item[value='remove']");
-    let clear = (row: ItemRow) =>
-      dueMenu(row).querySelector("wa-dropdown-item[value='clear']");
+    let items = (row: ItemRow) =>
+      [...dueMenu(row).querySelectorAll("wa-dropdown-item")].filter((item) =>
+        item.textContent!.includes("Clear"),
+      );
 
-    let row = await render({ group: { due } });
-    let actions = listen(row);
-    expect(remove(row)).not.toBeNull();
-    expect(clear(row)).toBeNull();
-    select(dueMenu(row), "remove");
-    expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
+    // One item, whether or not the user gave the group its date.
+    for (let group of [{ due }, { due, due_override: due }]) {
+      let row = await render({ group });
+      let actions = listen(row);
+      expect(items(row).map((item) => item.getAttribute("value"))).toEqual([
+        "remove",
+      ]);
+      expect(items(row)[0].textContent).toContain("Clear due date");
+      select(dueMenu(row), "remove");
+      expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
+    }
 
-    // Overridden dates too, and the override can be cleared.
-    row = await render({ group: { due_override: due } });
-    expect(remove(row)).not.toBeNull();
-    expect(clear(row)).not.toBeNull();
-
-    // Not without a due date.
-    expect(remove(await render({}))).toBeNull();
-
-    // Overridden to none, only the override can be cleared.
-    row = await render({
-      group: { due, due_override: "1970-01-01T00:00:00Z" },
+    // Not without a due date, even when the user cleared it.
+    expect(items(await render({}))).toEqual([]);
+    let row = await render({
+      group: { due_override: "1970-01-01T00:00:00Z" },
     });
-    expect(remove(row)).toBeNull();
-    expect(clear(row)).not.toBeNull();
+    expect(items(row)).toEqual([]);
     expect(row.shadowRoot!.querySelector(".due-trigger")).toBeNull();
   });
 
@@ -715,20 +745,15 @@ describe("item-row", () => {
   });
 
   describe("dragging", () => {
-    /** A drag event carrying `data`, as happy-dom's lack a DataTransfer. */
-    function drag(type: string, data: Map<string, string>) {
-      let event = new Event(type, { bubbles: true, cancelable: true });
-      Object.assign(event, {
-        dataTransfer: {
-          get types() {
-            return [...data.keys()];
-          },
-          setData: (key: string, value: string) => data.set(key, value),
-          effectAllowed: "none",
-          dropEffect: "none",
-        },
-      });
-      return event;
+    let drag = dragEvent;
+
+    /** Starts dragging `row` by its handle, returning the drag's data. */
+    function start(row: ItemRow): Map<string, string> {
+      let data = new Map<string, string>();
+      row
+        .shadowRoot!.querySelector(".handle")!
+        .dispatchEvent(drag("dragstart", data));
+      return data;
     }
 
     it("joins the dragged group onto the row it's dropped on", async () => {
@@ -785,6 +810,69 @@ describe("item-row", () => {
       row.dispatchEvent(drag("drop", data));
       row.dispatchEvent(drag("dragend", data));
       expect(actions).toEqual([]);
+    });
+
+    it("doesn't accept drops in the snoozed view", async () => {
+      let from = await render({ group: { id: 1 } });
+      let to = await render({
+        group: { id: 2, snoozed_forever: true },
+        snoozed: true,
+      });
+      let actions = listen(to);
+      let data = start(from);
+      let over = drag("dragover", data);
+      to.dispatchEvent(over);
+      expect(over.defaultPrevented).toBe(false);
+      to.dispatchEvent(drag("drop", data));
+      expect(actions).toEqual([]);
+      from.dispatchEvent(drag("dragend", data));
+    });
+
+    it("doesn't accept drags that aren't rows", async () => {
+      let row = await render({ group: { id: 1 } });
+      let actions = listen(row);
+      // E.g. a link dragged in from another page.
+      let data = new Map([["text/uri-list", "https://example.com/"]]);
+      let over = drag("dragover", data);
+      row.dispatchEvent(over);
+      expect(over.defaultPrevented).toBe(false);
+      row.dispatchEvent(drag("drop", data));
+      expect(actions).toEqual([]);
+    });
+
+    it("forgets the dragged row once its drag ends", async () => {
+      let from = await render({ group: { id: 1 } });
+      let to = await render({ group: { id: 2 } });
+      let actions = listen(to);
+      let data = start(from);
+      from.dispatchEvent(drag("dragend", data));
+
+      // A later drag carrying a row's data, but not from a row here.
+      let over = drag("dragover", data);
+      to.dispatchEvent(over);
+      expect(over.defaultPrevented).toBe(false);
+      to.dispatchEvent(drag("drop", data));
+      expect(actions).toEqual([]);
+    });
+
+    it("stops being a drop target when the drag leaves it", async () => {
+      let from = await render({ group: { id: 1 } });
+      let to = await render({ group: { id: 2 } });
+      let data = start(from);
+      to.dispatchEvent(drag("dragover", data));
+      await to.updateComplete;
+      expect(to.hasAttribute("drop-target")).toBe(true);
+
+      // Moving onto the row itself (e.g. from one of its parts) isn't
+      // leaving it.
+      to.dispatchEvent(drag("dragleave", data, to));
+      await to.updateComplete;
+      expect(to.hasAttribute("drop-target")).toBe(true);
+
+      to.dispatchEvent(drag("dragleave", data, document.body));
+      await to.updateComplete;
+      expect(to.hasAttribute("drop-target")).toBe(false);
+      from.dispatchEvent(drag("dragend", data));
     });
 
     it("has no drag handle in the snoozed view", async () => {

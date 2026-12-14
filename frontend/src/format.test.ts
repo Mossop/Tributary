@@ -3,14 +3,18 @@ import { describe, expect, it } from "vitest";
 import type { Group } from "./api.ts";
 import {
   effectiveDue,
+  effectiveScheduled,
   fromDateInput,
   fromLocalInput,
   isOverdue,
   linkify,
   relativeTime,
   duePresets,
+  shortDate,
   snoozePresets,
+  toDateInput,
   toLocalInput,
+  toScheduled,
 } from "./format.ts";
 import type { DatePreset } from "./format.ts";
 
@@ -21,7 +25,7 @@ function group(fields: Partial<Group> = {}): Group {
     due: null,
     due_is_default: false,
     due_override: null,
-    queued_for: null,
+    scheduled: null,
     title: null,
     summary: null,
     snoozed_until: null,
@@ -41,7 +45,8 @@ describe("effectiveDue", () => {
     );
   });
 
-  it("prefers the override", () => {
+  it("uses the group's date as the server worked it out", () => {
+    // The override is only shown in the badge's icon.
     expect(
       effectiveDue(
         group({
@@ -49,7 +54,40 @@ describe("effectiveDue", () => {
           due_override: "2026-02-01T00:00:00Z",
         }),
       ),
-    ).toEqual(new Date("2026-02-01T00:00:00Z"));
+    ).toEqual(new Date("2026-01-05T00:00:00Z"));
+  });
+});
+
+describe("effectiveScheduled", () => {
+  it("is null without a scheduled date", () => {
+    expect(effectiveScheduled(group())).toBeNull();
+  });
+
+  it("uses the scheduled date", () => {
+    let scheduled = "2026-01-05T12:00:00Z";
+    expect(effectiveScheduled(group({ scheduled }))).toEqual(
+      new Date(scheduled),
+    );
+  });
+});
+
+describe("scheduled dates", () => {
+  it("are midday UTC on the local date", () => {
+    expect(toScheduled(new Date(2026, 0, 5, 23, 30))).toEqual(
+      new Date("2026-01-05T12:00:00Z"),
+    );
+    expect(toDateInput(new Date("2026-01-05T12:00:00Z"))).toBe("2026-01-05");
+  });
+
+  it("are formatted briefly", () => {
+    // A Wednesday.
+    let now = new Date(2026, 0, 14, 15);
+    let on = (day: number) =>
+      shortDate(new Date(2026, 0, day, 12), now, "en-US");
+    expect(on(15)).toBe("Tomorrow");
+    expect(on(16)).toBe("Fri");
+    expect(on(20)).toBe("Tue");
+    expect(on(21)).toBe("Jan 21");
   });
 });
 
@@ -60,17 +98,9 @@ describe("isOverdue", () => {
     expect(isOverdue(group(), now)).toBe(false);
   });
 
-  it("compares the effective due date", () => {
+  it("compares the due date", () => {
     expect(isOverdue(group({ due: "2026-01-05T00:00:00Z" }), now)).toBe(true);
-    expect(
-      isOverdue(
-        group({
-          due: "2026-01-05T00:00:00Z",
-          due_override: "2026-01-11T00:00:00Z",
-        }),
-        now,
-      ),
-    ).toBe(false);
+    expect(isOverdue(group({ due: "2026-01-11T00:00:00Z" }), now)).toBe(false);
   });
 });
 

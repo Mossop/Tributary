@@ -1,25 +1,52 @@
-/** A group, or one of its items, which only has its source's due date. */
+/** A group or one of its items, with its due date. */
 interface Dated {
   due: string | null;
-  due_override?: string | null;
 }
 
-/** The due override of a group the user said has no due date. */
-const NO_DUE = 0;
-
-/** Whether a group's due override says it has no due date. */
-export function overriddenToNoDue(dated: Dated): boolean {
-  return dated.due_override != null && Date.parse(dated.due_override) == NO_DUE;
+/** A group or one of its items, with its scheduled date. */
+interface Scheduled {
+  scheduled: string | null;
 }
 
-/** The due date to use for a group: the user's override, else its items'
- * earliest. For an item, its source's. */
+/** A group's or item's due date. The server works out groups': the
+ * earliest of the user's date and their items' that it doesn't override. */
 export function effectiveDue(dated: Dated): Date | null {
-  if (overriddenToNoDue(dated)) {
-    return null;
+  return dated.due ? new Date(dated.due) : null;
+}
+
+/** The day a group or item is scheduled for, worked out like the due date.
+ * Dates are midday UTC on the day. */
+export function effectiveScheduled(scheduled: Scheduled): Date | null {
+  return scheduled.scheduled ? new Date(scheduled.scheduled) : null;
+}
+
+/** The scheduled date for `date`'s local date: midday UTC on that date,
+ * which is the same date in practically every time zone. */
+export function toScheduled(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 12),
+  );
+}
+
+/** Formats a scheduled date briefly: "Tomorrow", the weekday within a
+ * week, else the day and month, e.g. "Dec 24". */
+export function shortDate(date: Date, now: Date, locale?: string): string {
+  let day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  let days = Math.round(
+    (day(date).getTime() - day(now).getTime()) / (24 * 60 * 60 * 1000),
+  );
+  if (days == 1) {
+    return "Tomorrow";
   }
-  let due = dated.due_override ?? dated.due;
-  return due ? new Date(due) : null;
+  if (days > 1 && days < 7) {
+    return date.toLocaleDateString(locale, { weekday: "short" });
+  }
+  return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+}
+
+/** Formats a date without its time for tooltips and labels. */
+export function absoluteDate(date: Date, locale?: string): string {
+  return date.toLocaleDateString(locale, { dateStyle: "full" });
 }
 
 export function isOverdue(dated: Dated, now: Date): boolean {
@@ -164,6 +191,11 @@ export function fromLocalInput(value: string): Date | null {
   }
   let date = new Date(value);
   return isNaN(date.getTime()) ? null : date;
+}
+
+/** Formats a date as the value used by `date` inputs: its local date. */
+export function toDateInput(date: Date): string {
+  return toLocalInput(date).slice(0, 10);
 }
 
 /** Parses a `date` input value as midday UTC on that date, which is the

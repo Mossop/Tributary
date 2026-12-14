@@ -32,7 +32,8 @@ pub struct Context {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Section {
-    /// Items queued for today.
+    /// Items scheduled for today or earlier, or due by the end of today if
+    /// they aren't scheduled.
     Today,
     /// Everything else, under Today.
     Rest,

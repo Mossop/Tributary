@@ -644,6 +644,7 @@ impl Issue {
             description: Some(description.into()),
             due: None,
             actions: Vec::new(),
+            scheduled: None,
             due_from: None,
             references: refs,
             link: None,

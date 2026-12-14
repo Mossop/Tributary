@@ -51,6 +51,7 @@ let group = makeGroup({
       id: "patch",
       title: "Fix the bug",
       due: "2026-01-09T00:00:00Z",
+      scheduled: "2026-01-13T12:00:00Z",
       actions: [complete],
     }),
   ],
@@ -93,8 +94,13 @@ describe("group-drawer", () => {
     // Not their sources' names, which rows don't show.
     expect(bug.textContent).not.toContain("GitHub");
     expect(bug.querySelector(".bottom")).toBeNull();
-    // Its own due date, from its source.
-    let due = patch.querySelector("wa-tag")!;
+    // Its own scheduled and due dates, from its source.
+    let [scheduled, due] = patch.querySelectorAll(".meta wa-tag");
+    expect(scheduled.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "event_upcoming",
+    );
+    expect(scheduled.getAttribute("title")).toContain("Scheduled for");
+    expect(scheduled.textContent).not.toContain("Scheduled");
     expect(due.getAttribute("variant")).toBe("danger");
     expect(due.textContent).toContain("Due");
     expect(patch.querySelector(".description")!.textContent).toContain(

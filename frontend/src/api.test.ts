@@ -123,13 +123,13 @@ describe("api", () => {
     });
   });
 
-  it("sends due overrides", async () => {
+  it("sends due dates", async () => {
     let calls = mockFetch();
     await api.setDue(makeGroup(), new Date("2026-02-01T09:00:00Z"));
-    await api.clearDue(makeGroup());
+    await api.setDue(makeGroup(), null);
     expect(calls.map((c) => [c.method, c.body])).toEqual([
       ["PUT", { due: "2026-02-01T09:00:00.000Z" }],
-      ["DELETE", undefined],
+      ["PUT", { due: null }],
     ]);
   });
 

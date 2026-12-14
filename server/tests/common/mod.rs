@@ -109,6 +109,7 @@ pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         description: None,
         due: due.map(time),
         actions: Vec::new(),
+        scheduled: None,
         due_from: None,
         references: Vec::new(),
         link: None,

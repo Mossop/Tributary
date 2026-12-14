@@ -73,14 +73,8 @@ pub fn router(workspace: AppState) -> Router {
             "/groups/{group}/snooze",
             put(items::snooze_group).delete(items::unsnooze_group),
         )
-        .route(
-            "/groups/{group}/due",
-            put(items::set_due).delete(items::clear_due),
-        )
-        .route(
-            "/groups/{group}/queue",
-            put(items::queue_group).delete(items::unqueue_group),
-        )
+        .route("/groups/{group}/due", put(items::set_due))
+        .route("/groups/{group}/scheduled", put(items::set_scheduled))
         .route(
             "/groups/{group}/title",
             put(items::set_title).delete(items::clear_title),

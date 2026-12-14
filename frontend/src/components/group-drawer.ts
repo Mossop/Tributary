@@ -10,8 +10,10 @@ import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
 import type { Group, Item, Reference, Source } from "../api.ts";
 import {
+  absoluteDate,
   absoluteTime,
   effectiveDue,
+  effectiveScheduled,
   isOverdue,
   relativeTime,
 } from "../format.ts";
@@ -24,6 +26,7 @@ import {
   renderKindIcon,
   renderQuickAction,
   renderReferences,
+  renderScheduledDate,
   referenceStyles,
   rowStyles,
 } from "./item-row.ts";
@@ -102,6 +105,21 @@ export class GroupDrawer extends LitElement {
     </wa-tag>`;
   }
 
+  /** The item's own scheduled date, from its source. */
+  private renderScheduled(item: Item) {
+    let scheduled = effectiveScheduled(item);
+    if (!scheduled) {
+      return nothing;
+    }
+    return html`<wa-tag
+      size="s"
+      variant="neutral"
+      title="Scheduled for ${absoluteDate(scheduled)}"
+    >
+      ${renderScheduledDate(scheduled, this.now)}
+    </wa-tag>`;
+  }
+
   /** Renders the references again once an icon failed, with the fallback. */
   private iconFailed = () => this.requestUpdate();
 
@@ -129,7 +147,9 @@ export class GroupDrawer extends LitElement {
     let busy = this.busy.includes(itemKey(item));
     let hasSourceIcon = (item.icon ?? source?.icon) != null;
     let badges = this.renderReferences(references);
-    let due = this.renderDue(item);
+    let dates = [this.renderScheduled(item), this.renderDue(item)].filter(
+      (part) => part != nothing,
+    );
     return html`<div class="item">
       ${renderKindIcon(item.kind, "icon")}
       <div class="main">
@@ -177,10 +197,10 @@ export class GroupDrawer extends LitElement {
           </div>
         </div>
         ${
-          badges.length > 0 || due != nothing
+          badges.length > 0 || dates.length > 0
             ? html`<div class="bottom">
                 <div class="references">${badges}</div>
-                <div class="meta">${due}</div>
+                <div class="meta">${dates}</div>
               </div>`
             : nothing
         }

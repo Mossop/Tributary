@@ -5,23 +5,32 @@ import "@awesome.me/webawesome/dist/components/dialog/dialog.js";
 import "@awesome.me/webawesome/dist/components/input/input.js";
 import type WaInput from "@awesome.me/webawesome/dist/components/input/input.js";
 
-import { fromLocalInput, toLocalInput } from "../format.ts";
+import {
+  fromDateInput,
+  fromLocalInput,
+  toDateInput,
+  toLocalInput,
+} from "../format.ts";
 
-/** A dialog asking for a date and time. */
+/** A dialog asking for a date and time, or only a date. */
 @customElement("date-dialog")
 export class DateDialog extends LitElement {
   @state() private label = "";
   @state() private value = "";
   @state() private open = false;
+  /** Asking for a date without a time. */
+  @state() private dateOnly = false;
   @query("wa-input") private input!: WaInput;
 
   private resolve: ((date: Date | null) => void) | null = null;
 
-  /** Shows the dialog, resolving with the chosen date or null if cancelled. */
-  pick(label: string, initial: Date): Promise<Date | null> {
+  /** Shows the dialog, resolving with the chosen date or null if cancelled.
+   * With `dateOnly`, it asks for a date, resolving with midday UTC on it. */
+  pick(label: string, initial: Date, dateOnly = false): Promise<Date | null> {
     this.resolve?.(null);
     this.label = label;
-    this.value = toLocalInput(initial);
+    this.dateOnly = dateOnly;
+    this.value = dateOnly ? toDateInput(initial) : toLocalInput(initial);
     this.open = true;
     return new Promise((resolve) => (this.resolve = resolve));
   }
@@ -34,7 +43,8 @@ export class DateDialog extends LitElement {
 
   private submit(event: Event) {
     event.preventDefault();
-    let date = fromLocalInput(String(this.input.value ?? ""));
+    let value = String(this.input.value ?? "");
+    let date = this.dateOnly ? fromDateInput(value) : fromLocalInput(value);
     if (date) {
       this.finish(date);
     }
@@ -49,8 +59,8 @@ export class DateDialog extends LitElement {
       >
         <form @submit=${this.submit}>
           <wa-input
-            type="datetime-local"
-            label="Date and time"
+            type=${this.dateOnly ? "date" : "datetime-local"}
+            label=${this.dateOnly ? "Date" : "Date and time"}
             required
             .value=${this.value}
           ></wa-input>

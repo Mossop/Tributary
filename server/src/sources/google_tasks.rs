@@ -68,7 +68,12 @@ pub fn source_type() -> SourceType {
     .with_icon(ICON)
     .with_scope(GOOGLE, SCOPE)
     .without_created()
-    .with_capabilities(Capabilities::EDIT_DUE | Capabilities::CREATE | Capabilities::RENAME)
+    .with_capabilities(
+        Capabilities::EDIT_DUE
+            | Capabilities::CREATE
+            | Capabilities::RENAME
+            | Capabilities::EDIT_SCHEDULED,
+    )
     .with_options(|_, config, context| {
         Box::pin(async move {
             let Some(account) = config.get("account").and_then(Value::as_str) else {
@@ -118,8 +123,8 @@ struct Task {
     notes: Option<String>,
     #[serde(default)]
     status: Option<String>,
-    /// Tasks' `due` is only the day they're scheduled for, so it's ignored,
-    /// except for assigned tasks, which can't have deadlines.
+    /// Tasks' `due` is only the day they're scheduled for, except for
+    /// assigned tasks, which can't have deadlines, so they're due then.
     #[serde(default)]
     due: Option<DateTime<Utc>>,
     /// The deadline isn't in Google's published schema.
@@ -205,13 +210,15 @@ impl Task {
         let url = self
             .web_view_link
             .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id));
-        let date = match &self.assignment_info {
+        let (date, scheduled) = match &self.assignment_info {
             // Assigned tasks can't have deadlines, so they're due on their
-            // due date.
-            Some(_) => self.due.map(|due| due.date_naive()),
-            None => self
-                .deadline
-                .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day)),
+            // due date, and aren't scheduled.
+            Some(_) => (self.due.map(|due| due.date_naive()), None),
+            None => (
+                self.deadline
+                    .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day)),
+                self.due.map(|due| due.date_naive()),
+            ),
         };
         // Assigned tasks open where they were assigned.
         let link = self
@@ -230,12 +237,8 @@ impl Task {
             // The Tasks API doesn't say when tasks were created.
             created: None,
             description: description.map(Into::into),
-            // Deadlines and due dates are dates. Midday UTC is that date in
-            // practically every time zone.
-            due: date.map(|date| {
-                date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
-                    .and_utc()
-            }),
+            due: date.map(midday),
+            scheduled: scheduled.map(midday),
             actions: vec![
                 QuickAction {
                     id: COMPLETE.to_string(),
@@ -256,6 +259,18 @@ impl Task {
             editable_description,
         }
     }
+}
+
+/// Deadlines and due dates are dates. Midday UTC is that date in practically
+/// every time zone.
+fn midday(date: NaiveDate) -> DateTime<Utc> {
+    date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
+        .and_utc()
+}
+
+/// A date as the REST API's `due` field takes it.
+fn due_field(date: NaiveDate) -> String {
+    format!("{date}T00:00:00.000Z")
 }
 
 /// Calls the Tasks API as an account.
@@ -397,18 +412,22 @@ impl TasksClient {
         Ok(())
     }
 
-    /// Creates a task titled `title` in `list`, with `notes` if given,
-    /// returning its id.
+    /// Creates a task titled `title` in `list`, with `notes` and scheduled
+    /// for `due` if given, returning its id.
     async fn insert(
         &self,
         token: &str,
         list: &str,
         title: &str,
         notes: Option<&str>,
+        due: Option<NaiveDate>,
     ) -> anyhow::Result<String> {
         let mut task = serde_json::json!({ "title": title });
         if let Some(notes) = notes {
             task["notes"] = notes.into();
+        }
+        if let Some(due) = due {
+            task["due"] = due_field(due).into();
         }
         let response = self
             .http
@@ -557,12 +576,36 @@ impl GoogleTasksSource {
             .is_some()
         {
             // Unlike deadlines, the REST API changes due dates.
-            let due = date.map(|date| format!("{date}T00:00:00.000Z"));
+            let due = date.map(due_field);
             return client
                 .patch(&token, list, task, serde_json::json!({ "due": due }))
                 .await;
         }
         client.set_deadline(&token, task, date).await
+    }
+
+    /// Sets or, with `None`, removes the day the task `item_id` is scheduled
+    /// for, its due date. Returns false, changing nothing, if it was assigned
+    /// from a Doc or a Chat space, as its due date is its deadline.
+    async fn schedule(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<bool> {
+        let (list, task) = item_id
+            .split_once('/')
+            .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
+        let client = &self.client;
+        let token = client.accounts.access_token(&client.account).await?;
+        if client
+            .task(&token, list, task)
+            .await?
+            .assignment_info
+            .is_some()
+        {
+            return Ok(false);
+        }
+        let due = date.map(due_field);
+        client
+            .patch(&token, list, task, serde_json::json!({ "due": due }))
+            .await?;
+        Ok(true)
     }
 
     /// Creates a task in the source's list, or the default list when showing
@@ -572,6 +615,7 @@ impl GoogleTasksSource {
         title: &str,
         notes: Option<&str>,
         deadline: Option<NaiveDate>,
+        scheduled: Option<NaiveDate>,
     ) -> anyhow::Result<()> {
         let client = &self.client;
         let token = client.accounts.access_token(&client.account).await?;
@@ -580,7 +624,7 @@ impl GoogleTasksSource {
         } else {
             &self.list
         };
-        let task = client.insert(&token, list, title, notes).await?;
+        let task = client.insert(&token, list, title, notes, scheduled).await?;
         if deadline.is_some() {
             client.set_deadline(&token, &task, deadline).await?;
         }
@@ -634,6 +678,16 @@ impl Source for GoogleTasksSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
+    async fn set_scheduled(
+        &self,
+        item_id: &str,
+        scheduled: Option<DateTime<Utc>>,
+    ) -> Result<bool, SourceError> {
+        self.schedule(item_id, scheduled.map(|date| date.date_naive()))
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
     async fn rename(
         &self,
         item_id: &str,
@@ -654,8 +708,10 @@ impl Source for GoogleTasksSource {
         title: &str,
         description: Option<&str>,
         due: Option<DateTime<Utc>>,
+        scheduled: Option<DateTime<Utc>>,
     ) -> Result<(), SourceError> {
-        self.create_task(title, description, due.map(|due| due.date_naive()))
+        let date = |date: DateTime<Utc>| date.date_naive();
+        self.create_task(title, description, due.map(date), scheduled.map(date))
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -685,7 +741,7 @@ mod tests {
             "title": "Buy milk",
             "notes": "Semi-skimmed",
             "status": "needsAction",
-            // Only the deadline is used.
+            // Due on the deadline, scheduled for the due date.
             "due": "2026-11-25T00:00:00.000Z",
             "deadline": { "date": { "year": 2026, "month": 12, "day": 1 } },
             "updated": "2026-11-20T10:00:00.000Z",
@@ -716,6 +772,10 @@ mod tests {
         );
         assert_eq!(item.modified.to_rfc3339(), "2026-11-20T10:00:00+00:00");
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-12-01T12:00:00+00:00");
+        assert_eq!(
+            item.scheduled.unwrap().to_rfc3339(),
+            "2026-11-25T12:00:00+00:00"
+        );
         assert_eq!(item.icon, None);
     }
 
@@ -744,6 +804,8 @@ mod tests {
             )
         );
         assert_eq!(item.due.unwrap().to_rfc3339(), "2026-11-25T12:00:00+00:00");
+        // Which isn't the day it's scheduled for.
+        assert_eq!(item.scheduled, None);
         assert_eq!(
             item.context.as_deref(),
             Some("The user was assigned a task \"Review this\" in a document or chat space")
@@ -774,6 +836,10 @@ mod tests {
         );
         assert_eq!(item.url, "https://tasks.google.com/#t1");
         assert_eq!(item.due, None);
+        assert_eq!(
+            item.scheduled.unwrap().to_rfc3339(),
+            "2026-11-25T12:00:00+00:00"
+        );
 
         let mut with_notes = json;
         with_notes["notes"] = "Some notes".into();
