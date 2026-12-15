@@ -52,7 +52,8 @@ import {
 } from "../test-helpers.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
-import type { ItemRow } from "./item-row.ts";
+import type { GroupDrawer } from "./group-drawer.ts";
+import { type ItemRow, ItemActionEvent } from "./item-row.ts";
 
 let context: Context = {
   id: "work",
@@ -290,5 +291,34 @@ describe("app-shell dragging", () => {
     for (let row of rows(shell)) {
       expect(row.shadowRoot!.querySelector(".handle")).toBeNull();
     }
+  });
+});
+
+describe("app-shell group drawer", () => {
+  function drawer(shell: AppShell): GroupDrawer {
+    return shell.shadowRoot!.querySelector("group-drawer")!;
+  }
+
+  it("closes when the open group is down to one item", async () => {
+    let first = makeItem({ id: "10", url: "https://example.com/10" });
+    let second = makeItem({ id: "11", url: "https://example.com/11" });
+    let pair = makeGroup({ id: 10, items: [first, second] });
+    let [shell] = await render("/c/work", [rest, pair]);
+
+    row(shell, pair).dispatchEvent(
+      new ItemActionEvent({ action: "open-group", group: pair }),
+    );
+    await shell.updateComplete;
+    expect(drawer(shell).group?.id).toBe(10);
+
+    // Removing an item leaves the group with the other.
+    mockFetch({
+      "GET /api/contexts/work/items": [rest, { ...pair, items: [first] }],
+      "GET /api/contexts/work/snoozed": [],
+    });
+    drawer(shell).dispatchEvent(
+      new ItemActionEvent({ action: "ungroup", item: second }),
+    );
+    await vi.waitFor(() => expect(drawer(shell).group).toBeNull());
   });
 });

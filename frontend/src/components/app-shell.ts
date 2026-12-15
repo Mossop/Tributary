@@ -836,12 +836,16 @@ export class AppShell extends LitElement {
   }
 
   /** The drawer showing the open group's items. It closes if the group is
-   * no longer listed. */
+   * no longer listed or is down to one item (ungrouped, or the others
+   * completed). */
   private renderDrawer() {
     let group =
       this.state.route.view == "settings"
         ? undefined
         : this.state.items.find((g) => g.id == this.openGroup);
+    if (group && group.items.length < 2) {
+      group = undefined;
+    }
     return html`<group-drawer
       .group=${group ?? null}
       .sources=${this.sourcesById()}
