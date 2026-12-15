@@ -1,5 +1,10 @@
 # Tributary
 
+> [!WARNING]
+> Tributary is under active development and is focused on my own use cases.
+> There are no guarantees of stability, and features may change or disappear
+> without notice.
+
 Tributary is a self-hosted dashboard that collects the things waiting on you
 (pull requests, bugs, emails, tasks…) from many **sources** into one
 prioritised list, so you can see everything you need to do in one place.
@@ -49,3 +54,7 @@ prioritised list, so you can see everything you need to do in one place.
 
 Tributary is a Rust server (axum, SQLite) with a TypeScript frontend built
 on Lit and [Web Awesome](https://webawesome.com).
+
+## License
+
+Tributary is released under the [MIT License](LICENSE).

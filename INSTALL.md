@@ -1,5 +1,10 @@
 # Installing and configuring Tributary
 
+> [!WARNING]
+> Tributary is under active development and is focused on my own use cases.
+> There are no guarantees of stability, and features may change or disappear
+> without notice.
+
 - [Running with Docker](#running-with-docker)
 - [Configuration](#configuration)
 - [Group summaries](#group-summaries)
