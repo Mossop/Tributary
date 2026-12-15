@@ -159,12 +159,12 @@ async fn validates_contexts() {
         (
             json!({ "id": "Has Spaces", "name": "X" }),
             StatusCode::BAD_REQUEST,
-            "URL name must be lowercase letters, digits and dashes",
+            "URL stub must be lowercase letters, digits and dashes",
         ),
         (
             json!({ "id": "-leading", "name": "X" }),
             StatusCode::BAD_REQUEST,
-            "URL name must be lowercase letters, digits and dashes",
+            "URL stub must be lowercase letters, digits and dashes",
         ),
         (
             json!({ "id": "ok", "name": "  " }),
@@ -174,7 +174,7 @@ async fn validates_contexts() {
         (
             json!({ "id": "default", "name": "Again" }),
             StatusCode::CONFLICT,
-            "a context with URL name `default` already exists",
+            "a context with URL stub `default` already exists",
         ),
     ] {
         let (actual, response) = app.request(Method::POST, "/api/contexts", Some(body)).await;
@@ -205,7 +205,7 @@ async fn validates_contexts() {
 #[tokio::test]
 async fn renaming_context_keeps_its_sources() {
     let app = start().await;
-    app.add_source("a", &["default"]).await;
+    app.add_source("a", "default").await;
     app.source("a").set_items(vec![item("1", 1, None)]);
     app.refresh("default").await;
 
@@ -216,10 +216,7 @@ async fn renaming_context_keeps_its_sources() {
     )
     .await;
     assert_eq!(app.ids("/api/contexts/home/items").await, ["a/1"]);
-    assert_eq!(
-        app.get("/api/sources").await[0]["contexts"],
-        json!(["home"])
-    );
+    assert_eq!(app.get("/api/sources").await[0]["context"], "home");
 }
 
 #[tokio::test]
@@ -232,8 +229,9 @@ async fn deleting_contexts() {
     assert_eq!(body["error"], "the last context can't be deleted");
 
     app.add_context("work").await;
-    app.add_source("only", &["default"]).await;
-    app.add_source("both", &["default", "work"]).await;
+    app.add_source("b", "default").await;
+    app.add_source("a", "default").await;
+    app.add_source("other", "work").await;
 
     let (status, body) = app
         .request(Method::DELETE, "/api/contexts/default", None)
@@ -241,23 +239,33 @@ async fn deleting_contexts() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         body["error"],
-        "these sources are only shown in this context, so move or delete them first: Source only"
+        "these sources are in this context, so move or delete them first: Source a, Source b"
     );
 
     app.request(
         Method::DELETE,
-        &format!("/api/sources/{}", app.id("only")),
+        &format!("/api/sources/{}", app.id("a")),
         None,
     )
     .await;
+    // Moving a source to another context takes it out of this one.
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/sources/{}", app.id("b")),
+            Some(json!({
+                "name": "Source b",
+                "context": "work",
+                "config": { "key": "b" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["context"], "work");
     let (status, _) = app
         .request(Method::DELETE, "/api/contexts/default", None)
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        app.get("/api/sources").await[0]["contexts"],
-        json!(["work"])
-    );
 
     let (status, _) = app
         .request(Method::DELETE, "/api/contexts/default", None)
@@ -312,7 +320,7 @@ fn source_body(fields: Value) -> Value {
     let mut body = json!({
         "type": "test",
         "name": "S",
-        "contexts": ["default"],
+        "context": "default",
         "config": { "key": "k" },
     });
     for (key, value) in fields.as_object().unwrap() {
@@ -326,8 +334,8 @@ async fn validates_sources() {
     let app = start().await;
     for (fields, error) in [
         (json!({ "name": " " }), "Name is required"),
-        (json!({ "contexts": [] }), "Choose at least one context"),
-        (json!({ "contexts": ["nope"] }), "unknown context `nope`"),
+        (json!({ "context": "" }), "Choose a context"),
+        (json!({ "context": "nope" }), "unknown context `nope`"),
         (json!({ "type": "nope" }), "unknown source type `nope`"),
         (json!({ "config": {} }), "Key is required"),
     ] {
@@ -343,7 +351,7 @@ async fn validates_sources() {
 #[tokio::test]
 async fn updating_source_restarts_it() {
     let app = start_polling("20ms", "20ms").await;
-    let id = app.add_source("old", &["default"]).await;
+    let id = app.add_source("old", "default").await;
     wait_for(|| app.source("old").fetches() >= 2).await;
 
     let (status, body) = app
@@ -380,7 +388,7 @@ async fn updating_source_restarts_it() {
 #[tokio::test]
 async fn deleting_source_stops_it_and_removes_items() {
     let app = start_polling("20ms", "20ms").await;
-    let id = app.add_source("a", &["default"]).await;
+    let id = app.add_source("a", "default").await;
     app.source("a").set_items(vec![item("1", 1, None)]);
     app.refresh("default").await;
     assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
@@ -419,7 +427,7 @@ async fn secrets_are_write_only() {
             Some(json!({
                 "type": "test",
                 "name": "Secret",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "key": "s", "password": "s3cret" },
             })),
         )
@@ -436,7 +444,7 @@ async fn secrets_are_write_only() {
             &format!("/api/sources/{id}"),
             Some(json!({
                 "name": "Renamed",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "key": "s", "password": "" },
             })),
         )
@@ -453,7 +461,7 @@ async fn sources_resume_on_restart() {
     let pool = db::connect_in_memory().await.unwrap();
     let app = start_with("", pool.clone()).await;
     app.add_context("work").await;
-    app.add_source("a", &["work"]).await;
+    app.add_source("a", "work").await;
     drop(app);
 
     let app = start_with("", pool).await;
@@ -472,7 +480,7 @@ async fn unbuildable_sources_report_an_error() {
             id: "gone".to_string(),
             kind: "removed-type".to_string(),
             name: "Gone".to_string(),
-            contexts: vec!["default".to_string()],
+            context: "default".to_string(),
             config: json!({}),
             default_due: None,
         },
@@ -503,7 +511,7 @@ async fn add_due_source(
         Some(json!({
             "type": "test",
             "name": "Due",
-            "contexts": ["default"],
+            "context": "default",
             "config": { "key": key },
             "default_due": default_due,
         })),
@@ -564,7 +572,7 @@ async fn default_due_dates_count_from_items() {
             &format!("/api/sources/{id}"),
             Some(json!({
                 "name": "Due",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "key": "d" },
                 "default_due": { "days": 1, "business_days": true, "from": "requested" },
             })),
@@ -585,7 +593,7 @@ async fn default_due_dates_count_from_items() {
     app.request(
         Method::PUT,
         &format!("/api/sources/{id}"),
-        Some(json!({ "name": "Due", "contexts": ["default"], "config": { "key": "d" } })),
+        Some(json!({ "name": "Due", "context": "default", "config": { "key": "d" } })),
     )
     .await;
     app.refresh("default").await;
@@ -680,7 +688,7 @@ async fn validates_default_due_dates() {
             Some(json!({
                 "type": "stub",
                 "name": "Stub",
-                "contexts": ["default"],
+                "context": "default",
                 "config": {},
                 "default_due": { "days": 1, "business_days": false, "from": "requested" },
             })),
@@ -774,7 +782,7 @@ async fn default_due_dates_count_from_the_chosen_time() {
             &format!("/api/sources/{id}"),
             Some(json!({
                 "name": "Due",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "key": "d" },
                 "default_due": { "days": 2, "business_days": false, "from": "modified" },
             })),

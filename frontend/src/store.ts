@@ -269,7 +269,7 @@ export class Store extends EventTarget {
   contextSources(): Source[] {
     let context = this.state.route.context;
     return this.state.sources.filter(
-      (s) => context != null && s.contexts.includes(context),
+      (s) => context != null && s.context == context,
     );
   }
 

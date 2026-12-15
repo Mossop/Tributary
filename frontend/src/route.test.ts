@@ -4,9 +4,10 @@ import {
   hidesSwitcher,
   parseRoute,
   routeUrl,
+  saveAccountsTab,
   saveHideSwitcher,
+  takeAccountsTab,
   takeHideSwitcher,
-  withoutParam,
 } from "./route.ts";
 
 describe("parseRoute", () => {
@@ -23,6 +24,21 @@ describe("parseRoute", () => {
   it("parses settings", () => {
     expect(parseRoute("/settings")).toEqual({
       view: "settings",
+      context: null,
+      tab: "sources",
+    });
+    expect(parseRoute("/settings/accounts")).toEqual({
+      view: "settings",
+      context: null,
+      tab: "accounts",
+    });
+    expect(parseRoute("/settings/accounts/")).toEqual({
+      view: "settings",
+      context: null,
+      tab: "accounts",
+    });
+    expect(parseRoute("/settings/other")).toEqual({
+      view: "items",
       context: null,
     });
   });
@@ -46,6 +62,12 @@ describe("routeUrl", () => {
     );
     expect(routeUrl({ view: "items", context: "a b" })).toBe("/c/a%20b");
     expect(routeUrl({ view: "settings", context: null })).toBe("/settings");
+    expect(routeUrl({ view: "settings", context: null, tab: "sources" })).toBe(
+      "/settings",
+    );
+    expect(routeUrl({ view: "settings", context: null, tab: "accounts" })).toBe(
+      "/settings/accounts",
+    );
   });
 
   it("keeps the context switcher hidden", () => {
@@ -55,6 +77,9 @@ describe("routeUrl", () => {
     expect(routeUrl({ view: "settings", context: null }, true)).toBe(
       "/settings?switcher=hide",
     );
+    expect(
+      routeUrl({ view: "settings", context: null, tab: "accounts" }, true),
+    ).toBe("/settings/accounts?switcher=hide");
   });
 });
 
@@ -81,12 +106,11 @@ describe("saveHideSwitcher", () => {
   });
 });
 
-describe("withoutParam", () => {
-  it("removes only the named parameter", () => {
-    expect(withoutParam("?error=x&switcher=hide", "error")).toBe(
-      "?switcher=hide",
-    );
-    expect(withoutParam("?error=x", "error")).toBe("");
-    expect(withoutParam("", "error")).toBe("");
+describe("saveAccountsTab", () => {
+  it("is taken once", () => {
+    expect(takeAccountsTab()).toBe(false);
+    saveAccountsTab();
+    expect(takeAccountsTab()).toBe(true);
+    expect(takeAccountsTab()).toBe(false);
   });
 });

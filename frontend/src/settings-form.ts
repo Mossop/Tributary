@@ -19,7 +19,9 @@ export function slugify(name: string): string {
 /** The values edited in the source form. */
 export interface SourceFormValues {
   name: string;
-  contexts: string[];
+  /** The id of the context the source is shown in; blank if none is
+   * chosen. */
+  context: string;
   /** Type specific settings by field key, as entered. */
   fields: Record<string, string>;
   /** What the default due date counts from, one of the type's `due_from`
@@ -38,7 +40,7 @@ export function initialValues(
   if (!source) {
     return {
       name: "",
-      contexts: defaultContext ? [defaultContext] : [],
+      context: defaultContext ?? "",
       fields: {},
       dueDays: "",
       businessDays: false,
@@ -51,7 +53,7 @@ export function initialValues(
   }
   return {
     name: source.name,
-    contexts: [...source.contexts],
+    context: source.context,
     fields,
     dueDays: source.default_due ? String(source.default_due.days) : "",
     businessDays: source.default_due?.business_days ?? false,
@@ -84,7 +86,7 @@ export function sourceSettings(
   }
   let settings: SourceSettings = {
     name: values.name.trim(),
-    contexts: values.contexts,
+    context: values.context,
     config,
   };
   // Anything that isn't a whole number (including nothing) is sent as 0 so
@@ -117,6 +119,20 @@ export function sourcesUsing(
       (f) => f.kind == "account" && source.config[f.key] == account.id,
     );
   });
+}
+
+/** The account a source is configured to use, if any. */
+export function sourceAccount(
+  source: Source,
+  types: SourceType[],
+  accounts: Account[],
+): Account | null {
+  let type = types.find((t) => t.id == source.type);
+  let field = type?.fields.find((f) => f.kind == "account");
+  if (!field) {
+    return null;
+  }
+  return accounts.find((a) => a.id == source.config[field.key]) ?? null;
 }
 
 /** The accounts that can be chosen for an account field. */

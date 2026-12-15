@@ -13,13 +13,12 @@ use tributary::sources::{bugzilla, phabricator, references};
 
 use common::{TestApp, item, item_with_action, start, start_with, time};
 
-/// Contexts `work` and `home`; source `a` in work and `b` in both.
+/// Context `work` with sources `a` and `b`.
 async fn setup() -> TestApp {
     let app = start().await;
     app.add_context("work").await;
-    app.add_context("home").await;
-    app.add_source("a", &["work"]).await;
-    app.add_source("b", &["work", "home"]).await;
+    app.add_source("a", "work").await;
+    app.add_source("b", "work").await;
     app
 }
 
@@ -44,7 +43,7 @@ async fn lists_sources_with_status() {
     assert_eq!(sources[0]["type"], "test");
     assert_eq!(sources[0]["name"], "Source a");
     assert_eq!(sources[0]["icon"], "symbol:science");
-    assert_eq!(sources[0]["contexts"], json!(["work"]));
+    assert_eq!(sources[0]["context"], "work");
     assert_eq!(sources[0]["status"]["last_error"], "boom");
 
     assert_eq!(sources[1]["id"], app.id("b"));
@@ -60,16 +59,21 @@ async fn items_are_filtered_by_context_and_sorted() {
     app.source("b")
         .set_items(vec![item("3", 2, None), item("4", 1, Some(10))]);
     app.refresh("work").await;
+    app.add_context("home").await;
+    app.add_source("c", "home").await;
+    app.source("c")
+        .set_items(vec![item("5", 2, None), item("6", 1, Some(10))]);
+    app.refresh("home").await;
 
     assert_eq!(
         app.ids("/api/contexts/work/items").await,
         // Due first, soonest first, then most recently modified first.
         ["b/4", "a/2", "a/1", "b/3"]
     );
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/4", "b/3"]);
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["c/6", "c/5"]);
     assert!(app.ids("/api/contexts/default/items").await.is_empty());
 
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(
         groups[0],
         json!({
@@ -222,8 +226,8 @@ async fn unknown_context_and_source_are_not_found() {
 #[tokio::test]
 async fn refresh_fetches_and_updates_items() {
     let app = setup().await;
-    app.refresh("home").await;
-    assert!(app.ids("/api/contexts/home/items").await.is_empty());
+    app.refresh("work").await;
+    assert!(app.ids("/api/contexts/work/items").await.is_empty());
 
     app.source("b").set_items(vec![item("1", 1, None)]);
     let before = app.source("b").fetches();
@@ -236,17 +240,17 @@ async fn refresh_fetches_and_updates_items() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(app.source("b").fetches() > before);
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1"]);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1"]);
 }
 
 #[tokio::test]
 async fn failed_fetch_keeps_previous_items() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
-    app.refresh("home").await;
+    app.refresh("work").await;
     app.source("b").set_error("offline");
-    app.refresh("home").await;
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1"]);
+    app.refresh("work").await;
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1"]);
 }
 
 #[tokio::test]
@@ -257,7 +261,7 @@ async fn snooze_and_unsnooze() {
         item("owner/repo#1", 1, None),
         item("owner/repo#2", 2, None),
     ]);
-    app.refresh("home").await;
+    app.refresh("work").await;
 
     let path = group_path(&app, "b", "owner/repo#1", "snooze").await;
     let (status, _) = app
@@ -269,26 +273,26 @@ async fn snooze_and_unsnooze() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
-        app.ids("/api/contexts/home/items").await,
+        app.ids("/api/contexts/work/items").await,
         ["b/owner/repo#2"]
     );
 
-    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    let snoozed = app.get("/api/contexts/work/snoozed").await;
     assert_eq!(snoozed.as_array().unwrap().len(), 1);
     assert_eq!(snoozed[0]["items"][0]["id"], "owner/repo#1");
     assert_eq!(snoozed[0]["snoozed_until"], "2099-01-01T00:00:00Z");
 
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(app.ids("/api/contexts/home/items").await.len(), 2);
-    assert!(app.ids("/api/contexts/home/snoozed").await.is_empty());
+    assert_eq!(app.ids("/api/contexts/work/items").await.len(), 2);
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
 
     // Snooze forever.
     let (status, _) = app
         .request(Method::PUT, &path, Some(json!({ "until": null })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    let snoozed = app.get("/api/contexts/work/snoozed").await;
     assert_eq!(snoozed[0]["snoozed_forever"], true);
     assert!(snoozed[0]["snoozed_until"].is_null());
 }
@@ -297,20 +301,20 @@ async fn snooze_and_unsnooze() {
 async fn snooze_in_the_past_has_no_effect() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
-    app.refresh("home").await;
+    app.refresh("work").await;
     app.request(
         Method::PUT,
         &group_path(&app, "b", "1", "snooze").await,
         Some(json!({ "until": time(1) })),
     )
     .await;
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1"]);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1"]);
 }
 
 #[tokio::test]
 async fn state_changes_require_known_group() {
     let app = setup().await;
-    app.refresh("home").await;
+    app.refresh("work").await;
     let (status, body) = app
         .request(
             Method::PUT,
@@ -336,7 +340,7 @@ async fn due_override() {
     let app = setup().await;
     app.source("b")
         .set_items(vec![item("1", 1, Some(10)), item("2", 2, None)]);
-    app.refresh("home").await;
+    app.refresh("work").await;
 
     // The test source can't store due dates, so the group gets an override.
     let path = group_path(&app, "b", "2", "due").await;
@@ -344,7 +348,7 @@ async fn due_override() {
         .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(groups[0]["items"][0]["id"], "2");
     assert_eq!(groups[0]["due"], "2026-01-05");
     let group = groups[0]["id"].as_i64().unwrap();
@@ -357,21 +361,21 @@ async fn due_override() {
         .request(Method::PUT, &path, Some(json!({ "due": null })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
     assert!(groups[1]["due"].is_null());
     let group = groups[1]["id"].as_i64().unwrap();
     assert_eq!(app.due_override(group).await.as_deref(), Some("1970-01-01"));
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/2", "b/1"]);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/2", "b/1"]);
 
     // Setting one again replaces it.
     let (status, _) = app
         .request(Method::PUT, &path, Some(json!({ "due": "2026-01-02" })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(groups[0]["due"], "2026-01-02");
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
 }
 
 #[tokio::test]
@@ -379,8 +383,8 @@ async fn scheduled_override() {
     let app = setup().await;
     app.source("b")
         .set_items(vec![item("1", 1, Some(10)), item("2", 1, Some(12))]);
-    app.refresh("home").await;
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+    app.refresh("work").await;
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
 
     // The test source can't store scheduled dates, so the group gets an
     // override, and it's sorted by it when that's later than its due date.
@@ -393,7 +397,7 @@ async fn scheduled_override() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
     assert_eq!(groups[1]["scheduled"], "2026-01-15");
     assert!(groups[1]["items"][0]["scheduled"].is_null());
@@ -403,23 +407,23 @@ async fn scheduled_override() {
         .request(Method::PUT, &path, Some(json!({ "scheduled": null })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert!(groups[0]["scheduled"].is_null());
-    assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
 }
 
 #[tokio::test]
 async fn retitle_groups() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
-    app.refresh("home").await;
+    app.refresh("work").await;
 
     let path = group_path(&app, "b", "1", "title").await;
     let (status, _) = app
         .request(Method::PUT, &path, Some(json!({ "title": "  Renamed " })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert_eq!(groups[0]["title"], "Renamed");
 
     let (status, body) = app
@@ -430,7 +434,7 @@ async fn retitle_groups() {
 
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/home/items").await;
+    let groups = app.get("/api/contexts/work/items").await;
     assert!(groups[0]["title"].is_null());
 }
 
@@ -456,7 +460,7 @@ async fn events_stream_ends_on_shutdown() {
 async fn events_stream_reports_changes() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
-    app.refresh("home").await;
+    app.refresh("work").await;
 
     let response = app
         .router

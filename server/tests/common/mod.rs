@@ -249,8 +249,8 @@ impl TestApp {
         assert_eq!(status, StatusCode::CREATED, "{body}");
     }
 
-    /// Adds a test source shown in `contexts`, returning its id.
-    pub async fn add_source(&self, key: &str, contexts: &[&str]) -> String {
+    /// Adds a test source in `context`, returning its id.
+    pub async fn add_source(&self, key: &str, context: &str) -> String {
         let (status, body) = self
             .request(
                 Method::POST,
@@ -258,7 +258,7 @@ impl TestApp {
                 Some(json!({
                     "type": "test",
                     "name": format!("Source {key}"),
-                    "contexts": contexts,
+                    "context": context,
                     "config": { "key": key },
                 })),
             )

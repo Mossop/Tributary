@@ -106,7 +106,7 @@ async fn add_source(app: &TestApp, account: &Value, show: &str) -> Value {
             Some(json!({
                 "type": "slack",
                 "name": "Slack",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "show": show },
             })),
         )

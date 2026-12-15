@@ -13,12 +13,15 @@ import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 import type { Group, Section, Source } from "../api.ts";
 import {
   type Route,
+  type SettingsTab,
   hidesSwitcher,
   parseRoute,
   routeUrl,
+  takeAccountsTab,
   takeHideSwitcher,
 } from "../route.ts";
 import { localDate } from "../format.ts";
+import { connectError } from "../settings-form.ts";
 import { defaultTitle } from "../groups.ts";
 import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
@@ -322,7 +325,13 @@ export class AppShell extends LitElement {
     }
   };
 
+  /** Why connecting an account failed, from the `?error=` the browser came
+   * back to settings with. Read before `onChange` rewrites the URL without
+   * it, and shown by the settings page until navigating away. */
+  private connectError = connectError(location.search);
+
   private onPopState = () => {
+    this.connectError = null;
     this.store.navigate(this.currentRoute());
   };
 
@@ -339,8 +348,13 @@ export class AppShell extends LitElement {
     this.store.addEventListener("change", this.onChange);
     window.addEventListener("popstate", this.onPopState);
     // A route without a context is defaulted by the store; onChange then
-    // updates the URL.
-    this.store.start(parseRoute(location.pathname));
+    // updates the URL. Connecting an account from the Accounts tab comes
+    // back to a plain /settings, so go back to the tab.
+    let route = parseRoute(location.pathname);
+    if (takeAccountsTab() && route.view == "settings") {
+      route = { ...route, tab: "accounts" };
+    }
+    this.store.start(route);
   }
 
   disconnectedCallback() {
@@ -351,6 +365,7 @@ export class AppShell extends LitElement {
   }
 
   private async go(route: Route) {
+    this.connectError = null;
     history.pushState(null, "", routeUrl(route, this.hideSwitcher));
     await this.store.navigate(route);
   }
@@ -610,7 +625,13 @@ export class AppShell extends LitElement {
         id="settings"
         appearance="filled"
         variant="neutral"
-        @click=${() => this.go({ view: "settings", context: null })}
+        @click=${() =>
+          this.go({
+            view: "settings",
+            context: null,
+            // The dot is for the accounts, so go straight to them.
+            tab: this.store.accountsNeedReconnecting() ? "accounts" : "sources",
+          })}
       >
         <wa-icon name="settings" label=${label}></wa-icon>
       </wa-button>
@@ -773,7 +794,7 @@ export class AppShell extends LitElement {
             href="/settings"
             @click=${(e: Event) => {
               e.preventDefault();
-              this.go({ view: "settings", context: null });
+              this.go({ view: "settings", context: null, tab: "sources" });
             }}
             >settings</a
           >.
@@ -949,6 +970,10 @@ export class AppShell extends LitElement {
         .sourceTypes=${this.state.sourceTypes}
         .accounts=${this.state.accounts}
         .providers=${this.state.providers}
+        .tab=${route.tab ?? "sources"}
+        .connectError=${this.connectError}
+        @settings-tab=${(event: CustomEvent<SettingsTab>) =>
+          this.go({ view: "settings", context: null, tab: event.detail })}
       ></settings-page>`;
     }
     return html`

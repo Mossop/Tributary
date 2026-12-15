@@ -79,7 +79,12 @@ Remove what a change makes untrue as well as adding what's new.
   `modified`, `due_from` and snoozes stay instants.
 - `settings.rs` — contexts and sources in SQLite. Context `id` is the URL slug
   (renames cascade). Sources have generated ids, common columns, and a JSON
-  `config` for type specific settings.
+  `config` for type specific settings. Every source belongs to exactly one
+  context (`sources.context_id`, with no delete cascade): deleting a context
+  is refused (409, naming them: `context_source_names`) while it has
+  sources, as is deleting the last one. Migration 0025 replaced the old
+  many-to-many `source_contexts`, keeping each source's first context by
+  position.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
   fn, secret handling, OAuth scopes, select options fn) and `Registry`.
   `Capabilities` (`EDIT_DUE`, `EDIT_SCHEDULED`, `CREATE`, `RENAME`) are
@@ -388,12 +393,16 @@ Remove what a change makes untrue as well as adding what's new.
 - `api.ts` — typed API client; `store.ts` — state, SSE subscription, and a
   60 second tick while the page is visible that pings activity, reloads
   the items (for snoozes that ended) and checks for a new build; kind and
-  section toggles are applied at once and rolled back if saving fails; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs
-  (`?switcher=hide` shows the context's name and icon instead of the
+  section toggles are applied at once and rolled back if saving fails; `route.ts` — `/c/<context>[/snoozed]` and `/settings[/accounts]` URLs
+  (settings' Sources and Accounts tabs, `Route.tab`; `?switcher=hide` shows
+  the context's name and icon instead of the
   context switcher; `app-shell` reads it on
   load and keeps it in the URLs it writes. Connecting a Google account
   returns to a plain `/settings`, so `settings-page` saves it in
-  `sessionStorage` first and `app-shell` takes it back);
+  `sessionStorage` first and `app-shell` takes it back, and likewise
+  `saveAccountsTab`/`takeAccountsTab` when it was connected from the
+  Accounts tab rather than a source dialog. The settings button opens the
+  Accounts tab when an account needs reconnecting, else the Sources tab);
   `kinds.ts` — the item kinds (`ITEM_KINDS`: labels and icons) and the kind
   filter (`visibleGroups`: a group shows if any of its items' kinds does);
   `format.ts` — date helpers, the date menus' presets (`datePresets`,
@@ -413,7 +422,9 @@ Remove what a change makes untrue as well as adding what's new.
   page's hashed asset URLs with the server's `index.html` (checked on the
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
-  dev); `settings-form.ts` — pure helpers for the settings forms.
+  dev); `settings-form.ts` — pure helpers for the settings forms
+  (`sourcesUsing` an account, `sourceAccount` a source uses, the source
+  form's values and the settings sent from them).
 - `app-shell` lays the items view out as cards: the header with the kind
   filter bar below it (shift or middle click shows only that kind), then a
   "Today" card and an "Everything else" card. While any group is listed
@@ -466,10 +477,34 @@ Remove what a change makes untrue as well as adding what's new.
 - `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,
-  `settings-page` (contexts, accounts, sources; it reopens the source
-  dialog after connecting a Google account from it, and shows a failed
-  connection's `?error=`), `context-dialog`, `source-dialog` (form generated from the
-  source type's fields), `confirm-dialog` (asks before an action and shows its
+  `settings-page` (two tabs in a `wa-tab-group` whose `active` follows its
+  `tab` property, the route's; picking a tab (`wa-tab-show`) fires
+  `settings-tab` for `app-shell` to navigate, except for the tab already
+  shown, as the group also fires it when `active` changes. Only the active
+  `wa-tab-panel` is rendered with content (the callout, then the cards),
+  with its padding overridden so the cards sit as before: Sources, a card per context
+  with its sources, and Accounts, the accounts, those needing
+  reconnecting first, each saying which sources use it. Context cards'
+  Delete is disabled while they have sources or are the only one, and
+  accounts' Remove while sources use them; those buttons sit in a
+  `.reason` wrapper carrying the tooltip, which says why, since disabled
+  buttons get no mouse events (`pointer-events: none` on them lets the
+  wrapper's hover through). Source rows have a drag handle like
+  `item-row`'s (the dragged source in a module variable): dropping one on
+  another context's card moves it there with `updateSource`, showing a
+  failure in the page's callout. A card's "Add source" menu disables a
+  type that needs an account when there's none to use and its provider
+  isn't `configured` (`missingAccount`), with the Add account menu's
+  "Set up in the server configuration first". It reopens the source
+  dialog, with the card's context, after connecting a Google account from
+  it, unless connecting failed. A failed connection comes back with
+  `?error=`, which `app-shell` reads (`connectError`) before starting the
+  store, as `onChange` rewrites the URL without it, and passes to
+  `settings-page` as `connectError` until it navigates; the page shows it
+  in its callout, where its own errors also go), `context-dialog`,
+  `source-dialog` (form generated from the
+  source type's fields, after the name and a required context select,
+  defaulting to the card it was added from), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token
   entry).
 - Tooltips are `wa-tooltip`s, not `title` attributes, shown on hover only
@@ -500,7 +535,7 @@ Remove what a change makes untrue as well as adding what's new.
 ## Testing
 
 - Server integration tests in `server/tests/` use `common::start`, which
-  registers a `test` source type; `add_source(key, contexts)` creates one via
+  registers a `test` source type; `add_source(key, context)` creates one via
   the API and `source(key)` returns its controllable `TestSource`.
 - Real sources are tested by intercepting HTTP with wiremock (see
   `tests/github.rs`, and `phabricator.rs`, `bugzilla.rs`, `slack.rs`);

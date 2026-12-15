@@ -1,9 +1,13 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, query, state } from "lit/decorators.js";
+import "@awesome.me/webawesome/dist/components/badge/badge.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/callout/callout.js";
 import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
 import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
+import "@awesome.me/webawesome/dist/components/tab/tab.js";
+import "@awesome.me/webawesome/dist/components/tab-group/tab-group.js";
+import "@awesome.me/webawesome/dist/components/tab-panel/tab-panel.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
@@ -18,8 +22,10 @@ import type {
 import { parseIcon } from "../icons.ts";
 import { CONTROL_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
-  connectError,
+  initialValues,
   missingAccount,
+  sourceAccount,
+  sourceSettings,
   sourcesUsing,
 } from "../settings-form.ts";
 import type { ConfirmDialog } from "./confirm-dialog.ts";
@@ -27,7 +33,12 @@ import "./confirm-dialog.ts";
 import type { TokenAccountDialog } from "./token-account-dialog.ts";
 import "./token-account-dialog.ts";
 import type { Store } from "../store.ts";
-import { hidesSwitcher, saveHideSwitcher, withoutParam } from "../route.ts";
+import {
+  type SettingsTab,
+  hidesSwitcher,
+  saveAccountsTab,
+  saveHideSwitcher,
+} from "../route.ts";
 import type { ContextDialog } from "./context-dialog.ts";
 import "./context-dialog.ts";
 import type { AddAccount, SourceDialog } from "./source-dialog.ts";
@@ -43,8 +54,9 @@ function hostOf(url: string): string {
 }
 
 /** A source dialog to reopen after connecting an account takes the browser
- * away (e.g. to Google): adding a source of `type`, or editing `source`. */
-type Resume = { type: string } | { source: string };
+ * away (e.g. to Google): adding a source of `type` to `context`, or editing
+ * `source`. */
+type Resume = { type: string; context?: string } | { source: string };
 
 const RESUME_KEY = "tributary:resume-source";
 
@@ -83,7 +95,25 @@ function renderIcon(icon: string, slot?: string) {
       />`;
 }
 
-/** Manages contexts, accounts and sources. */
+/** Whether an account must be connected again. */
+function needsReconnecting(account: Account): boolean {
+  return account.revoked || account.missing_scopes;
+}
+
+/** The type of the source id a dragged source row carries. */
+const DRAG_TYPE = "application/x-tributary-source";
+
+/** The source whose row is being dragged. Drag data can't be read until the
+ * drop. */
+let dragging: Source | null = null;
+
+/** The source whose row a drag event is carrying, if any. */
+function draggedSource(event: DragEvent): Source | null {
+  return event.dataTransfer?.types.includes(DRAG_TYPE) ? dragging : null;
+}
+
+/** Manages contexts and their sources on the Sources tab, and accounts on
+ * the Accounts tab. Choosing a tab fires `settings-tab` with it. */
 @customElement("settings-page")
 export class SettingsPage extends LitElement {
   @property({ attribute: false }) store!: Store;
@@ -92,7 +122,16 @@ export class SettingsPage extends LitElement {
   @property({ attribute: false }) sourceTypes: SourceType[] = [];
   @property({ attribute: false }) accounts: Account[] = [];
   @property({ attribute: false }) providers: AccountProvider[] = [];
+  @property() tab: SettingsTab = "sources";
+  /** Why connecting an account failed, from the URL the browser came back
+   * to (`?error=`), which `app-shell` reads before the URL is rewritten. */
+  @property({ attribute: false }) connectError: string | null = null;
   @state() private error: string | null = null;
+  /** The context whose card a source is dragged over. */
+  @state() private dropContext: string | null = null;
+  /** The source whose row is being dragged, once the browser has taken its
+   * drag image. */
+  @state() private draggingId: string | null = null;
   /** A source dialog to reopen once settings have loaded. */
   private resume: Resume | null = null;
   @query("context-dialog") private contextDialog!: ContextDialog;
@@ -102,9 +141,35 @@ export class SettingsPage extends LitElement {
 
   static styles = css`
     :host {
+      display: block;
+    }
+
+    /* The cards sit straight under the tabs, as they did without them,
+       rather than with the panels' own padding. */
+    wa-tab-panel {
+      --padding: var(--wa-space-l) 0 0;
+    }
+
+    .panel {
       display: flex;
       flex-direction: column;
       gap: var(--wa-space-l);
+    }
+
+    wa-tab {
+      position: relative;
+    }
+
+    /* Shown on the Accounts tab when an account needs reconnecting, like
+       the settings button's. */
+    .dot {
+      position: absolute;
+      top: 0.75em;
+      right: 0.75em;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--wa-color-danger-fill-loud);
     }
 
     section {
@@ -114,16 +179,40 @@ export class SettingsPage extends LitElement {
       overflow: hidden;
     }
 
+    /* A context's card while a source from another is dragged over it. */
+    section.drop-target {
+      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
+      outline-offset: calc(-1 * var(--wa-border-width-m));
+      background: var(--wa-color-brand-fill-quiet);
+    }
+
     .section-header {
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      gap: var(--wa-space-s);
       padding: var(--wa-space-s) var(--wa-space-m);
     }
 
     h2 {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-s);
+      flex: 1;
+      min-width: 0;
       font-size: var(--wa-font-size-l);
       margin: 0;
+    }
+
+    /* Trimmed to the digits' height, so they're centred in the circle, as
+       on the dashboard's section counts. */
+    .count {
+      translate: 0 1px;
+      font-size: var(--wa-font-size-s);
+    }
+
+    .count span {
+      display: block;
+      text-box: trim-both cap alphabetic;
     }
 
     .row {
@@ -132,6 +221,28 @@ export class SettingsPage extends LitElement {
       gap: var(--wa-space-m);
       padding: var(--wa-space-s) var(--wa-space-m);
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+    }
+
+    /* The source row being dragged. */
+    .row.dragging {
+      opacity: 0.4;
+      filter: grayscale(1);
+    }
+
+    /* Quiet until the row is hovered, and close to the source's icon, as on
+       the dashboard's rows. */
+    .handle {
+      flex: none;
+      display: flex;
+      margin-right: calc(-1 * var(--wa-space-s));
+      font-size: 20px;
+      color: var(--wa-color-text-quiet);
+      opacity: 0.4;
+      cursor: grab;
+    }
+
+    .row:hover .handle {
+      opacity: 1;
     }
 
     .icon {
@@ -146,6 +257,16 @@ export class SettingsPage extends LitElement {
       width: 20px;
       height: 20px;
       font-size: 20px;
+    }
+
+    /* Holds a button that may be disabled, so that its tooltip, saying why,
+       still shows: disabled buttons get no mouse events. */
+    .reason {
+      display: inline-flex;
+    }
+
+    .reason wa-button[disabled] {
+      pointer-events: none;
     }
 
     .main {
@@ -175,28 +296,30 @@ export class SettingsPage extends LitElement {
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       color: var(--wa-color-text-quiet);
     }
+
+    .add-context {
+      align-self: flex-start;
+    }
   `;
 
   connectedCallback() {
     super.connectedCallback();
-    // Connecting an account comes back here with any error in the URL.
-    let error = connectError(location.search);
-    let resume = takeResume();
-    if (error) {
-      this.error = error;
-      history.replaceState(
-        history.state,
-        "",
-        location.pathname + withoutParam(location.search, "error"),
-      );
-    } else {
-      this.resume = resume;
+    // Taken whether or not connecting failed, so it's always cleared.
+    this.resume = takeResume();
+  }
+
+  willUpdate(changed: Map<PropertyKey, unknown>) {
+    if (changed.has("connectError") && this.connectError) {
+      this.error = this.connectError;
     }
   }
 
   updated() {
     // Reopen the source dialog left to connect an account, once what it
-    // needs has loaded.
+    // needs has loaded, unless connecting failed.
+    if (this.connectError) {
+      this.resume = null;
+    }
     let resume = this.resume;
     if (!resume || this.sourceTypes.length == 0) {
       return;
@@ -205,7 +328,7 @@ export class SettingsPage extends LitElement {
       let type = this.sourceTypes.find((t) => t.id == resume.type);
       this.resume = null;
       if (type) {
-        this.openAddSource(type, this.accounts);
+        this.openAddSource(type, resume.context ?? null, this.accounts);
       }
     } else if (this.sources.length > 0) {
       let source = this.sources.find((s) => s.id == resume.source);
@@ -242,7 +365,7 @@ export class SettingsPage extends LitElement {
     this.confirmDialog.ask(
       {
         title: "Delete context",
-        message: `Delete the context “${context.name}”? Its sources stay, but are no longer shown in it.`,
+        message: `Delete the context “${context.name}”?`,
         confirm: "Delete",
         danger: true,
       },
@@ -254,7 +377,7 @@ export class SettingsPage extends LitElement {
    * Adds an account with `provider`, or reconnects `account`. Token
    * accounts are entered here and passed to `added`; other accounts are
    * connected by sending the browser to the provider, which comes back to
-   * settings, reopening `resume` if given.
+   * settings, reopening `resume` if given, or else the Accounts tab.
    */
   private connect(
     provider: string,
@@ -277,10 +400,12 @@ export class SettingsPage extends LitElement {
         added?.(saved);
       });
     } else {
+      // The browser comes back to a plain /settings.
       if (resume) {
         saveResume(resume);
+      } else {
+        saveAccountsTab();
       }
-      // The browser comes back to a plain /settings.
       saveHideSwitcher(hidesSwitcher(location.search));
       location.assign(api.connectUrl(provider, account?.id));
     }
@@ -294,15 +419,6 @@ export class SettingsPage extends LitElement {
   }
 
   private deleteAccount(account: Account) {
-    let users = sourcesUsing(account, this.sources, this.sourceTypes);
-    if (users.length > 0) {
-      let names = users.map((s) => `“${s.name}”`).join(", ");
-      this.confirmDialog.explain(
-        "Account in use",
-        `${account.name} can't be removed while these sources use it: ${names}. Change or delete them first.`,
-      );
-      return;
-    }
     this.confirmDialog.ask(
       {
         title: "Remove account",
@@ -314,35 +430,39 @@ export class SettingsPage extends LitElement {
     );
   }
 
-  /** Adds a source of `type`, first adding the account it needs if there
-   * isn't one. */
-  private addSource(type: SourceType) {
+  /** Adds a source of `type` to `context`, first adding the account it
+   * needs if there isn't one. */
+  private addSource(type: SourceType, context: string) {
     let provider = missingAccount(type, this.accounts);
     if (provider) {
       this.connect(
         provider,
         undefined,
         (account) =>
-          this.openAddSource(type, [
+          this.openAddSource(type, context, [
             ...this.accounts.filter((a) => a.id != account.id),
             account,
           ]),
-        { type: type.id },
+        { type: type.id, context },
       );
       return;
     }
-    this.openAddSource(type, this.accounts);
+    this.openAddSource(type, context, this.accounts);
   }
 
-  private openAddSource(type: SourceType, accounts: Account[]) {
+  private openAddSource(
+    type: SourceType,
+    context: string | null,
+    accounts: Account[],
+  ) {
     this.sourceDialog.show(
       type,
       null,
       this.contexts,
       accounts,
-      this.store.homeRoute().context,
+      context,
       (settings) => this.apply(() => api.createSource(settings)),
-      this.addAccountFor({ type: type.id }),
+      this.addAccountFor({ type: type.id, context: context ?? undefined }),
     );
   }
 
@@ -375,52 +495,317 @@ export class SettingsPage extends LitElement {
     );
   }
 
-  private renderContexts() {
-    return html`<section>
-      <div class="section-header">
-        <h2>Contexts</h2>
-        <wa-button appearance="plain" @click=${this.addContext}>
-          <wa-icon slot="start" name="add"></wa-icon>
-          Add context
+  /** Moves a source to another context, keeping its other settings. */
+  private async moveSource(source: Source, context: Context) {
+    let type = this.sourceTypes.find((t) => t.id == source.type);
+    if (!type) {
+      this.error = `Sources of type “${source.type}” can't be moved here.`;
+      return;
+    }
+    let values = { ...initialValues(source, null), context: context.id };
+    try {
+      await this.apply(() =>
+        api.updateSource(source.id, sourceSettings(type, values, false)),
+      );
+    } catch (error) {
+      let message = error instanceof Error ? error.message : `${error}`;
+      this.error = `Couldn't move “${source.name}” to ${context.name}: ${message}`;
+    }
+  }
+
+  /** Dragging starts from the handle, but shows the whole row. */
+  private onDragStart(event: DragEvent, source: Source) {
+    if (!event.dataTransfer) {
+      return;
+    }
+    dragging = source;
+    event.dataTransfer.setData(DRAG_TYPE, source.id);
+    event.dataTransfer.effectAllowed = "move";
+    let handle = event.currentTarget as HTMLElement;
+    let row = handle.closest(".row") as HTMLElement;
+    let rowAt = row.getBoundingClientRect();
+    let at = handle.getBoundingClientRect();
+    event.dataTransfer.setDragImage?.(
+      row,
+      at.left - rowAt.left + at.width / 2,
+      at.top - rowAt.top + at.height / 2,
+    );
+    // Greyed out while it's dragged, but only after the browser has taken
+    // the drag image from it.
+    requestAnimationFrame(() => {
+      if (dragging == source) {
+        this.draggingId = source.id;
+      }
+    });
+  }
+
+  private onDragEnd = () => {
+    dragging = null;
+    this.draggingId = null;
+    this.dropContext = null;
+  };
+
+  /** The source a drag over a context's card would move to it: one from
+   * another context. */
+  private droppable(event: DragEvent, context: Context): Source | null {
+    let source = draggedSource(event);
+    return source != null && source.context != context.id ? source : null;
+  }
+
+  private onDragOver(event: DragEvent, context: Context) {
+    if (this.droppable(event, context) == null) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer!.dropEffect = "move";
+    this.dropContext = context.id;
+  }
+
+  private onDragLeave = (event: DragEvent) => {
+    // Moving onto something inside the card isn't leaving it.
+    let card = event.currentTarget as HTMLElement;
+    let to = event.relatedTarget;
+    if (to instanceof Node && card.contains(to)) {
+      return;
+    }
+    this.dropContext = null;
+  };
+
+  private async onDrop(event: DragEvent, context: Context) {
+    this.dropContext = null;
+    let source = this.droppable(event, context);
+    if (source == null) {
+      return;
+    }
+    event.preventDefault();
+    dragging = null;
+    await this.moveSource(source, context);
+  }
+
+  /** The user picked a tab. The tab group also says so when its `active`
+   * follows the route, which is already that tab. */
+  private onTabShow(event: CustomEvent<{ name: string }>) {
+    let tab = event.detail.name as SettingsTab;
+    if (tab != this.tab) {
+      this.dispatchEvent(new CustomEvent("settings-tab", { detail: tab }));
+    }
+  }
+
+  /** A tab's panel. Only the active one has content, so the other tab's
+   * cards and rows aren't rendered while hidden. */
+  private renderPanel(tab: SettingsTab, content: () => unknown) {
+    return html`<wa-tab-panel name=${tab}>
+      ${
+        this.tab == tab
+          ? html`<div class="panel">
+              ${
+                this.error
+                  ? html`<wa-callout variant="danger">
+                      <wa-icon slot="icon" name="error"></wa-icon>
+                      ${this.error}
+                    </wa-callout>`
+                  : nothing
+              }
+              ${content()}
+            </div>`
+          : nothing
+      }
+    </wa-tab-panel>`;
+  }
+
+  /** A plain icon button with a tooltip, in a wrapper carrying the tooltip
+   * so that it still shows, saying why, when the button is disabled. */
+  private renderReasonButton(
+    id: string,
+    icon: string,
+    label: string,
+    disabledReason: string | null,
+    click: () => void,
+  ) {
+    return html`<span class="reason" id=${id}>
+        <wa-button
+          appearance="plain"
+          ?disabled=${disabledReason != null}
+          @click=${click}
+        >
+          <wa-icon name=${icon} label=${label}></wa-icon>
         </wa-button>
+      </span>
+      <wa-tooltip trigger="hover" for=${id} show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${disabledReason ?? label}</wa-tooltip
+      >`;
+  }
+
+  private renderAddSource(context: Context) {
+    return html`<wa-dropdown
+      placement="bottom-end"
+      @wa-select=${(e: CustomEvent<{ item: { value: string } }>) => {
+        let type = this.sourceTypes.find((t) => t.id == e.detail.item.value);
+        if (type) {
+          this.addSource(type, context.id);
+        }
+      }}
+    >
+      <wa-button slot="trigger" appearance="plain" with-caret>
+        <wa-icon slot="start" name="add"></wa-icon>
+        Add source
+      </wa-button>
+      ${this.sourceTypes.map((type) => {
+        // Types needing an account that can't be added yet.
+        let provider = missingAccount(type, this.accounts);
+        let unavailable =
+          provider != null &&
+          !this.providers.find((p) => p.id == provider)?.configured;
+        return html`<wa-dropdown-item value=${type.id} ?disabled=${unavailable}>
+          ${renderIcon(type.icon ?? "symbol:inbox", "icon")} ${type.name}
+          ${
+            unavailable
+              ? html`<span slot="details"
+                  >Set up in the server configuration first</span
+                >`
+              : nothing
+          }
+        </wa-dropdown-item>`;
+      })}
+    </wa-dropdown>`;
+  }
+
+  private renderContext(context: Context, index: number) {
+    let sources = this.sources.filter((s) => s.context == context.id);
+    let deleteReason =
+      sources.length > 0
+        ? "Move or delete its sources first"
+        : this.contexts.length == 1
+          ? "The only context can't be deleted"
+          : null;
+    return html`<section
+      class=${this.dropContext == context.id ? "drop-target" : ""}
+      @dragover=${(event: DragEvent) => this.onDragOver(event, context)}
+      @dragleave=${this.onDragLeave}
+      @drop=${(event: DragEvent) => this.onDrop(event, context)}
+    >
+      <div class="section-header">
+        <h2>
+          <wa-icon class="icon" name=${context.icon ?? "label"}></wa-icon>
+          ${context.name}
+          <wa-badge class="count" pill variant="neutral"
+            ><span>${sources.length}</span></wa-badge
+          >
+        </h2>
+        ${this.renderAddSource(context)}
+        <wa-button
+          id="context-${index}-edit"
+          appearance="plain"
+          @click=${() => this.editContext(context)}
+        >
+          <wa-icon name="edit" label="Edit"></wa-icon>
+        </wa-button>
+        <wa-tooltip
+          trigger="hover"
+          for="context-${index}-edit"
+          show-delay=${CONTROL_TOOLTIP_DELAY}
+          >Edit</wa-tooltip
+        >
+        ${this.renderReasonButton(
+          `context-${index}-delete`,
+          "delete",
+          "Delete",
+          deleteReason,
+          () => this.deleteContext(context),
+        )}
       </div>
-      ${this.contexts.map(
-        (context, index) =>
-          html`<div class="row">
-            <wa-icon class="icon" name=${context.icon ?? "label"}></wa-icon>
-            <div class="main">
-              <div class="title">${context.name}</div>
-            </div>
-            <wa-button
-              id="context-${index}-edit"
-              appearance="plain"
-              @click=${() => this.editContext(context)}
-            >
-              <wa-icon name="edit" label="Edit"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="context-${index}-edit"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Edit</wa-tooltip
-            >
-            <wa-button
-              id="context-${index}-delete"
-              appearance="plain"
-              ?disabled=${this.contexts.length == 1}
-              @click=${() => this.deleteContext(context)}
-            >
-              <wa-icon name="delete" label="Delete"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="context-${index}-delete"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Delete</wa-tooltip
-            >
-          </div>`,
+      ${
+        sources.length == 0
+          ? html`<div class="empty">No sources yet.</div>`
+          : nothing
+      }
+      ${sources.map((source, row) =>
+        this.renderSource(source, `source-${index}-${row}`),
       )}
     </section>`;
+  }
+
+  private renderSource(source: Source, id: string) {
+    let type = this.sourceTypes.find((t) => t.id == source.type);
+    let account = sourceAccount(source, this.sourceTypes, this.accounts);
+    return html`<div
+      class="row ${this.draggingId == source.id ? "dragging" : ""}"
+      @dragend=${this.onDragEnd}
+    >
+      <span
+        id="${id}-handle"
+        class="handle"
+        draggable="true"
+        @dragstart=${(event: DragEvent) => this.onDragStart(event, source)}
+      >
+        <wa-icon name="drag_indicator" label="Drag to move"></wa-icon>
+      </span>
+      <wa-tooltip
+        trigger="hover"
+        for="${id}-handle"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Drag onto another context to move it there</wa-tooltip
+      >
+      ${renderIcon(source.icon || "symbol:error")}
+      <div class="main">
+        <div class="title">${source.name}</div>
+        <div class="meta">
+          ${type?.name ?? source.type}${account ? ` · ${account.name}` : nothing}
+        </div>
+        ${
+          source.status.last_error
+            ? html`<div class="meta error">${source.status.last_error}</div>`
+            : nothing
+        }
+        ${
+          account && needsReconnecting(account)
+            ? html`<div class="meta warning">
+                Its account needs reconnecting, on the Accounts tab.
+              </div>`
+            : nothing
+        }
+      </div>
+      <wa-button
+        id="${id}-edit"
+        appearance="plain"
+        @click=${() => this.editSource(source)}
+      >
+        <wa-icon name="edit" label="Edit"></wa-icon>
+      </wa-button>
+      <wa-tooltip
+        trigger="hover"
+        for="${id}-edit"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Edit</wa-tooltip
+      >
+      <wa-button
+        id="${id}-delete"
+        appearance="plain"
+        @click=${() => this.deleteSource(source)}
+      >
+        <wa-icon name="delete" label="Delete"></wa-icon>
+      </wa-button>
+      <wa-tooltip
+        trigger="hover"
+        for="${id}-delete"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Delete</wa-tooltip
+      >
+    </div>`;
+  }
+
+  private renderSources() {
+    return html`${this.contexts.map((context, index) =>
+        this.renderContext(context, index),
+      )}
+      <wa-button
+        class="add-context"
+        appearance="filled"
+        @click=${this.addContext}
+      >
+        <wa-icon slot="start" name="add"></wa-icon>
+        Add context
+      </wa-button>`;
   }
 
   private renderAddAccount() {
@@ -458,172 +843,98 @@ export class SettingsPage extends LitElement {
 
   private renderAccounts() {
     let providers = new Map(this.providers.map((p) => [p.id, p]));
+    // Those needing reconnecting first (the sort is stable).
+    let accounts = [...this.accounts].sort(
+      (a, b) => Number(needsReconnecting(b)) - Number(needsReconnecting(a)),
+    );
     return html`<section>
       <div class="section-header">
         <h2>Accounts</h2>
         ${this.renderAddAccount()}
       </div>
       ${
-        this.accounts.length == 0
+        accounts.length == 0
           ? html`<div class="empty">
               No accounts yet. Some sources need one to get your data.
             </div>`
           : nothing
       }
-      ${this.accounts.map(
-        (account, index) =>
-          html`<div class="row">
-            ${this.renderAccountIcon(providers.get(account.provider))}
-            <div class="main">
-              <div class="title">${account.name}</div>
-              <div class="meta">
-                ${providers.get(account.provider)?.name ?? account.provider}
-                ${account.api_url ? html` · ${hostOf(account.api_url)}` : nothing}
-              </div>
+      ${accounts.map((account, index) => {
+        let users = sourcesUsing(account, this.sources, this.sourceTypes);
+        return html`<div class="row">
+          ${this.renderAccountIcon(providers.get(account.provider))}
+          <div class="main">
+            <div class="title">${account.name}</div>
+            <div class="meta">
+              ${providers.get(account.provider)?.name ?? account.provider}
+              ${account.api_url ? html` · ${hostOf(account.api_url)}` : nothing}
+            </div>
+            <div class="meta">
               ${
-                account.revoked
-                  ? html`<div class="meta warning">
-                      Access was revoked or has expired. Reconnect it to keep
-                      its sources working.
-                    </div>`
-                  : account.missing_scopes
-                    ? html`<div class="meta warning">
-                        Needs reconnecting to give access to every source type.
-                      </div>`
-                    : nothing
+                users.length > 0
+                  ? `Used by ${users.map((s) => s.name).join(", ")}`
+                  : "Not used by any source"
               }
             </div>
-            <wa-button
-              id="account-${index}-reconnect"
-              appearance="plain"
-              @click=${() => this.connect(account.provider, account)}
-            >
-              <wa-icon name="sync" label="Reconnect"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="account-${index}-reconnect"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Reconnect</wa-tooltip
-            >
-            <wa-button
-              id="account-${index}-remove"
-              appearance="plain"
-              @click=${() => this.deleteAccount(account)}
-            >
-              <wa-icon name="delete" label="Remove"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="account-${index}-remove"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Remove</wa-tooltip
-            >
-          </div>`,
-      )}
-    </section>`;
-  }
-
-  private renderSourceIcon(source: Source) {
-    return renderIcon(source.icon || "symbol:error");
-  }
-
-  private renderSources() {
-    let typeNames = new Map(this.sourceTypes.map((t) => [t.id, t.name]));
-    let contextNames = new Map(this.contexts.map((c) => [c.id, c.name]));
-    return html`<section>
-      <div class="section-header">
-        <h2>Sources</h2>
-        <wa-dropdown
-          placement="bottom-end"
-          @wa-select=${(e: CustomEvent<{ item: { value: string } }>) => {
-            let type = this.sourceTypes.find(
-              (t) => t.id == e.detail.item.value,
-            );
-            if (type) {
-              this.addSource(type);
-            }
-          }}
-        >
-          <wa-button slot="trigger" appearance="plain" with-caret>
-            <wa-icon slot="start" name="add"></wa-icon>
-            Add source
-          </wa-button>
-          ${this.sourceTypes.map(
-            (type) =>
-              html`<wa-dropdown-item value=${type.id}>
-                ${renderIcon(type.icon ?? "symbol:inbox", "icon")} ${type.name}
-              </wa-dropdown-item>`,
-          )}
-        </wa-dropdown>
-      </div>
-      ${
-        this.sources.length == 0
-          ? html`<div class="empty">No sources yet.</div>`
-          : nothing
-      }
-      ${this.sources.map(
-        (source, index) =>
-          html`<div class="row">
-            ${this.renderSourceIcon(source)}
-            <div class="main">
-              <div class="title">${source.name}</div>
-              <div class="meta">
-                ${typeNames.get(source.type) ?? source.type} · Shown in
-                ${source.contexts
-                  .map((c) => contextNames.get(c) ?? c)
-                  .join(", ")}
-              </div>
-              ${
-                source.status.last_error
-                  ? html`<div class="meta error">
-                      ${source.status.last_error}
+            ${
+              account.revoked
+                ? html`<div class="meta warning">
+                    Access was revoked or has expired. Reconnect it to keep its
+                    sources working.
+                  </div>`
+                : account.missing_scopes
+                  ? html`<div class="meta warning">
+                      Needs reconnecting to give access to every source type.
                     </div>`
                   : nothing
-              }
-            </div>
-            <wa-button
-              id="source-${index}-edit"
-              appearance="plain"
-              @click=${() => this.editSource(source)}
-            >
-              <wa-icon name="edit" label="Edit"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="source-${index}-edit"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Edit</wa-tooltip
-            >
-            <wa-button
-              id="source-${index}-delete"
-              appearance="plain"
-              @click=${() => this.deleteSource(source)}
-            >
-              <wa-icon name="delete" label="Delete"></wa-icon>
-            </wa-button>
-            <wa-tooltip
-              trigger="hover"
-              for="source-${index}-delete"
-              show-delay=${CONTROL_TOOLTIP_DELAY}
-              >Delete</wa-tooltip
-            >
-          </div>`,
-      )}
+            }
+          </div>
+          <wa-button
+            id="account-${index}-reconnect"
+            appearance="plain"
+            @click=${() => this.connect(account.provider, account)}
+          >
+            <wa-icon name="sync" label="Reconnect"></wa-icon>
+          </wa-button>
+          <wa-tooltip
+            trigger="hover"
+            for="account-${index}-reconnect"
+            show-delay=${CONTROL_TOOLTIP_DELAY}
+            >Reconnect</wa-tooltip
+          >
+          ${this.renderReasonButton(
+            `account-${index}-remove`,
+            "delete",
+            "Remove",
+            users.length > 0
+              ? "Change or delete the sources using it first"
+              : null,
+            () => this.deleteAccount(account),
+          )}
+        </div>`;
+      })}
     </section>`;
   }
 
   render() {
     return html`
-      ${
-        this.error
-          ? html`<wa-callout variant="danger">
-              <wa-icon slot="icon" name="error"></wa-icon>
-              ${this.error}
-            </wa-callout>`
-          : nothing
-      }
-      ${this.renderContexts()} ${this.renderAccounts()} ${this.renderSources()}
+      <wa-tab-group active=${this.tab} @wa-tab-show=${this.onTabShow}>
+        <wa-tab slot="nav" panel="sources">Sources</wa-tab>
+        <wa-tab slot="nav" panel="accounts">
+          Accounts
+          ${
+            this.accounts.some(needsReconnecting)
+              ? html`<span
+                  class="dot"
+                  role="img"
+                  aria-label="An account needs reconnecting"
+                ></span>`
+              : nothing
+          }
+        </wa-tab>
+        ${this.renderPanel("sources", () => this.renderSources())}
+        ${this.renderPanel("accounts", () => this.renderAccounts())}
+      </wa-tab-group>
       <context-dialog></context-dialog>
       <source-dialog></source-dialog>
       <confirm-dialog></confirm-dialog>

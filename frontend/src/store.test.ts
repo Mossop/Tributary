@@ -75,8 +75,8 @@ function routes(extra: Record<string, unknown> = {}) {
     "GET /api/accounts": accounts,
     "GET /api/account-providers": providers,
     "GET /api/sources": [
-      makeSource({ id: "gh", contexts: ["work"] }),
-      makeSource({ id: "other", contexts: ["home"] }),
+      makeSource({ id: "gh", context: "work" }),
+      makeSource({ id: "other", context: "home" }),
     ],
     "GET /api/contexts/work/items": [makeGroup()],
     "GET /api/contexts/work/snoozed": [
@@ -440,7 +440,7 @@ describe("Store", () => {
 
     let failing = makeSource({
       id: "other",
-      contexts: ["home"],
+      context: "home",
       status: { last_attempt: null, last_success: null, last_error: "403" },
     });
     routes({ "GET /api/sources": [makeSource(), failing] });

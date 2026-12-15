@@ -217,7 +217,7 @@ async fn add_tasks_source(app: &TestApp, account: &str, list: &str) -> (StatusCo
         Some(json!({
             "type": "google-tasks",
             "name": "Tasks",
-            "contexts": ["default"],
+            "context": "default",
             "config": { "account": account, "list": list },
         })),
     )
@@ -565,7 +565,7 @@ async fn validates_the_account() {
             Some(json!({
                 "type": "google-tasks",
                 "name": "Tasks",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "list": "inbox" },
             })),
         )
@@ -1147,7 +1147,7 @@ async fn groups_with_other_items_are_scheduled_by_override_too() {
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     let tasks = source["id"].as_str().unwrap();
     // The test source can't store scheduled dates.
-    let other = app.add_source("a", &["default"]).await;
+    let other = app.add_source("a", "default").await;
     app.source("a")
         .set_items(vec![common::item("other", 1, None)]);
     app.refresh("default").await;
@@ -1431,7 +1431,7 @@ async fn add_gmail_source(app: &TestApp, account: &str) -> Value {
             Some(json!({
                 "type": "gmail",
                 "name": "Mail",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account, "query": "is:unread" },
             })),
         )

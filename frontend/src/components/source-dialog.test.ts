@@ -167,6 +167,42 @@ describe("source-dialog", () => {
     ).toEqual(["me"]);
   });
 
+  it("chooses the source's context", async () => {
+    mockFetch({
+      "POST /api/source-types/google-tasks/fields/list/options": [],
+    });
+    let contexts = ["work", "home"].map((id) => ({
+      id,
+      name: id.toUpperCase(),
+      icon: null,
+      hidden_kinds: [],
+      collapsed_sections: [],
+    }));
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let save = vi.fn(async () => {});
+    dialog.show(tasks, null, contexts, [], "home", save);
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    let select = root.querySelector<HTMLSelectElement>(
+      "wa-select[label='Context']",
+    )!;
+    expect(select.hasAttribute("required")).toBe(true);
+    expect(
+      [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
+    ).toEqual(["WORK", "HOME"]);
+    // The context it's added from is chosen at first.
+    expect(select.value).toBe("home");
+
+    select.value = "work";
+    select.dispatchEvent(new Event("change"));
+    root.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0]).toEqual([
+      expect.objectContaining({ context: "work" }),
+    ]);
+  });
+
   it("offers a default due date counted from the type's times", async () => {
     let dialog = document.createElement("source-dialog") as SourceDialog;
     document.body.append(dialog);

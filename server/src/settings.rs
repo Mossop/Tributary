@@ -48,8 +48,8 @@ pub struct SourceRecord {
     /// The source type id from the registry.
     pub kind: String,
     pub name: String,
-    /// Ids of the contexts this source is displayed in.
-    pub contexts: Vec<String>,
+    /// Id of the context this source belongs to.
+    pub context: String,
     /// Settings specific to the source type.
     pub config: Value,
     /// The due date given to items that don't have one.
@@ -141,20 +141,13 @@ pub async fn delete_context(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     Ok(result.rows_affected() > 0)
 }
 
-/// Names of the sources whose only context is `id`.
-pub async fn sources_only_in_context(pool: &SqlitePool, id: &str) -> sqlx::Result<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as(
-        r#"
-        SELECT s.name FROM sources s
-        JOIN source_contexts sc ON sc.source_id = s.id
-        GROUP BY s.id
-        HAVING COUNT(*) = 1 AND MAX(sc.context_id) = ?1
-        ORDER BY s.name
-        "#,
-    )
-    .bind(id)
-    .fetch_all(pool)
-    .await?;
+/// Names of the sources in context `id`.
+pub async fn context_source_names(pool: &SqlitePool, id: &str) -> sqlx::Result<Vec<String>> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT name FROM sources WHERE context_id = ?1 ORDER BY name, id")
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
     Ok(rows.into_iter().map(|(name,)| name).collect())
 }
 
@@ -183,7 +176,7 @@ struct SourceRow {
     kind: String,
     name: String,
     config: String,
-    contexts: Option<String>,
+    context_id: String,
     due_days: Option<u32>,
     due_business_days: bool,
     due_from: Option<String>,
@@ -195,10 +188,7 @@ impl From<SourceRow> for SourceRecord {
             id: row.id,
             kind: row.kind,
             name: row.name,
-            contexts: row
-                .contexts
-                .and_then(|c| serde_json::from_str(&c).ok())
-                .unwrap_or_default(),
+            context: row.context_id,
             config: serde_json::from_str(&row.config).unwrap_or(Value::Null),
             default_due: row.due_days.map(|days| DefaultDue {
                 days,
@@ -218,8 +208,7 @@ macro_rules! select_sources {
         concat!(
             r#"
             SELECT s.id, s.type, s.name, s.config, s.due_days, s.due_business_days, s.due_from,
-                   (SELECT json_group_array(sc.context_id) FROM source_contexts sc
-                    WHERE sc.source_id = s.id) AS contexts
+                   s.context_id
             FROM sources s
             "#,
             $rest
@@ -242,30 +231,30 @@ pub async fn get_source(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Sour
     Ok(row.map(SourceRecord::from))
 }
 
-/// Ids of the sources shown in a context.
+/// Ids of the sources in a context.
 pub async fn context_source_ids(pool: &SqlitePool, context: &str) -> sqlx::Result<Vec<String>> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT source_id FROM source_contexts WHERE context_id = ?1")
-            .bind(context)
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM sources WHERE context_id = ?1")
+        .bind(context)
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-/// Inserts or replaces a source and its contexts.
+/// Inserts or replaces a source.
 pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
-        INSERT INTO sources (id, type, name, config, due_days, due_business_days, due_from)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        INSERT INTO sources
+            (id, type, name, config, due_days, due_business_days, due_from, context_id)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
         ON CONFLICT (id) DO UPDATE SET
             type = excluded.type,
             name = excluded.name,
             config = excluded.config,
             due_days = excluded.due_days,
             due_business_days = excluded.due_business_days,
-            due_from = excluded.due_from
+            due_from = excluded.due_from,
+            context_id = excluded.context_id
         "#,
     )
     .bind(&source.id)
@@ -275,20 +264,10 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     .bind(source.default_due.map(|d| d.days))
     .bind(source.default_due.is_some_and(|d| d.business_days))
     .bind(source.default_due.map(|d| d.from.as_str()))
-    .execute(&mut *tx)
+    .bind(&source.context)
+    .execute(pool)
     .await?;
-    sqlx::query("DELETE FROM source_contexts WHERE source_id = ?1")
-        .bind(&source.id)
-        .execute(&mut *tx)
-        .await?;
-    for context in &source.contexts {
-        sqlx::query("INSERT INTO source_contexts (source_id, context_id) VALUES (?1, ?2)")
-            .bind(&source.id)
-            .bind(context)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await
+    Ok(())
 }
 
 /// Deletes a source along with its items and its status, then groups the
@@ -314,6 +293,7 @@ pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
 
     use super::*;
     use crate::db::connect_in_memory;
@@ -328,12 +308,12 @@ mod tests {
         }
     }
 
-    fn source(id: &str, contexts: &[&str]) -> SourceRecord {
+    fn source(id: &str, context: &str) -> SourceRecord {
         SourceRecord {
             id: id.to_string(),
             kind: "stub".to_string(),
             name: format!("Source {id}"),
-            contexts: contexts.iter().map(|c| c.to_string()).collect(),
+            context: context.to_string(),
             config: json!({ "x": 1 }),
             default_due: None,
         }
@@ -418,7 +398,7 @@ mod tests {
     async fn renaming_context_updates_sources() {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("a")).await.unwrap();
-        save_source(&pool, &source("s", &["a"])).await.unwrap();
+        save_source(&pool, &source("s", "a")).await.unwrap();
 
         assert!(update_context(&pool, "a", &context("z")).await.unwrap());
         assert!(
@@ -426,10 +406,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert_eq!(
-            get_source(&pool, "s").await.unwrap().unwrap().contexts,
-            ["z"]
-        );
+        assert_eq!(get_source(&pool, "s").await.unwrap().unwrap().context, "z");
         assert_eq!(context_source_ids(&pool, "z").await.unwrap(), ["s"]);
     }
 
@@ -439,14 +416,12 @@ mod tests {
         insert_context(&pool, &context("a")).await.unwrap();
         insert_context(&pool, &context("b")).await.unwrap();
 
-        let mut s = source("s", &["a", "b"]);
+        let mut s = source("s", "a");
         save_source(&pool, &s).await.unwrap();
-        let mut stored = get_source(&pool, "s").await.unwrap().unwrap();
-        stored.contexts.sort();
-        assert_eq!(stored, s);
+        assert_eq!(get_source(&pool, "s").await.unwrap().unwrap(), s);
 
         s.name = "Renamed".to_string();
-        s.contexts = vec!["b".to_string()];
+        s.context = "b".to_string();
         s.config = json!({ "y": true });
         save_source(&pool, &s).await.unwrap();
         assert_eq!(list_sources(&pool).await.unwrap(), [s]);
@@ -454,31 +429,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finds_sources_only_in_a_context() {
+    async fn finds_sources_in_a_context() {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("a")).await.unwrap();
         insert_context(&pool, &context("b")).await.unwrap();
-        save_source(&pool, &source("only-a", &["a"])).await.unwrap();
-        save_source(&pool, &source("both", &["a", "b"]))
-            .await
-            .unwrap();
-        save_source(&pool, &source("only-b", &["b"])).await.unwrap();
+        save_source(&pool, &source("2", "a")).await.unwrap();
+        save_source(&pool, &source("1", "a")).await.unwrap();
+        save_source(&pool, &source("3", "b")).await.unwrap();
         assert_eq!(
-            sources_only_in_context(&pool, "a").await.unwrap(),
-            ["Source only-a"]
+            context_source_names(&pool, "a").await.unwrap(),
+            ["Source 1", "Source 2"]
         );
     }
 
     #[tokio::test]
-    async fn deleting_context_removes_it_from_sources() {
+    async fn context_with_sources_cant_be_deleted() {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("a")).await.unwrap();
-        insert_context(&pool, &context("b")).await.unwrap();
-        save_source(&pool, &source("s", &["a", "b"])).await.unwrap();
-        assert!(delete_context(&pool, "a").await.unwrap());
+        save_source(&pool, &source("s", "a")).await.unwrap();
+        assert!(delete_context(&pool, "a").await.is_err());
+        assert_eq!(get_source(&pool, "s").await.unwrap().unwrap().context, "a");
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_each_sources_first_context() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(24, &pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO contexts (id, name, position) VALUES ('b', 'B', 2), ('a', 'A', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sources (id, type, name, due_days, due_business_days, due_from)
+             VALUES ('one', 'stub', 'One', 3, TRUE, 'created'),
+                    ('several', 'stub', 'Several', NULL, FALSE, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO source_contexts (source_id, context_id)
+             VALUES ('one', 'b'), ('several', 'b'), ('several', 'a')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        migrator.run(&pool).await.unwrap();
+        let one = get_source(&pool, "one").await.unwrap().unwrap();
+        assert_eq!(one.context, "b");
         assert_eq!(
-            get_source(&pool, "s").await.unwrap().unwrap().contexts,
-            ["b"]
+            one.default_due,
+            Some(DefaultDue {
+                days: 3,
+                business_days: true,
+                from: DueFrom::Created,
+            })
+        );
+        assert_eq!(
+            get_source(&pool, "several").await.unwrap().unwrap().context,
+            "a"
         );
     }
 
@@ -486,7 +502,7 @@ mod tests {
     async fn deleting_source_removes_its_data() {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("a")).await.unwrap();
-        save_source(&pool, &source("s", &["a"])).await.unwrap();
+        save_source(&pool, &source("s", "a")).await.unwrap();
         crate::db::replace_items(&pool, "s", &[], &Default::default(), chrono::Utc::now())
             .await
             .unwrap();

@@ -96,7 +96,7 @@ export class ContextDialog extends LitElement {
             @input=${this.onName}
           ></wa-input>
           <wa-input
-            label="URL name"
+            label="URL stub"
             hint="Shown in the address: /c/${this.slug || "…"}"
             required
             .value=${this.slug}
@@ -104,11 +104,20 @@ export class ContextDialog extends LitElement {
           ></wa-input>
           <wa-input
             label="Icon"
-            hint="Optional Material Symbol name, e.g. work or home"
             .value=${this.icon}
             @input=${(e: Event) =>
               (this.icon = (e.target as HTMLInputElement).value)}
           >
+            <span slot="hint">
+              Optional
+              <a
+                href="https://fonts.google.com/icons"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Material Symbol</a
+              >
+              icon name, e.g. work or home
+            </span>
             ${
               this.icon
                 ? html`<wa-icon slot="start" name=${this.icon}></wa-icon>`

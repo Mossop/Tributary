@@ -116,7 +116,7 @@ side.
 tests in `server/tests/` drive the whole server through its API:
 
 - `common::start` starts a server on an in-memory database with a `test`
-  source type registered. `add_source(key, contexts)` creates a source of
+  source type registered. `add_source(key, context)` creates a source of
   it through the API and `source(key)` returns its controllable
   `TestSource` (`set_items`, `set_error`, `fetches`, `performed`…).
   `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
@@ -194,9 +194,9 @@ registry of source types and the running sources.
 - **Summaries** (`summaries.rs`) asks the language model for group titles
   and item text in the background, remembering results by a hash of the
   request.
-- **Settings** (`settings.rs`) are the contexts and sources, stored in
-  SQLite and changed at runtime; `Workspace::run`/`stop` start and stop
-  sources as they change.
+- **Settings** (`settings.rs`) are the contexts and sources (each in one
+  context), stored in SQLite and changed at runtime;
+  `Workspace::run`/`stop` start and stop sources as they change.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,

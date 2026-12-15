@@ -75,20 +75,6 @@ export class SourceDialog extends LitElement {
       gap: var(--wa-space-m);
     }
 
-    fieldset {
-      border: none;
-      margin: 0;
-      padding: 0;
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--wa-space-s) var(--wa-space-l);
-    }
-
-    legend {
-      font-weight: var(--wa-font-weight-semibold);
-      margin-bottom: var(--wa-space-xs);
-    }
-
     .due {
       display: flex;
       flex-direction: column;
@@ -182,14 +168,6 @@ export class SourceDialog extends LitElement {
     this.loadOptions();
   }
 
-  private toggleContext(id: string, checked: boolean) {
-    let contexts = this.values.contexts.filter((c) => c != id);
-    if (checked) {
-      contexts.push(id);
-    }
-    this.set({ contexts });
-  }
-
   private async submit(event: Event) {
     event.preventDefault();
     if (!this.type) {
@@ -227,7 +205,7 @@ export class SourceDialog extends LitElement {
     let canAdd = this.addAccount != null && field.provider != null;
     let hint =
       accounts.length == 0 && !canAdd
-        ? "Connect an account in the Accounts section of settings first."
+        ? "Connect an account on the Accounts tab of settings first."
         : (field.help ?? "");
     let value = this.values.fields[field.key] ?? "";
     let selected = !field.required && value == "" ? NO_ACCOUNT : value;
@@ -404,21 +382,20 @@ export class SourceDialog extends LitElement {
             @input=${(e: Event) =>
               this.set({ name: (e.target as HTMLInputElement).value })}
           ></wa-input>
-          <fieldset>
-            <legend>Show in</legend>
+          <wa-select
+            label="Context"
+            required
+            .value=${this.values.context}
+            @change=${(e: Event) =>
+              this.set({ context: (e.target as HTMLInputElement).value })}
+          >
             ${this.contexts.map(
               (context) =>
-                html`<wa-checkbox
-                  .checked=${this.values.contexts.includes(context.id)}
-                  @change=${(e: Event) =>
-                    this.toggleContext(
-                      context.id,
-                      (e.target as HTMLInputElement).checked,
-                    )}
-                  >${context.name}</wa-checkbox
+                html`<wa-option value=${context.id}
+                  >${context.name}</wa-option
                 >`,
             )}
-          </fieldset>
+          </wa-select>
           ${this.type?.fields
             .filter((field) => isShown(field, this.values))
             .map((field) => this.renderField(field))}

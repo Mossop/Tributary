@@ -46,7 +46,7 @@ fn validate_context(body: Context) -> ApiResult<Context> {
     };
     if !valid_slug(&context.id) {
         return Err(ApiError::BadRequest(
-            "URL name must be lowercase letters, digits and dashes".to_string(),
+            "URL stub must be lowercase letters, digits and dashes".to_string(),
         ));
     }
     if context.name.is_empty() {
@@ -58,7 +58,7 @@ fn validate_context(body: Context) -> ApiResult<Context> {
 async fn ensure_context_id_free(ws: &Workspace, id: &str) -> ApiResult<()> {
     if settings::get_context(&ws.pool, id).await?.is_some() {
         return Err(ApiError::Conflict(format!(
-            "a context with URL name `{id}` already exists"
+            "a context with URL stub `{id}` already exists"
         )));
     }
     Ok(())
@@ -131,11 +131,11 @@ pub async fn delete_context(
             "the last context can't be deleted".to_string(),
         ));
     }
-    let stranded = settings::sources_only_in_context(&ws.pool, &id).await?;
-    if !stranded.is_empty() {
+    let sources = settings::context_source_names(&ws.pool, &id).await?;
+    if !sources.is_empty() {
         return Err(ApiError::Conflict(format!(
-            "these sources are only shown in this context, so move or delete them first: {}",
-            stranded.join(", ")
+            "these sources are in this context, so move or delete them first: {}",
+            sources.join(", ")
         )));
     }
     settings::delete_context(&ws.pool, &id).await?;
@@ -211,7 +211,8 @@ pub struct SourceInfo {
     name: String,
     /// Empty if the source isn't running (e.g. its config is invalid).
     icon: String,
-    contexts: Vec<String>,
+    /// The id of the context the source belongs to.
+    context: String,
     /// Type specific settings, without secrets.
     config: Map<String, Value>,
     /// Keys of the secret settings that have a value.
@@ -234,7 +235,7 @@ fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> So
         id: record.id,
         kind: record.kind,
         name: record.name,
-        contexts: record.contexts,
+        context: record.context,
         config,
         secrets_set,
         default_due: record.default_due,
@@ -271,7 +272,7 @@ pub struct SourceBody {
     #[serde(rename = "type", default)]
     kind: Option<String>,
     name: String,
-    contexts: Vec<String>,
+    context: String,
     #[serde(default)]
     config: Map<String, Value>,
     /// Absent or null for none.
@@ -310,16 +311,12 @@ async fn validate_common(ws: &Workspace, body: &SourceBody) -> ApiResult<()> {
     if body.name.trim().is_empty() {
         return Err(ApiError::BadRequest("Name is required".to_string()));
     }
-    if body.contexts.is_empty() {
-        return Err(ApiError::BadRequest(
-            "Choose at least one context".to_string(),
-        ));
+    if body.context.is_empty() {
+        return Err(ApiError::BadRequest("Choose a context".to_string()));
     }
-    for context in &body.contexts {
-        find_context(ws, context)
-            .await
-            .map_err(|_| ApiError::BadRequest(format!("unknown context `{context}`")))?;
-    }
+    find_context(ws, &body.context)
+        .await
+        .map_err(|_| ApiError::BadRequest(format!("unknown context `{}`", body.context)))?;
     Ok(())
 }
 
@@ -369,7 +366,7 @@ async fn record_from(
         id,
         kind: source_type.id.clone(),
         name: body.name.trim().to_string(),
-        contexts: body.contexts,
+        context: body.context,
         config,
         default_due: body.default_due,
     })

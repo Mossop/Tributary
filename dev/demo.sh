@@ -18,7 +18,7 @@ request() {
 
 request POST /contexts '{"id": "demo", "name": "Demo", "icon": null}' >/dev/null
 jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
-  '{type: "stub", name: "Demo", contexts: ["demo"], config: {items: $items[0]}}' |
+  '{type: "stub", name: "Demo", context: "demo", config: {items: $items[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # The user's state for some items' groups.

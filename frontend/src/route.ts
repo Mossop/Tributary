@@ -2,7 +2,8 @@
  * URL scheme:
  *   /c/<context>          items in a context
  *   /c/<context>/snoozed  snoozed items in a context
- *   /settings             contexts and sources
+ *   /settings             contexts and their sources
+ *   /settings/accounts    accounts
  *
  * Any of them may add `?switcher=hide` to hide the context switcher, e.g.
  * for a tab kept on one context. It's kept while navigating, and across
@@ -44,25 +45,50 @@ export function takeHideSwitcher(): boolean {
   }
 }
 
-/** `search` without its `name` parameter, keeping any others. */
-export function withoutParam(search: string, name: string): string {
-  let params = new URLSearchParams(search);
-  params.delete(name);
-  let rest = params.toString();
-  return rest ? `?${rest}` : "";
+const ACCOUNTS_TAB_KEY = "tributary:accounts-tab";
+
+/** Remembers to come back to the Accounts tab after the browser leaves the
+ * page to connect an account from it (connecting a Google account returns
+ * to a plain `/settings`). */
+export function saveAccountsTab() {
+  try {
+    sessionStorage.setItem(ACCOUNTS_TAB_KEY, "1");
+  } catch {
+    // Without storage the browser comes back to the Sources tab.
+  }
+}
+
+/** Whether `saveAccountsTab` remembered the Accounts tab, forgetting it. */
+export function takeAccountsTab(): boolean {
+  try {
+    let saved = sessionStorage.getItem(ACCOUNTS_TAB_KEY);
+    sessionStorage.removeItem(ACCOUNTS_TAB_KEY);
+    return saved != null;
+  } catch {
+    return false;
+  }
 }
 
 export type View = "items" | "snoozed" | "settings";
+
+export type SettingsTab = "sources" | "accounts";
 
 export interface Route {
   view: View;
   /** Null for settings, or when no context is in the URL. */
   context: string | null;
+  /** The settings tab shown, for settings; the Sources tab when unset. */
+  tab?: SettingsTab;
 }
 
 export function parseRoute(pathname: string): Route {
-  if (/^\/settings\/?$/.test(pathname)) {
-    return { view: "settings", context: null };
+  let settings = /^\/settings(\/accounts)?\/?$/.exec(pathname);
+  if (settings) {
+    return {
+      view: "settings",
+      context: null,
+      tab: settings[1] ? "accounts" : "sources",
+    };
   }
   let match = /^\/c\/([^/]+)(\/snoozed)?\/?$/.exec(pathname);
   if (!match) {
@@ -81,7 +107,7 @@ export function routeUrl(route: Route, hideSwitcher = false): string {
 
 function routePath(route: Route): string {
   if (route.view == "settings") {
-    return "/settings";
+    return route.tab == "accounts" ? "/settings/accounts" : "/settings";
   }
   if (route.context == null) {
     return "/";

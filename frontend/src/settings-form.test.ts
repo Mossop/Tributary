@@ -8,6 +8,7 @@ import {
   initialValues,
   missingAccount,
   slugify,
+  sourceAccount,
   sourceSettings,
   sourcesUsing,
 } from "./settings-form.ts";
@@ -65,24 +66,24 @@ describe("initialValues", () => {
   it("defaults a new source", () => {
     expect(initialValues(null, "work")).toEqual({
       name: "",
-      contexts: ["work"],
+      context: "work",
       fields: {},
       dueDays: "",
       businessDays: false,
       dueFrom: "",
     });
-    expect(initialValues(null, null).contexts).toEqual([]);
+    expect(initialValues(null, null).context).toBe("");
   });
 
   it("loads an existing source", () => {
     let source = makeSource({
       name: "PRs",
-      contexts: ["work", "home"],
+      context: "home",
       config: { query: "is:pr", api_url: null },
     });
     expect(initialValues(source, "work")).toEqual({
       name: "PRs",
-      contexts: ["work", "home"],
+      context: "home",
       fields: { query: "is:pr", api_url: "" },
       dueDays: "",
       businessDays: false,
@@ -94,7 +95,7 @@ describe("initialValues", () => {
 describe("sourceSettings", () => {
   let values = {
     name: " PRs ",
-    contexts: ["work"],
+    context: "work",
     fields: { query: " is:pr ", token: "", api_url: "", stray: "x" },
     dueDays: "",
     businessDays: false,
@@ -105,7 +106,7 @@ describe("sourceSettings", () => {
     expect(sourceSettings(github, values, true)).toEqual({
       type: "github",
       name: "PRs",
-      contexts: ["work"],
+      context: "work",
       config: { query: "is:pr" },
       default_due: null,
     });
@@ -206,7 +207,7 @@ describe("accounts", () => {
   it("sends account and list settings", () => {
     let values = {
       name: "Tasks",
-      contexts: ["work"],
+      context: "work",
       fields: { account: "a", list: "*" },
       dueDays: "",
       businessDays: false,
@@ -233,6 +234,18 @@ describe("accounts", () => {
     expect(
       sourcesUsing(account("a"), [uses, other, github], [tasks, githubType]),
     ).toEqual([uses]);
+  });
+
+  it("finds the account a source uses", () => {
+    let uses = makeSource({ type: "google-tasks", config: { account: "b" } });
+    let accounts = [account("a"), account("b")];
+    expect(sourceAccount(uses, [tasks, githubType], accounts)).toEqual(
+      account("b"),
+    );
+    // Without an account field, or with an account that's gone.
+    let github = makeSource({ config: { query: "a" } });
+    expect(sourceAccount(github, [tasks, githubType], accounts)).toBeNull();
+    expect(sourceAccount(uses, [tasks, githubType], [account("a")])).toBeNull();
   });
 
   it("reads connect errors", () => {

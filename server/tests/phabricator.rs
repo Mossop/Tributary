@@ -98,7 +98,7 @@ async fn add_source_with(app: &TestApp, conduit: &MockServer, list: &str, defaul
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "list": list },
                 "default_due": default_due,
             })),
@@ -480,7 +480,7 @@ async fn rejected_tokens_need_reconnecting() {
         Some(json!({
             "type": "phabricator",
             "name": "Phabricator",
-            "contexts": ["default"],
+            "context": "default",
             "config": { "account": account["id"], "list": "work" },
         })),
     )
@@ -506,7 +506,7 @@ async fn sources_need_a_list() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "list": "bogus" },
             })),
         )

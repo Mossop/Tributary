@@ -34,7 +34,8 @@ export interface Source {
   name: string;
   /** Empty if the source isn't running, e.g. because its settings are invalid. */
   icon: string;
-  contexts: string[];
+  /** The id of the context it's shown in. */
+  context: string;
   /** Type specific settings, excluding secrets. */
   config: Record<string, unknown>;
   /** Keys of secret settings that have a value. */
@@ -128,7 +129,8 @@ export interface SourceSettings {
   /** Only used when creating. */
   type?: string;
   name: string;
-  contexts: string[];
+  /** The id of the context it's shown in. */
+  context: string;
   config: Record<string, unknown>;
   default_due?: DefaultDue | null;
 }

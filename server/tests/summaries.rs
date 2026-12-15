@@ -27,7 +27,7 @@ async fn setup(llm: &MockServer) -> TestApp {
     )
     .await;
     app.add_context("work").await;
-    app.add_source("a", &["work"]).await;
+    app.add_source("a", "work").await;
     app
 }
 

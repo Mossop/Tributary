@@ -46,7 +46,7 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     type: "github",
     name: "GitHub",
     icon: "https://github.com/favicon.ico",
-    contexts: ["work"],
+    context: "work",
     config: {},
     secrets_set: [],
     default_due: null,

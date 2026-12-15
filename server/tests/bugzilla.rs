@@ -55,7 +55,7 @@ async fn add_source(app: &TestApp, bugzilla: &MockServer, show: &str) {
             Some(json!({
                 "type": "bugzilla",
                 "name": "Bugs",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "show": show },
             })),
         )
@@ -314,7 +314,7 @@ async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
             Some(json!({
                 "type": "bugzilla",
                 "name": "Bugs",
-                "contexts": ["default"],
+                "context": "default",
                 "config": {
                     "account": account["id"],
                     "show": "assigned",
@@ -571,7 +571,7 @@ async fn rejected_keys_need_reconnecting() {
         Some(json!({
             "type": "bugzilla",
             "name": "Bugs",
-            "contexts": ["default"],
+            "context": "default",
             "config": { "account": account["id"], "show": "assigned" },
         })),
     )
@@ -597,7 +597,7 @@ async fn sources_need_something_to_show() {
             Some(json!({
                 "type": "bugzilla",
                 "name": "Bugs",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "show": "request:" },
             })),
         )
@@ -635,7 +635,7 @@ async fn requests_are_due_after_they_were_made() {
             Some(json!({
                 "type": "bugzilla",
                 "name": "Bugs",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "show": "request:needinfo" },
                 "default_due": { "days": 2, "business_days": true, "from": "requested" },
             })),
@@ -673,7 +673,7 @@ async fn bugs_can_be_due_after_they_were_created() {
             Some(json!({
                 "type": "bugzilla",
                 "name": "Bugs",
-                "contexts": ["default"],
+                "context": "default",
                 "config": { "account": account["id"], "show": "assigned" },
                 "default_due": { "days": 7, "business_days": false, "from": "created" },
             })),

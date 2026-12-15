@@ -34,6 +34,15 @@ vi.mock(
   "@awesome.me/webawesome/dist/components/spinner/spinner.js",
   () => ({}),
 );
+vi.mock("@awesome.me/webawesome/dist/components/tab/tab.js", () => ({}));
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tab-group/tab-group.js",
+  () => ({}),
+);
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tab-panel/tab-panel.js",
+  () => ({}),
+);
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 vi.mock(
   "@awesome.me/webawesome/dist/components/textarea/textarea.js",
@@ -44,7 +53,8 @@ vi.mock(
   () => ({}),
 );
 
-import type { Context, Group } from "../api.ts";
+import type { Account, Context, Group } from "../api.ts";
+import { saveAccountsTab, takeAccountsTab } from "../route.ts";
 import { Store } from "../store.ts";
 import {
   type Call,
@@ -53,11 +63,13 @@ import {
   makeItem,
   makeSource,
   mockFetch,
+  withTooltip,
 } from "../test-helpers.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
 import { type ItemRow, ItemActionEvent } from "./item-row.ts";
+import type { SettingsPage } from "./settings-page.ts";
 
 let context: Context = {
   id: "work",
@@ -97,7 +109,7 @@ async function render(
   history.replaceState(null, "", path);
   let calls = mockFetch({
     "GET /api/contexts": [context],
-    "GET /api/sources": [makeSource({ contexts: ["work"] })],
+    "GET /api/sources": [makeSource({ context: "work" })],
     "GET /api/source-types": [],
     "GET /api/accounts": [],
     "GET /api/account-providers": [],
@@ -324,5 +336,136 @@ describe("app-shell group drawer", () => {
       new ItemActionEvent({ action: "ungroup", item: second }),
     );
     await vi.waitFor(() => expect(drawer(shell).group).toBeNull());
+  });
+});
+
+describe("app-shell settings", () => {
+  /** Shows the shell at `path` with `accounts`, once it's loaded. */
+  async function show(path: string, accounts: Account[] = []) {
+    history.replaceState(null, "", path);
+    mockFetch({
+      "GET /api/contexts": [context],
+      "GET /api/sources": [makeSource({ context: "work" })],
+      "GET /api/source-types": [],
+      "GET /api/accounts": accounts,
+      "GET /api/account-providers": [],
+      "GET /api/contexts/work/items": [],
+      "GET /api/contexts/work/snoozed": [],
+    });
+    let shell = document.createElement("app-shell");
+    shell.store = new Store({
+      connect: () => ({ onmessage: null, close() {} }),
+    });
+    document.body.append(shell);
+    await vi.waitFor(() => expect(shell.store.state.loaded).toBe(true));
+    await shell.updateComplete;
+    return shell;
+  }
+
+  function page(shell: AppShell): SettingsPage | null {
+    return shell.shadowRoot!.querySelector("settings-page");
+  }
+
+  /** Picks a settings tab, as the tab group reports it. */
+  function pickTab(shell: AppShell, name: string) {
+    page(shell)!
+      .shadowRoot!.querySelector("wa-tab-group")!
+      .dispatchEvent(new CustomEvent("wa-tab-show", { detail: { name } }));
+  }
+
+  let revoked: Account = {
+    id: "a1",
+    provider: "google",
+    name: "me@example.com",
+    api_url: null,
+    workspace_id: null,
+    missing_scopes: false,
+    revoked: true,
+  };
+
+  it("shows the tab in the URL, and follows history", async () => {
+    let shell = await show("/settings/accounts");
+    expect(page(shell)!.tab).toBe("accounts");
+    expect(location.pathname).toBe("/settings/accounts");
+
+    pickTab(shell, "sources");
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings"));
+    await shell.updateComplete;
+    expect(page(shell)!.tab).toBe("sources");
+
+    history.replaceState(null, "", "/settings/accounts");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(async () => {
+      await shell.updateComplete;
+      expect(page(shell)!.tab).toBe("accounts");
+    });
+  });
+
+  it("keeps the switcher hidden on the tabs", async () => {
+    let shell = await show("/settings?switcher=hide");
+    pickTab(shell, "accounts");
+    await vi.waitFor(() =>
+      expect(location.pathname + location.search).toBe(
+        "/settings/accounts?switcher=hide",
+      ),
+    );
+  });
+
+  it("opens the Sources tab from the settings button", async () => {
+    let shell = await show("/c/work");
+    withTooltip(shell.shadowRoot!, "Settings")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings"));
+    await shell.updateComplete;
+    expect(page(shell)!.tab).toBe("sources");
+  });
+
+  it("opens the Accounts tab from the settings button when an account needs reconnecting", async () => {
+    let shell = await show("/c/work", [revoked]);
+    withTooltip(
+      shell.shadowRoot!,
+      "Settings: An account needs reconnecting",
+    )!.click();
+    await vi.waitFor(() =>
+      expect(location.pathname).toBe("/settings/accounts"),
+    );
+    await shell.updateComplete;
+    expect(page(shell)!.tab).toBe("accounts");
+  });
+
+  it("returns to the Accounts tab after connecting an account from it", async () => {
+    saveAccountsTab();
+    let shell = await show("/settings");
+    expect(location.pathname).toBe("/settings/accounts");
+    expect(page(shell)!.tab).toBe("accounts");
+    // Only once.
+    expect(takeAccountsTab()).toBe(false);
+  });
+  it("shows why connecting an account failed, leaving a clean URL", async () => {
+    let shell = await show("/settings?error=Access+denied&switcher=hide");
+    await page(shell)!.updateComplete;
+    expect(
+      page(shell)!.shadowRoot!.querySelector("wa-callout")?.textContent,
+    ).toContain("Access denied");
+    expect(location.pathname + location.search).toBe("/settings?switcher=hide");
+
+    // Not once settings is left.
+    withTooltip(shell.shadowRoot!, "Back")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/work"));
+    history.pushState(null, "", "/settings");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(() => expect(page(shell)).not.toBeNull());
+    await page(shell)!.updateComplete;
+    expect(page(shell)!.shadowRoot!.querySelector("wa-callout")).toBeNull();
+  });
+
+  it("shows a failed connection from the Accounts tab on it", async () => {
+    saveAccountsTab();
+    let shell = await show("/settings?error=Access+denied");
+    await page(shell)!.updateComplete;
+    expect(page(shell)!.tab).toBe("accounts");
+    expect(
+      page(shell)!.shadowRoot!.querySelector("wa-callout")?.textContent,
+    ).toContain("Access denied");
+    expect(location.pathname + location.search).toBe("/settings/accounts");
   });
 });

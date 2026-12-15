@@ -113,12 +113,15 @@ pull llama3.2:3b`) takes a few seconds a group; `gemma3:1b` or
 
 ## Accounts
 
-Sources reach their services through accounts, added in the Accounts
-section of the settings page. One account can be shared by many sources,
-and an account that sources use can't be removed. If a service stops
-accepting an account's token or access, the account is marked as needing
-reconnecting and a dot appears on the settings button: use Reconnect to
-give it a new token or connect it again.
+Sources reach their services through accounts, added on the Accounts tab
+of the settings page (`/settings/accounts`). One account can be shared by
+many sources: each account says which sources use it, and its Remove
+button is disabled while any do. If a service stops accepting an account's
+token or access, the account is marked as needing reconnecting, listed
+first, and a dot appears on the settings button and the Accounts tab; the
+settings button then opens the Accounts tab. Use Reconnect to give it a new
+token or connect it again; connecting a Google account from the Accounts
+tab comes back to it.
 
 ### GitHub
 
@@ -193,7 +196,7 @@ connecting, taken from the request's `Host` header, or from
 always use one address instead, e.g. if your proxy doesn't send those
 headers.
 
-Then use "Connect Google account" in the Accounts section of settings.
+Then use "Add account" → Google on the Accounts tab of settings.
 
 Every account is asked for the access all of the Google source types need:
 read and write access to Google Tasks, `gmail.modify` for Gmail (which
@@ -224,9 +227,17 @@ app was in testing still expires after 7 days.
 
 ## Sources
 
-Sources are added in the Sources section of the settings page. Every source
-has a name, the contexts it's shown in and, optionally, a
-[default due date](#default-due-dates). A source that fails to update shows
+Sources are managed on the Sources tab of the settings page (`/settings`),
+which has a card for each context listing its sources, with each source's
+type and account, and a warning when that account needs reconnecting. Add a
+source with the card's "Add source" (a type needing an account offers to
+connect one first if there isn't any, and is disabled if that kind of
+account isn't set up in the server configuration), and move it to another context by
+dragging its handle onto that context's card, or by editing it. Every source
+has a name, the context it belongs to and, optionally, a
+[default due date](#default-due-dates). Sources could once be shown in
+several contexts; upgrading keeps such a source in the first of them, in
+the order the settings page lists contexts. A source that fails to update shows
 its error on its entry (and a dot on the settings button), and keeps the
 items it had. Each source type adds its own settings:
 
@@ -350,7 +361,10 @@ replaces a default one as it does a source's (see
 Each context has its own URL, `/c/<context>`, and a switcher in the header
 moves between them. Add `?switcher=hide` to the URL to show the context's
 name instead of the switcher, e.g. for a tab kept on one context. Contexts
-are added, renamed and removed on the settings page.
+are added ("Add context", below the cards), renamed and removed on the
+Sources tab of the settings page. A context can't be removed while it has
+sources (move them to another context or delete them first), nor when it's
+the only one: its Delete button is disabled, saying why.
 
 ### The list
 

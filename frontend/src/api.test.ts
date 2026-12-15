@@ -28,7 +28,7 @@ describe("settings api", () => {
     let settings = {
       type: "github",
       name: "PRs",
-      contexts: ["work"],
+      context: "work",
       config: { query: "is:pr" },
     };
     let calls = mockFetch({ "GET /api/source-types": [] });
