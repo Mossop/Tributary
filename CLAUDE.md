@@ -441,7 +441,12 @@ Remove what a change makes untrue as well as adding what's new.
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
   installed Material Symbols). There is one `item-row` per group,
   showing its lead and the lead's quick actions, then Snooze; snooze, due
-  and scheduled dates act on the group. The row's bottom line always ends
+  and scheduled dates act on the group. The row's top line is the title
+  beside the buttons, which are small, with their height cut to 1.75rem
+  (`--wa-form-control-height`), and overhang it so the title sets its
+  height; the description is on the bottom line (two lines of it at
+  most in a row, all of it in the drawer), above the
+  references (`.details`), as in `group-drawer`'s items. The row's bottom line always ends
   with a scheduled date badge then a due date badge, the only controls for
   those dates (in the Snoozed view only set dates show, they aren't
   controls, and when the group is snoozed until is beside Unsnooze), each opening its menu (`bottom-end`). Unset, they're quiet

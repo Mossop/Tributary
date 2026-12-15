@@ -154,6 +154,7 @@ export function renderQuickAction(
     return html`<wa-button
         id=${id}
         appearance="plain"
+        size="small"
         href=${action.url}
         target="_blank"
         rel="noopener noreferrer"
@@ -163,6 +164,7 @@ export function renderQuickAction(
   return html`<wa-button
       id=${id}
       appearance="plain"
+      size="small"
       ?loading=${busy}
       ?disabled=${busy}
       @click=${onPerform}
@@ -374,9 +376,9 @@ export const referenceStyles = css`
 `;
 
 /** The layout of a row showing an item: its icon, then `.main` holding
- * `.top` (`.text`, with the `.heading` and description, beside the
- * `.actions`) and `.bottom` (`.references` beside the `.meta`). Shared with
- * the group drawer's items. */
+ * `.top` (`.text`, with the `.heading`, beside the `.actions`) and
+ * `.bottom` (`.details`, with the description and `.references`, beside
+ * the `.meta`). Shared with the group drawer's items. */
 export const rowStyles = css`
   .icon {
     flex: none;
@@ -391,8 +393,8 @@ export const rowStyles = css`
     min-width: 0;
   }
 
-  /* The title and description beside the buttons, then the references
-     beside when it was updated and is due. */
+  /* The title beside the buttons, then the description and references
+     beside the dates. */
   .top,
   .bottom {
     display: flex;
@@ -401,17 +403,24 @@ export const rowStyles = css`
   }
 
   .text,
-  .references {
+  .details {
     flex: 1;
     min-width: 0;
   }
 
-  /* A little space between the title, description and references. */
-  .description {
-    margin-top: var(--wa-space-2xs);
+  /* The description starts under the title, and the dates sit beside
+     the last of the description and references. */
+  .bottom {
+    align-items: flex-start;
+    margin-top: var(--wa-space-xs);
   }
 
-  .bottom {
+  .meta {
+    align-self: flex-end;
+  }
+
+  /* A little space between the description and any references. */
+  .description + .references:has(*) {
     margin-top: var(--wa-space-xs);
   }
 
@@ -426,6 +435,21 @@ export const rowStyles = css`
   .rename {
     flex: none;
     font-size: var(--wa-font-size-s);
+  }
+
+  /* The buttons are a little taller than the title, so they overhang its
+     line rather than making it taller, which would leave space above the
+     title. */
+  .rename,
+  .actions {
+    margin-block: calc(-1 * var(--wa-space-xs));
+  }
+
+  /* Less space around the buttons' icons than Web Awesome's small size
+     has, which keeps them away from the badges below. */
+  .rename,
+  .actions wa-button {
+    --wa-form-control-height: 1.75rem;
   }
 
   .rename::part(base) {
@@ -566,6 +590,14 @@ export class ItemRow extends LitElement {
         opacity: 1;
       }
 
+      /* At most two lines of the description, cut off with an ellipsis. */
+      .description {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+      }
+
       /* The badge showing the group's items. */
       .members {
         all: unset;
@@ -597,10 +629,10 @@ export class ItemRow extends LitElement {
 
       /* Badges for a date the group doesn't have are quiet, with a dashed
          outline, so the dates it has stand out. */
-      /* The buttons make the top line taller than the title, leaving space
-         above it. The badges fill the bottom line, so this matches it. */
+      /* The title's line has space above its text, which the badges
+         don't have below them, so this matches it. */
       .bottom {
-        margin-bottom: var(--wa-space-xs);
+        margin-bottom: var(--wa-space-2xs);
       }
 
       /* When a snoozed group comes back, before the button unsnoozing
@@ -1052,7 +1084,7 @@ export class ItemRow extends LitElement {
         @wa-show=${toggleTriggerTooltip}
         @wa-hide=${toggleTriggerTooltip}
       >
-        <wa-button id="snooze" slot="trigger" appearance="plain">
+        <wa-button id="snooze" slot="trigger" appearance="plain" size="small">
           <wa-icon name="snooze" label="Snooze"></wa-icon>
         </wa-button>
         ${presets.map(
@@ -1191,11 +1223,6 @@ export class ItemRow extends LitElement {
                 >${renameLabel}</wa-tooltip
               >
             </div>
-            ${
-              // Only an item shown as itself has its description; a group's
-              // items show theirs in the drawer.
-              this.showsDrawer ? nothing : renderDescription(lead)
-            }
           </div>
           <div class="actions">${this.renderActions()}</div>
         </div>
@@ -1204,13 +1231,17 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The group's items and references beside its scheduled and due
-   * dates. */
+  /** The lead's description, the group's items and its references beside
+   * its scheduled and due dates. */
   private renderBottom() {
+    // Only an item shown as itself has its description; a group's items
+    // show theirs in the drawer.
+    let description = this.showsDrawer ? nothing : renderDescription(this.lead);
     // Only a snoozed group can have none of them.
     if (
       this.snoozed &&
       !this.showsDrawer &&
+      description == nothing &&
       this.shownReferences().length == 0 &&
       !this.group.scheduled &&
       !this.group.due
@@ -1218,9 +1249,12 @@ export class ItemRow extends LitElement {
       return nothing;
     }
     return html`<div class="bottom">
-      <div class="references">
-        ${this.renderMembers()}
-        ${renderReferences(this.shownReferences(), this.iconFailed, "reference")}
+      <div class="details">
+        ${description}
+        <div class="references">
+          ${this.renderMembers()}
+          ${renderReferences(this.shownReferences(), this.iconFailed, "reference")}
+        </div>
       </div>
       <div class="meta">${this.renderScheduled()} ${this.renderDue()}</div>
     </div>`;

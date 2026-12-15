@@ -695,8 +695,19 @@ describe("item-row", () => {
       row.shadowRoot!.querySelector(".actions .snoozed-until")!.textContent,
     ).toBe("Snoozed forever");
 
-    // Without dates or references it has no bottom line.
+    // With only a description, it's on the bottom line.
     row = await render({ group: { snoozed_forever: true }, snoozed: true });
+    expect(
+      row.shadowRoot!.querySelector(".bottom .details .description"),
+    ).not.toBeNull();
+    expect(row.shadowRoot!.querySelector(".top .description")).toBeNull();
+
+    // Without a description, dates or references it has no bottom line.
+    row = await render({
+      item: makeItem({ description: null }),
+      group: { snoozed_forever: true },
+      snoozed: true,
+    });
     expect(row.shadowRoot!.querySelector(".bottom")).toBeNull();
   });
 

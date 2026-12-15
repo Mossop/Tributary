@@ -163,6 +163,7 @@ export class GroupDrawer extends LitElement {
       this.renderScheduled(item, prefix),
       this.renderDue(item, prefix),
     ].filter((part) => part != nothing);
+    let description = renderDescription(item);
     return html`<div class="item">
       ${renderKindIcon(item.kind, "icon")}
       <div class="main">
@@ -207,7 +208,6 @@ export class GroupDrawer extends LitElement {
                   : nothing
               }
             </div>
-            ${renderDescription(item)}
           </div>
           <div class="actions">
             ${item.actions.map((action) =>
@@ -231,6 +231,7 @@ export class GroupDrawer extends LitElement {
                       id="${prefix}-ungroup"
                       class="ungroup"
                       appearance="plain"
+                      size="small"
                       @click=${() =>
                         this.dispatchEvent(
                           new ItemActionEvent({ action: "ungroup", item }),
@@ -252,9 +253,12 @@ export class GroupDrawer extends LitElement {
           </div>
         </div>
         ${
-          badges.length > 0 || dates.length > 0
+          description != nothing || badges.length > 0 || dates.length > 0
             ? html`<div class="bottom">
-                <div class="references">${badges}</div>
+                <div class="details">
+                  ${description}
+                  <div class="references">${badges}</div>
+                </div>
                 <div class="meta">${dates}</div>
               </div>`
             : nothing
