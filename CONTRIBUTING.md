@@ -1,5 +1,10 @@
 # Contributing to Tributary
 
+> [!NOTE]
+> Tributary is built around my own use cases. If you'd like to contribute
+> changes, please reach out to me first, by opening an issue, to talk about
+> them. Otherwise, plan on keeping your changes in your own fork.
+
 - [Getting started](#getting-started)
 - [Development practices](#development-practices)
 - [Testing](#testing)
