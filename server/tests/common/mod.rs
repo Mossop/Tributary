@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -96,6 +96,10 @@ pub fn time(day: u32) -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap()
 }
 
+pub fn date(day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 1, day).unwrap()
+}
+
 pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
     SourceItem {
         editable_description: None,
@@ -107,7 +111,7 @@ pub fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         modified: time(modified),
         created: None,
         description: None,
-        due: due.map(time),
+        due: due.map(date),
         actions: Vec::new(),
         scheduled: None,
         due_from: None,

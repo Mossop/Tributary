@@ -129,6 +129,7 @@ impl Workspace {
         SourceContext {
             accounts: self.accounts.clone(),
             wants_due_from,
+            timezone: self.config.server.timezone,
         }
     }
 
@@ -153,6 +154,7 @@ impl Workspace {
                             interval: self.config.polling.active,
                             idle_interval: self.config.polling.idle,
                             default_due: record.default_due,
+                            timezone: self.config.server.timezone,
                         },
                         source,
                         self.pool.clone(),

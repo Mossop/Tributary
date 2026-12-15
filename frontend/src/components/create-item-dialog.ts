@@ -12,12 +12,12 @@ import type { Source } from "../api.ts";
 import { fromDateInput } from "../format.ts";
 
 /** Creates an item: what's done with the title and optional description,
- * due date and scheduled date (midday UTC on the dates). */
+ * due date and scheduled date ("YYYY-MM-DD"). */
 export type CreateFn = (
   title: string,
   description: string | null,
-  due: Date | null,
-  scheduled: Date | null,
+  due: string | null,
+  scheduled: string | null,
 ) => Promise<unknown>;
 
 /**

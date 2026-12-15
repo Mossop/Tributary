@@ -573,19 +573,15 @@ async fn reviews_are_due_after_they_were_requested() {
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
     let items = app.items("default").await;
-    let dues: Vec<(&str, &str)> = items
+    let mut dues: Vec<(&str, &str)> = items
         .as_array()
         .unwrap()
         .iter()
         .map(|i| (i["id"].as_str().unwrap(), i["due"].as_str().unwrap()))
         .collect();
-    assert_eq!(
-        dues,
-        [
-            ("D1", "2026-02-05T09:00:00Z"),
-            ("D2", "2026-02-05T11:00:00Z")
-        ]
-    );
+    dues.sort();
+    // Requested the same day, so due the same day.
+    assert_eq!(dues, [("D1", "2026-02-05"), ("D2", "2026-02-05")]);
 }
 
 #[tokio::test]
@@ -622,7 +618,7 @@ async fn landing_is_due_after_acceptance() {
     .await;
     app.refresh("default").await;
     let items = app.items("default").await;
-    assert_eq!(items[0]["due"], "2026-02-03T09:00:00Z");
+    assert_eq!(items[0]["due"], "2026-02-03");
 }
 
 #[tokio::test]
@@ -646,7 +642,7 @@ async fn patches_can_be_due_after_they_were_created() {
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
     let items = app.items("default").await;
-    assert_eq!(items[0]["due"], "2026-02-04T09:00:00Z");
+    assert_eq!(items[0]["due"], "2026-02-04");
     // Histories are only needed for the requested time.
     assert_eq!(history_calls(&conduit).await, 0);
 }

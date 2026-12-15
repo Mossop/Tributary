@@ -3,76 +3,72 @@ interface Dated {
   due: string | null;
 }
 
-/** A group or one of its items, with its scheduled date. */
-interface Scheduled {
-  scheduled: string | null;
-}
+const DAY = 24 * 60 * 60 * 1000;
 
-/** A group's or item's due date. The server works out groups': the
- * earliest of the user's date and their items' that it doesn't override. */
-export function effectiveDue(dated: Dated): Date | null {
-  return dated.due ? new Date(dated.due) : null;
-}
-
-/** The day a group or item is scheduled for, worked out like the due date.
- * Dates are midday UTC on the day. */
-export function effectiveScheduled(scheduled: Scheduled): Date | null {
-  return scheduled.scheduled ? new Date(scheduled.scheduled) : null;
-}
-
-/** The scheduled date for `date`'s local date: midday UTC on that date,
- * which is the same date in practically every time zone. */
-export function toScheduled(date: Date): Date {
-  return new Date(
-    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), 12),
+/** The local date `days` days after `date`'s, as "YYYY-MM-DD", the form of
+ * due and scheduled dates. */
+export function localDate(date: Date, days = 0): string {
+  let day = new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + days,
   );
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
+
+/** Midnight local time, `days` days after the date "YYYY-MM-DD". */
+function startOfDate(date: string, days = 0): Date {
+  let [year, month, day] = date.split("-").map(Number);
+  return new Date(year, month - 1, day + days);
+}
+
+/** The number of days from the date `from` to the date `to`. */
+function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 }
 
 /** Formats a scheduled date briefly: "Tomorrow", the weekday within a
  * week, else the day and month, e.g. "Dec 24". */
-export function shortDate(date: Date, now: Date, locale?: string): string {
-  let day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  let days = Math.round(
-    (day(date).getTime() - day(now).getTime()) / (24 * 60 * 60 * 1000),
-  );
+export function shortDate(
+  date: string,
+  today: string,
+  locale?: string,
+): string {
+  let days = daysBetween(today, date);
   if (days == 1) {
     return "Tomorrow";
   }
+  let day = startOfDate(date);
   if (days > 1 && days < 7) {
-    return date.toLocaleDateString(locale, { weekday: "short" });
+    return day.toLocaleDateString(locale, { weekday: "short" });
   }
-  return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
+  return day.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
-/** Formats a date without its time for tooltips and labels. */
-export function absoluteDate(date: Date, locale?: string): string {
-  return date.toLocaleDateString(locale, { dateStyle: "full" });
+/** Formats a date "YYYY-MM-DD" in full for tooltips and labels. */
+export function absoluteDate(date: string, locale?: string): string {
+  return startOfDate(date).toLocaleDateString(locale, { dateStyle: "full" });
 }
 
-export function isOverdue(dated: Dated, now: Date): boolean {
-  let due = effectiveDue(dated);
-  return due != null && due < now;
+/** Formats a date "YYYY-MM-DD" briefly, e.g. "Jan 5, 2026". */
+export function mediumDate(date: string, locale?: string): string {
+  return startOfDate(date).toLocaleDateString(locale, { dateStyle: "medium" });
 }
 
-const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ["year", 365 * 24 * 60 * 60 * 1000],
-  ["month", 30 * 24 * 60 * 60 * 1000],
-  ["week", 7 * 24 * 60 * 60 * 1000],
-  ["day", 24 * 60 * 60 * 1000],
-  ["hour", 60 * 60 * 1000],
-  ["minute", 60 * 1000],
-];
+/** Whether it's past its due date: from the day after it. */
+export function isOverdue(dated: Dated, today: string): boolean {
+  return dated.due != null && dated.due < today;
+}
 
-/** Formats a time relative to now, e.g. "3 hours ago" or "in 2 days". */
-export function relativeTime(date: Date, now: Date, locale?: string): string {
+/** Formats a date relative to the date `today` in whole days, e.g. "today",
+ * "tomorrow", "in 5 days" or "3 days ago". */
+export function relativeDay(
+  date: string,
+  today: string,
+  locale?: string,
+): string {
   let format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
-  let diff = date.getTime() - now.getTime();
-  for (let [unit, ms] of UNITS) {
-    if (Math.abs(diff) >= ms) {
-      return format.format(Math.round(diff / ms), unit);
-    }
-  }
-  return format.format(0, "minute");
+  return format.format(daysBetween(today, date), "day");
 }
 
 /** Formats an absolute date and time for tooltips and labels. */
@@ -135,22 +131,21 @@ function inDateOrder(presets: DatePreset[]): DatePreset[] {
   );
 }
 
-/** 8am local time, `days` days before `date`'s date. */
-function daysBefore(date: Date, days: number): Date {
-  let before = new Date(date);
-  before.setDate(before.getDate() - days);
-  before.setHours(8, 0, 0, 0);
+/** 8am local time, `days` days before the date `date`. */
+function daysBefore(date: string, days: number): Date {
+  let before = startOfDate(date, -days);
+  before.setHours(8);
   return before;
 }
 
 /**
- * Times to snooze until. For an item `due`, these include 8am a day and a
- * week before it, when those are still to come. They're fixed times: moving
- * the due date afterwards doesn't move the snooze.
+ * Times to snooze until. For an item `due` on a date, these include 8am a
+ * day and a week before it, when those are still to come. They're fixed
+ * times: moving the due date afterwards doesn't move the snooze.
  */
 export function snoozePresets(
   now: Date,
-  due: Date | null = null,
+  due: string | null = null,
 ): DatePreset[] {
   let presets = datePresets(now, true);
   if (due) {
@@ -167,9 +162,18 @@ export function snoozePresets(
   return inDateOrder(presets);
 }
 
-/** Dates to set as due. */
-export function duePresets(now: Date): DatePreset[] {
-  return datePresets(now, false);
+/** A preset date without a time, "YYYY-MM-DD". */
+export interface DayPreset {
+  label: string;
+  date: string;
+}
+
+/** Dates to set as due or scheduled: tomorrow, the weekend and next week. */
+export function duePresets(now: Date): DayPreset[] {
+  return datePresets(now, false).map(({ label, date }) => ({
+    label,
+    date: localDate(date),
+  }));
 }
 
 function pad(n: number) {
@@ -178,10 +182,7 @@ function pad(n: number) {
 
 /** Formats a date as the local time value used by `datetime-local` inputs. */
 export function toLocalInput(date: Date): string {
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
-  );
+  return `${localDate(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** Parses a `datetime-local` input value, returning null if invalid. */
@@ -193,21 +194,18 @@ export function fromLocalInput(value: string): Date | null {
   return isNaN(date.getTime()) ? null : date;
 }
 
-/** Formats a date as the value used by `date` inputs: its local date. */
-export function toDateInput(date: Date): string {
-  return toLocalInput(date).slice(0, 10);
-}
-
-/** Parses a `date` input value as midday UTC on that date, which is the
- * same date in practically every time zone. Null if empty or invalid. */
-export function fromDateInput(value: string): Date | null {
+/** Checks a `date` input value, "YYYY-MM-DD", returning null if empty or
+ * not a real date. */
+export function fromDateInput(value: string): string | null {
   let match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) {
     return null;
   }
   let [, year, month, day] = match.map(Number);
-  let date = new Date(Date.UTC(year, month - 1, day, 12));
-  return date.getUTCDate() == day ? date : null;
+  let date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() == month - 1 && date.getUTCDate() == day
+    ? value
+    : null;
 }
 
 export type TextPart = { text: string } | { url: string };

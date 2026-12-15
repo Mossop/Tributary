@@ -125,6 +125,7 @@ listen = "0.0.0.0:8080"
 database = "data/tributary.sqlite"
 static_dir = "frontend/dist"        # empty to serve only the API
 public_url = "https://dash.example"  # where the dashboard is reached; see below
+timezone = "Europe/London"      # IANA time zone for dates; UTC when unset
 
 [polling]                       # all optional; applies to every source
 active = "5m"                   # while the dashboard is in use
@@ -286,7 +287,7 @@ first.
 **Google Tasks**: a Google account and a task list, or all lists. Shows
 incomplete tasks; with all lists, each task's description starts with its
 list's name. Tasks are due on their deadline and scheduled for their date
-(the REST API's `due`), each at midday UTC on that date. Setting or
+(the REST API's `due`). Setting or
 clearing a task's due date changes its deadline, and its scheduled date its
 date. Tasks assigned from a Google Doc or Chat space are included too; they
 can't have deadlines, so they're due on their date instead and aren't
@@ -347,7 +348,10 @@ newest first (up to 100). Each item is the message's first line (or with
 whole message when there's more), links to it
 in Slack, and is dated by when it was sent. To-dos are your pending and
 snoozed Slack to-dos, with their due dates. Changing a to-do's due date on
-the dashboard changes it in Slack, and **Mark complete** completes it. A
+the dashboard changes it in Slack (due at 9am on that date in your Slack
+time zone), and **Mark complete** completes it. Slack prints to-dos' times
+in your Slack time zone, so set `[server] timezone` to the same zone for
+their creation times to be read correctly. A
 to-do for a message shows the message as it does for saved messages, and a
 reminder you created shows its title and links to your to-dos page if the
 account has a workspace ID; without one, reminders are left out. Salesforce
@@ -355,8 +359,10 @@ tasks are left out. The gateway's results are text written for agents,
 which Tributary parses; results it can't parse are skipped and logged.
 
 **Default due dates**: any source can give items without a due date one, a
-number of days (optionally business days, Monday to Friday in UTC) after
-one of the item's times, chosen in the source's settings:
+number of days (optionally business days, Monday to Friday) after the date
+of one of the item's times, chosen in the source's settings. The date is
+the one in `[server] timezone`, so items whose times fall on the same day
+there are due on the same day:
 
 - **Creation** or **last change**. Google Tasks doesn't say when tasks were
   created, so it only offers last change.
@@ -406,8 +412,8 @@ it, so costly lookups can be skipped otherwise.
 
 Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
 `Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
-`description`, `due`, `scheduled` (the day the user means to work on it, as
-midday UTC), `icon` (used instead of the source's icon) and `actions`. Each quick action has an `id` passed to `perform`, a `label` and
+`description`, `due` (a `NaiveDate`), `scheduled` (the `NaiveDate` the user
+means to work on it), `icon` (used instead of the source's icon) and `actions`. Each quick action has an `id` passed to `perform`, a `label` and
 an `icon`; the dashboard refreshes the source after performing one. A quick
 action with a `url` is a link instead: the dashboard opens it in a new tab
 and `perform` isn't called. An item's
@@ -416,7 +422,7 @@ Tasks.
 
 Declare what else a type's sources can do with
 `SourceType::with_capabilities`: `EDIT_DUE` (`Source::set_due` changes due
-dates in the source rather than the dashboard overriding them),
+dates, plain dates like every date passed to sources, in the source rather than the dashboard overriding them),
 `EDIT_SCHEDULED` (`Source::set_scheduled`, likewise for scheduled dates; it
 returns false for an item that can't store one, e.g. an assigned Google
 task, which then gets the override), `CREATE` (`Source::create`, with an

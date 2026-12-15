@@ -72,8 +72,8 @@ describe("create-item-dialog", () => {
     expect(create).toHaveBeenCalledWith(
       "Buy milk",
       "Semi-skimmed",
-      new Date("2026-03-04T12:00:00Z"),
-      new Date("2026-03-02T12:00:00Z"),
+      "2026-03-04",
+      "2026-03-02",
     );
   });
 

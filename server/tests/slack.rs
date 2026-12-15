@@ -293,7 +293,7 @@ async fn lists_saved_messages() {
         .request(
             Method::PUT,
             &format!("/api/groups/{group}/due"),
-            Some(json!({ "due": "2026-12-12T09:00:00Z" })),
+            Some(json!({ "due": "2026-12-12" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -304,7 +304,7 @@ async fn lists_saved_messages() {
         .iter()
         .find(|g| g["id"] == group)
         .unwrap();
-    assert_eq!(group["due_override"], "2026-12-12T09:00:00Z");
+    assert_eq!(group["due_override"], "2026-12-12");
 }
 
 /// Mocks a to-do list across two pages: a message the search also finds, a
@@ -329,7 +329,7 @@ async fn mock_todos(gateway: &MockServer) {
                     1,
                     "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>",
                     "pending",
-                    "2026-12-11 18:45:48 GMT [OVERDUE]",
+                    "2026-12-11 18:45:48 PST [OVERDUE]",
                     "saved message in channel C1 (message ts 1795694701.000100)",
                     Some("https://example.slack.com/archives/C1/p1795694701000100"),
                 ),
@@ -430,7 +430,7 @@ async fn lists_to_dos_across_pages() {
                 "Review the bug",
                 &json!("#general · from Bob"),
                 "https://example.slack.com/archives/C1/p1795694701000100",
-                &json!("2026-12-11T18:45:48Z"),
+                &json!("2026-12-11"),
             ),
             (
                 "T3",
@@ -483,7 +483,7 @@ async fn completes_and_reschedules_to_dos() {
     .await;
     call(
         UPDATE_TODO,
-        json!({ "todo_id": "T1", "date_due": "2026-12-12T09:00:00+00:00" }),
+        json!({ "todo_id": "T1", "date_due": "2026-12-12 09:00:00" }),
     )
     .respond_with(tool_text("## To-do updated"))
     .expect(1)
@@ -501,7 +501,7 @@ async fn completes_and_reschedules_to_dos() {
     app.refresh("default").await;
 
     let group = app.group(source, "T1").await;
-    for due in [json!("2026-12-12T09:00:00Z"), Value::Null] {
+    for due in [json!("2026-12-12"), Value::Null] {
         let (status, body) = app
             .request(
                 Method::PUT,

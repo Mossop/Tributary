@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
@@ -163,8 +163,9 @@ pub async fn unsnooze_group(
 
 #[derive(Deserialize)]
 pub struct DueBody {
-    /// Null removes the due date of the group's items whose sources can.
-    due: Option<DateTime<Utc>>,
+    /// The date, `YYYY-MM-DD`. Null removes the due date of the group's
+    /// items whose sources can.
+    due: Option<NaiveDate>,
 }
 
 /// Sets a group's due date, or with none removes it. Items whose sources can
@@ -221,9 +222,9 @@ pub async fn set_due(
 
 #[derive(Deserialize)]
 pub struct ScheduledBody {
-    /// The day to schedule the group for, as midday UTC on that date. Null
-    /// removes the scheduled date of the group's items whose sources can.
-    scheduled: Option<DateTime<Utc>>,
+    /// The date to schedule the group for, `YYYY-MM-DD`. Null removes the
+    /// scheduled date of the group's items whose sources can.
+    scheduled: Option<NaiveDate>,
 }
 
 /// Sets the day a group is scheduled for, or with none removes it, as
@@ -337,9 +338,9 @@ pub async fn clear_title(
 pub struct CreateBody {
     title: String,
     description: Option<String>,
-    due: Option<DateTime<Utc>>,
-    /// The day to schedule it for, as midday UTC on that date.
-    scheduled: Option<DateTime<Utc>>,
+    due: Option<NaiveDate>,
+    /// The date to schedule it for.
+    scheduled: Option<NaiveDate>,
 }
 
 /// Creates an item in a source that can, then refreshes the source so it

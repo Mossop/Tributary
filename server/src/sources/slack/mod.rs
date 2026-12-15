@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::NaiveDate;
+use chrono_tz::Tz;
 use serde_json::{Value, json};
 
 use super::{
@@ -100,6 +101,7 @@ pub fn source_type() -> SourceType {
                 filter,
                 done,
                 todos: show == TODOS,
+                timezone: context.timezone,
             }))
         },
     )
@@ -167,6 +169,8 @@ pub struct SlackSource {
     done: &'static str,
     /// Lists to-dos (with `slack_list_todos`) rather than saved messages.
     todos: bool,
+    /// The server's time zone, which to-dos' local times are read in.
+    timezone: Tz,
 }
 
 impl SlackSource {
@@ -206,7 +210,7 @@ impl SlackSource {
             if let Some(cursor) = cursor {
                 arguments["cursor"] = json!(cursor);
             }
-            let page = todos::parse_page(&mcp.call_tool(&list, arguments).await?);
+            let page = todos::parse_page(&mcp.call_tool(&list, arguments).await?, self.timezone);
             todos.extend(page.todos);
             cursor = page.cursor;
             if cursor.is_none() {
@@ -475,7 +479,7 @@ impl Source for SlackSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
         if !self.todos {
             return Err(SourceError::Message(
                 "saved messages don't have due dates".to_string(),
@@ -487,11 +491,12 @@ impl Source for SlackSource {
     }
 }
 
-/// `slack_update_todo`'s `date_due`: RFC 3339 with a numeric offset, or "0"
-/// to clear it.
-fn date_due(due: Option<DateTime<Utc>>) -> String {
+/// `slack_update_todo`'s `date_due`, or "0" to clear it. Slack reads a time
+/// without a zone as local time in the user's Slack time zone, so 9am there
+/// on the date.
+fn date_due(due: Option<NaiveDate>) -> String {
     match due {
-        Some(due) => due.to_rfc3339_opts(SecondsFormat::Secs, false),
+        Some(due) => format!("{due} 09:00:00"),
         None => "0".to_string(),
     }
 }
@@ -514,8 +519,8 @@ mod tests {
 
     #[test]
     fn formats_due_dates_for_slack() {
-        let due = DateTime::from_timestamp(1_797_066_000, 0).unwrap();
-        assert_eq!(date_due(Some(due)), "2026-12-12T09:00:00+00:00");
+        let due = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        assert_eq!(date_due(Some(due)), "2026-12-12 09:00:00");
         assert_eq!(date_due(None), "0");
     }
 
@@ -524,7 +529,7 @@ mod tests {
             id: "T1".into(),
             title: "Read <https://bugzilla.mozilla.org/show_bug.cgi?id=7|the bug>".into(),
             completed: false,
-            due: DateTime::from_timestamp(1_797_066_000, 0),
+            due: NaiveDate::from_ymd_opt(2026, 12, 12),
             source,
             created: DateTime::from_timestamp(1_795_600_000, 0).unwrap(),
             link: link.map(str::to_string),
@@ -559,7 +564,7 @@ mod tests {
             item.description.as_ref().map(|d| d.summarized.as_str()),
             Some("#general · from Alice")
         );
-        assert_eq!(item.due, DateTime::from_timestamp(1_797_066_000, 0));
+        assert_eq!(item.due, NaiveDate::from_ymd_opt(2026, 12, 12));
         assert_eq!(item.actions, todo_actions());
 
         // Only the to-do.

@@ -4,8 +4,10 @@
 # sources write it, for the group summaries; the rest show the fallback.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
-# A day to schedule an item for, `days` from today, as midday UTC.
-def on(days): (now | floor) + days * 86400 | strftime("%Y-%m-%dT12:00:00Z");
+# The local date `hours` from now, for due dates.
+def date_at(hours): (now | floor) + hours * 3600 | strflocaltime("%Y-%m-%d");
+# A date to schedule an item for, `days` from today.
+def on(days): date_at(days * 24);
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
 def github_issue(repo; number): {source: "github_issue", id: "\(repo)#\(number)"};
@@ -26,7 +28,7 @@ def gmail(id): {source: "gmail", id: id};
     modified: at(-30),
     description: "owner/repo #12 · PR by alice",
     context: "The user is reviewing pull request owner/repo#12 \"Fix the race between the scheduler and source restarts\" by alice.",
-    due: at(-50),
+    due: date_at(-50),
     references: [github_pr("owner/repo"; 12), github_issue("owner/repo"; 3)]
   },
   {
@@ -49,7 +51,7 @@ def gmail(id): {source: "gmail", id: id};
     modified: at(-5),
     description: "Bug 263547 · Firefox :: Tabbed Browser · NEW",
     context: "The user is assigned to work on bug 263547 \"Crash when opening a new window with a pinned tab\" (Firefox :: Tabbed Browser, NEW).",
-    due: at(24 * 5),
+    due: date_at(24 * 5),
     references: [bug(263547)]
   },
   {
@@ -61,7 +63,7 @@ def gmail(id): {source: "gmail", id: id};
     modified: at(-2),
     description: "D4242 · by carol",
     context: "The user's revision D4242 \"Don't restore pinned tabs into a closing window\" has been accepted and is ready for them to land.",
-    due: at(20),
+    due: date_at(20),
     actions: [
       {
         id: "lando",
@@ -156,7 +158,7 @@ def gmail(id): {source: "gmail", id: id};
     title: "Has a reference without a name or URL, which isn't shown",
     url: "https://tasks.google.com/task/task-unnamed-reference",
     modified: at(-8),
-    due: at(24 * 30),
+    due: date_at(24 * 30),
     references: [{source: "unknown", id: "x"}]
   },
   {
@@ -166,7 +168,7 @@ def gmail(id): {source: "gmail", id: id};
     url: "https://tasks.google.com/task/long",
     modified: at(-1),
     description: "And a long description too, which should wrap onto further lines rather than being cut off, so there's some text here to show how that looks next to the buttons.",
-    due: at(3),
+    due: date_at(3),
     references: [bug(1), bug(22), bug(333), bug(4444), bug(55555), bug(666666), phab(7), phab(88), github_issue("owner/repo"; 99)]
   },
   {
@@ -177,7 +179,7 @@ def gmail(id): {source: "gmail", id: id};
     modified: at(-4),
     description: "Shown in the Today card",
     scheduled: on(0),
-    due: at(24 * 3)
+    due: date_at(24 * 3)
   },
   {
     id: "today-2",
@@ -204,7 +206,7 @@ def gmail(id): {source: "gmail", id: id};
     modified: at(-20),
     description: "Not in the Today card until the day it's scheduled for",
     scheduled: on(4),
-    due: at(-30)
+    due: date_at(-30)
   },
   {
     id: "overridden",
@@ -213,7 +215,7 @@ def gmail(id): {source: "gmail", id: id};
     url: "https://tasks.google.com/task/overridden",
     modified: at(-12),
     description: "The source says it's due in a week",
-    due: at(24 * 7)
+    due: date_at(24 * 7)
   },
   {
     id: "snoozed",

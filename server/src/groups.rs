@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection};
 use tracing::info;
@@ -28,7 +28,8 @@ use crate::sources::references::Reference;
 
 /// The due or scheduled override of a group the user said has no due or
 /// scheduled date, even if its items have one.
-pub const NO_DATE: DateTime<Utc> = DateTime::UNIX_EPOCH;
+/// Stored as 1970-01-01.
+pub const NO_DATE: NaiveDate = NaiveDate::from_ymd_opt(1970, 1, 1).expect("a valid date");
 
 /// The user's state for a group.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -36,11 +37,11 @@ pub struct GroupState {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
     /// The due date the user gave the group, or [`NO_DATE`] for none.
-    pub due_override: Option<DateTime<Utc>>,
-    /// The day the user scheduled the group for, or [`NO_DATE`] for none.
+    pub due_override: Option<NaiveDate>,
+    /// The date the user scheduled the group for, or [`NO_DATE`] for none.
     /// Not sent to the dashboard, which is sent the group's scheduled date.
     #[serde(skip_serializing)]
-    pub scheduled_override: Option<DateTime<Utc>>,
+    pub scheduled_override: Option<NaiveDate>,
     /// The title the user gave the group, shown instead of its lead's.
     pub title: Option<String>,
 }
@@ -61,7 +62,7 @@ impl GroupState {
         } else {
             None
         };
-        let earliest = |field: fn(&GroupState) -> Option<DateTime<Utc>>| {
+        let earliest = |field: fn(&GroupState) -> Option<NaiveDate>| {
             let overrides = || states.iter().filter_map(|s| field(s));
             overrides()
                 .filter(|&date| date != NO_DATE)
@@ -179,8 +180,8 @@ struct StateRow {
     id: i64,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
-    due_override: Option<i64>,
-    scheduled_override: Option<i64>,
+    due_override: Option<NaiveDate>,
+    scheduled_override: Option<NaiveDate>,
     title: Option<String>,
 }
 
@@ -190,8 +191,8 @@ impl From<StateRow> for GroupState {
         GroupState {
             snoozed_until: row.snoozed_until.map(time),
             snoozed_forever: row.snoozed_forever,
-            due_override: row.due_override.map(time),
-            scheduled_override: row.scheduled_override.map(time),
+            due_override: row.due_override,
+            scheduled_override: row.scheduled_override,
             title: row.title,
         }
     }
@@ -291,8 +292,8 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 )
                 .bind(ms(state.snoozed_until))
                 .bind(state.snoozed_forever)
-                .bind(ms(state.due_override))
-                .bind(ms(state.scheduled_override))
+                .bind(state.due_override)
+                .bind(state.scheduled_override)
                 .bind(state.title)
                 .fetch_one(&mut *conn)
                 .await?
@@ -351,7 +352,7 @@ pub async fn join(
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let (url, scheduled, title): (String, Option<i64>, Option<String>) = sqlx::query_as(
+    let (url, scheduled, title): (String, Option<NaiveDate>, Option<String>) = sqlx::query_as(
         "SELECT m.url, g.scheduled_override, g.title
          FROM group_members m JOIN groups g ON g.id = m.group_id
          WHERE m.group_id = ?1 LIMIT 1",
@@ -404,6 +405,10 @@ mod tests {
 
     fn time(day: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap()
+    }
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 1, day).unwrap()
     }
 
     fn keys(items: &[&[&str]]) -> Vec<Vec<String>> {
@@ -482,8 +487,8 @@ mod tests {
             |until: Option<u32>, forever, due: Option<u32>, scheduled: Option<u32>| GroupState {
                 snoozed_until: until.map(time),
                 snoozed_forever: forever,
-                due_override: due.map(time),
-                scheduled_override: scheduled.map(time),
+                due_override: due.map(date),
+                scheduled_override: scheduled.map(date),
                 title: None,
             };
         let merged = GroupState::merge(
@@ -524,8 +529,8 @@ mod tests {
             ..GroupState::default()
         };
         assert_eq!(
-            GroupState::merge(&[&due(Some(NO_DATE)), &due(Some(time(15)))], now),
-            due(Some(time(15)))
+            GroupState::merge(&[&due(Some(NO_DATE)), &due(Some(date(15)))], now),
+            due(Some(date(15)))
         );
         assert_eq!(
             GroupState::merge(&[&due(None), &due(Some(NO_DATE))], now),
@@ -538,10 +543,10 @@ mod tests {
         };
         assert_eq!(
             GroupState::merge(
-                &[&scheduled(Some(NO_DATE)), &scheduled(Some(time(15)))],
+                &[&scheduled(Some(NO_DATE)), &scheduled(Some(date(15)))],
                 now
             ),
-            scheduled(Some(time(15)))
+            scheduled(Some(date(15)))
         );
         assert_eq!(
             GroupState::merge(&[&scheduled(None), &scheduled(Some(NO_DATE))], now),

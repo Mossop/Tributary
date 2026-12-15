@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -237,8 +237,8 @@ impl Task {
             // The Tasks API doesn't say when tasks were created.
             created: None,
             description: description.map(Into::into),
-            due: date.map(midday),
-            scheduled: scheduled.map(midday),
+            due: date,
+            scheduled,
             actions: vec![
                 QuickAction {
                     id: COMPLETE.to_string(),
@@ -259,13 +259,6 @@ impl Task {
             editable_description,
         }
     }
-}
-
-/// Deadlines and due dates are dates. Midday UTC is that date in practically
-/// every time zone.
-fn midday(date: NaiveDate) -> DateTime<Utc> {
-    date.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap())
-        .and_utc()
 }
 
 /// A date as the REST API's `due` field takes it.
@@ -672,8 +665,8 @@ impl Source for GoogleTasksSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn set_due(&self, item_id: &str, due: Option<DateTime<Utc>>) -> Result<(), SourceError> {
-        self.set_date(item_id, due.map(|due| due.date_naive()))
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
+        self.set_date(item_id, due)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -681,9 +674,9 @@ impl Source for GoogleTasksSource {
     async fn set_scheduled(
         &self,
         item_id: &str,
-        scheduled: Option<DateTime<Utc>>,
+        scheduled: Option<NaiveDate>,
     ) -> Result<bool, SourceError> {
-        self.schedule(item_id, scheduled.map(|date| date.date_naive()))
+        self.schedule(item_id, scheduled)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -707,11 +700,10 @@ impl Source for GoogleTasksSource {
         &self,
         title: &str,
         description: Option<&str>,
-        due: Option<DateTime<Utc>>,
-        scheduled: Option<DateTime<Utc>>,
+        due: Option<NaiveDate>,
+        scheduled: Option<NaiveDate>,
     ) -> Result<(), SourceError> {
-        let date = |date: DateTime<Utc>| date.date_naive();
-        self.create_task(title, description, due.map(date), scheduled.map(date))
+        self.create_task(title, description, due, scheduled)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -771,11 +763,8 @@ mod tests {
             Some("The user has a task \"Buy milk\": Semi-skimmed")
         );
         assert_eq!(item.modified.to_rfc3339(), "2026-11-20T10:00:00+00:00");
-        assert_eq!(item.due.unwrap().to_rfc3339(), "2026-12-01T12:00:00+00:00");
-        assert_eq!(
-            item.scheduled.unwrap().to_rfc3339(),
-            "2026-11-25T12:00:00+00:00"
-        );
+        assert_eq!(item.due.unwrap().to_string(), "2026-12-01");
+        assert_eq!(item.scheduled.unwrap().to_string(), "2026-11-25");
         assert_eq!(item.icon, None);
     }
 
@@ -803,7 +792,7 @@ mod tests {
                  &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F1DocIdAbCdEfGhIjKlMnOpQr%2Fedit%3Fdisco%3Dc1"
             )
         );
-        assert_eq!(item.due.unwrap().to_rfc3339(), "2026-11-25T12:00:00+00:00");
+        assert_eq!(item.due.unwrap().to_string(), "2026-11-25");
         // Which isn't the day it's scheduled for.
         assert_eq!(item.scheduled, None);
         assert_eq!(
@@ -836,10 +825,7 @@ mod tests {
         );
         assert_eq!(item.url, "https://tasks.google.com/#t1");
         assert_eq!(item.due, None);
-        assert_eq!(
-            item.scheduled.unwrap().to_rfc3339(),
-            "2026-11-25T12:00:00+00:00"
-        );
+        assert_eq!(item.scheduled.unwrap().to_string(), "2026-11-25");
 
         let mut with_notes = json;
         with_notes["notes"] = "Some notes".into();

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use chrono_tz::Tz;
 use figment::Figment;
 use figment::providers::{Env, Format, Toml};
 use serde::Deserialize;
@@ -125,6 +126,10 @@ pub struct ServerConfig {
     /// The URL the dashboard is reached at, used for OAuth redirects. When
     /// unset it's worked out from the request that starts connecting.
     pub public_url: Option<String>,
+    /// The IANA time zone (e.g. `Europe/London`) whose days dates are in:
+    /// the day an item's default due date counts from, and the local times
+    /// some sources print. UTC when unset.
+    pub timezone: Tz,
 }
 
 impl Default for ServerConfig {
@@ -134,6 +139,7 @@ impl Default for ServerConfig {
             database: PathBuf::from("data/tributary.sqlite"),
             static_dir: PathBuf::from("frontend/dist"),
             public_url: None,
+            timezone: Tz::UTC,
         }
     }
 }
@@ -165,10 +171,12 @@ mod tests {
             r#"
             [server]
             listen = "127.0.0.1:9000"
+            timezone = "Europe/London"
             "#,
         )
         .unwrap();
         assert_eq!(config.server.listen, "127.0.0.1:9000".parse().unwrap());
+        assert_eq!(config.server.timezone, Tz::Europe__London);
         assert_eq!(
             config.server.database,
             PathBuf::from("data/tributary.sqlite")
@@ -225,6 +233,7 @@ mod tests {
         let config = Config::from_toml("").unwrap();
         assert_eq!(config.server.listen, "0.0.0.0:8080".parse().unwrap());
         assert_eq!(config.server.public_url, None);
+        assert_eq!(config.server.timezone, Tz::UTC);
         assert!(config.google.is_none());
         assert!(config.summaries.is_none());
         assert_eq!(config.polling.active, Duration::from_secs(5 * 60));

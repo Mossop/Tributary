@@ -5,12 +5,7 @@ import "@awesome.me/webawesome/dist/components/dialog/dialog.js";
 import "@awesome.me/webawesome/dist/components/input/input.js";
 import type WaInput from "@awesome.me/webawesome/dist/components/input/input.js";
 
-import {
-  fromDateInput,
-  fromLocalInput,
-  toDateInput,
-  toLocalInput,
-} from "../format.ts";
+import { fromDateInput, fromLocalInput, toLocalInput } from "../format.ts";
 
 /** A dialog asking for a date and time, or only a date. */
 @customElement("date-dialog")
@@ -22,31 +17,47 @@ export class DateDialog extends LitElement {
   @state() private dateOnly = false;
   @query("wa-input") private input!: WaInput;
 
-  private resolve: ((date: Date | null) => void) | null = null;
+  /** Resolves with the input's value, or null if cancelled. */
+  private resolve: ((value: string | null) => void) | null = null;
 
-  /** Shows the dialog, resolving with the chosen date or null if cancelled.
-   * With `dateOnly`, it asks for a date, resolving with midday UTC on it. */
-  pick(label: string, initial: Date, dateOnly = false): Promise<Date | null> {
+  /** Shows the dialog, resolving with the chosen date and time or null if
+   * cancelled. */
+  async pick(label: string, initial: Date): Promise<Date | null> {
+    let value = await this.show(label, toLocalInput(initial), false);
+    return value == null ? null : fromLocalInput(value);
+  }
+
+  /** Shows the dialog asking for a date without a time, resolving with it
+   * ("YYYY-MM-DD", like `initial`) or null if cancelled. */
+  pickDate(label: string, initial: string): Promise<string | null> {
+    return this.show(label, initial, true);
+  }
+
+  private show(
+    label: string,
+    value: string,
+    dateOnly: boolean,
+  ): Promise<string | null> {
     this.resolve?.(null);
     this.label = label;
     this.dateOnly = dateOnly;
-    this.value = dateOnly ? toDateInput(initial) : toLocalInput(initial);
+    this.value = value;
     this.open = true;
     return new Promise((resolve) => (this.resolve = resolve));
   }
 
-  private finish(date: Date | null) {
+  private finish(value: string | null) {
     this.open = false;
-    this.resolve?.(date);
+    this.resolve?.(value);
     this.resolve = null;
   }
 
   private submit(event: Event) {
     event.preventDefault();
     let value = String(this.input.value ?? "");
-    let date = this.dateOnly ? fromDateInput(value) : fromLocalInput(value);
-    if (date) {
-      this.finish(date);
+    let valid = this.dateOnly ? fromDateInput(value) : fromLocalInput(value);
+    if (valid) {
+      this.finish(value);
     }
   }
 

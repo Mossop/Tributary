@@ -41,7 +41,6 @@ vi.mock(
 );
 
 import type { Context, Group } from "../api.ts";
-import { toScheduled } from "../format.ts";
 import { Store } from "../store.ts";
 import {
   type Call,
@@ -77,11 +76,10 @@ function group(id: number, fields: Partial<Group> = {}): Group {
 
 /** Everything else's: no dates. */
 let rest = group(1);
-/** Today's because they're overdue, due later today or scheduled for
- * today. */
-let overdue = group(2, { due: new Date(2026, 0, 13, 9).toISOString() });
-let dueToday = group(3, { due: new Date(2026, 0, 14, 18).toISOString() });
-let scheduledToday = group(4, { scheduled: toScheduled(now).toISOString() });
+/** Today's because they're overdue, due today or scheduled for today. */
+let overdue = group(2, { due: "2026-01-13" });
+let dueToday = group(3, { due: "2026-01-14" });
+let scheduledToday = group(4, { scheduled: "2026-01-14" });
 
 /** Shows the shell at `path`, with `items` in the work context's items
  * view and `snoozed` in its snoozed view, once it has rows. Returns the
@@ -194,15 +192,15 @@ describe("app-shell dragging", () => {
         {
           method: "PUT",
           url: "/api/groups/1/scheduled",
-          // Midday UTC on today's local date.
-          body: { scheduled: toScheduled(now).toISOString() },
+          // Today's local date.
+          body: { scheduled: "2026-01-14" },
         },
       ]),
     );
   });
 
   it("schedules today's rows dropped on Everything else's title for tomorrow", async () => {
-    let tomorrow = toScheduled(new Date(2026, 0, 15)).toISOString();
+    let tomorrow = "2026-01-15";
     // Whether they're today's for their due date or their scheduled date.
     for (let group of [overdue, dueToday, scheduledToday]) {
       let [shell, calls] = await render("/c/work", [rest, group]);

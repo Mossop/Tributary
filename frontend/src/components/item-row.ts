@@ -18,15 +18,14 @@ import type {
 import {
   absoluteDate,
   absoluteTime,
-  effectiveDue,
-  effectiveScheduled,
   isOverdue,
   linkify,
-  relativeTime,
+  localDate,
+  mediumDate,
+  relativeDay,
   duePresets,
   shortDate,
   snoozePresets,
-  toScheduled,
 } from "../format.ts";
 import { defaultTitle, groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
@@ -37,12 +36,12 @@ export type ItemAction =
   | { action: "snooze"; group: Group; until: Date | null }
   | { action: "snooze-custom"; group: Group }
   | { action: "unsnooze"; group: Group }
-  /** A null `due` removes the group's due date. */
-  | { action: "due"; group: Group; due: Date | null }
+  /** Set the due date ("YYYY-MM-DD"), or with null remove it. */
+  | { action: "due"; group: Group; due: string | null }
   | { action: "due-custom"; group: Group }
-  /** Schedule for a day (midday UTC on that date), or with null remove
-   * the group's scheduled date. */
-  | { action: "scheduled"; group: Group; scheduled: Date | null }
+  /** Schedule for a date ("YYYY-MM-DD"), or with null remove the group's
+   * scheduled date. */
+  | { action: "scheduled"; group: Group; scheduled: string | null }
   | { action: "scheduled-custom"; group: Group }
   /** Show the group's items. */
   | { action: "open-group"; group: Group }
@@ -78,10 +77,10 @@ const SCHEDULED_ICON = "event_upcoming";
 
 /** An item's or group's scheduled date: the icon and a brief date, for
  * inside a tag. */
-export function renderScheduledDate(scheduled: Date, now: Date) {
+export function renderScheduledDate(scheduled: string, now: Date) {
   return html`<span class="tag-content">
     <wa-icon name=${SCHEDULED_ICON}></wa-icon>
-    ${shortDate(scheduled, now)}
+    ${shortDate(scheduled, localDate(now))}
   </span>`;
 }
 
@@ -645,24 +644,25 @@ export class ItemRow extends LitElement {
   }
 
   private renderDue() {
-    let due = effectiveDue(this.group);
+    let due = this.group.due;
     if (!due) {
       return nothing;
     }
-    let overdue = isOverdue(this.group, this.now);
+    let today = localDate(this.now);
+    let overdue = isOverdue(this.group, today);
     // Clicking the badge opens the due date menu.
     return this.renderDueMenu(
       html`<button
         slot="trigger"
         class="due-trigger"
-        title="${absoluteTime(due)}. Change the due date"
+        title="${absoluteDate(due)}. Change the due date"
       >
         <wa-tag size="s" variant=${overdue ? "danger" : "neutral"}>
           <span class="tag-content">
             <wa-icon
               name=${this.group.due_override ? "edit_calendar" : "event"}
             ></wa-icon>
-            Due ${relativeTime(due, this.now)}
+            Due ${relativeDay(due, today)}
           </span>
         </wa-tag>
       </button>`,
@@ -693,7 +693,7 @@ export class ItemRow extends LitElement {
         (preset, index) =>
           html`<wa-dropdown-item value=${String(index)}>
             ${preset.label}
-            <span slot="details">${absoluteTime(preset.date)}</span>
+            <span slot="details">${mediumDate(preset.date)}</span>
           </wa-dropdown-item>`,
       )}
       <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
@@ -703,7 +703,7 @@ export class ItemRow extends LitElement {
 
   /** Removes the group's due date, if it has one. */
   private renderClearDue() {
-    if (effectiveDue(this.group) == null) {
+    if (this.group.due == null) {
       return nothing;
     }
     return html`<wa-divider></wa-divider>
@@ -726,7 +726,7 @@ export class ItemRow extends LitElement {
   /** The group's scheduled date, if it's after today: today's (and
    * earlier) groups are under Today. */
   private renderScheduled() {
-    let scheduled = effectiveScheduled(this.group);
+    let scheduled = this.group.scheduled;
     if (!scheduled || !isScheduledLater(this.group, this.now)) {
       return nothing;
     }
@@ -748,11 +748,10 @@ export class ItemRow extends LitElement {
   /** The scheduled date menu, opened by `trigger` (which has
    * `slot="trigger"`). */
   private renderScheduledMenu(trigger: TemplateResult, placement: string) {
-    // Days, as their dates' local dates.
     let presets = [
-      { label: "Today", date: this.now },
+      { label: "Today", date: localDate(this.now) },
       ...duePresets(this.now),
-    ].map(({ label, date }) => ({ label, date: toScheduled(date) }));
+    ];
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
       if (value == "remove") {
@@ -773,11 +772,7 @@ export class ItemRow extends LitElement {
         (preset, index) =>
           html`<wa-dropdown-item value=${String(index)}>
             ${preset.label}
-            <span slot="details"
-              >${preset.date.toLocaleDateString(undefined, {
-                dateStyle: "medium",
-              })}</span
-            >
+            <span slot="details">${mediumDate(preset.date)}</span>
           </wa-dropdown-item>`,
       )}
       <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
@@ -787,7 +782,7 @@ export class ItemRow extends LitElement {
 
   /** Removes the group's scheduled date, if it has one. */
   private renderClearScheduled() {
-    if (effectiveScheduled(this.group) == null) {
+    if (this.group.scheduled == null) {
       return nothing;
     }
     return html`<wa-divider></wa-divider>
@@ -805,7 +800,7 @@ export class ItemRow extends LitElement {
       </wa-button>`;
     }
 
-    let presets = snoozePresets(this.now, effectiveDue(this.group));
+    let presets = snoozePresets(this.now, this.group.due);
     let onSnooze = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
       if (value == "custom") {

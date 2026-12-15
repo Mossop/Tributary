@@ -41,6 +41,15 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 - `config.rs` — `[server]`, `[polling]`, `[google]` and `[summaries]` TOML + `TRIBUTARY_` env config via
   figment. Polling intervals are global, not per source or UI configurable.
+  `[server] timezone` (IANA name, `chrono-tz`, UTC when unset) reaches
+  sources as `SourceContext.timezone` and the scheduler as
+  `Schedule.timezone`.
+- Due and scheduled dates are plain dates (`NaiveDate`) everywhere:
+  `SourceItem.due`/`scheduled`, `Source::set_due`/`set_scheduled`/`create`,
+  the database (`YYYY-MM-DD` TEXT) and the JSON API (`"2026-12-29"`, in
+  item and group `due`/`scheduled`, `due_override`, and the bodies of
+  `PUT .../due`, `PUT .../scheduled` and `POST .../items`). `created`,
+  `modified`, `due_from` and snoozes stay instants.
 - `settings.rs` — contexts and sources in SQLite. Context `id` is the URL slug
   (renames cascade). Sources have generated ids, common columns, and a JSON
   `config` for type specific settings.
@@ -96,7 +105,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   - Google Tasks: items are due on the task's `deadline` (`{date: {year,
     month, day}}`, returned by the REST API but missing from its published
     schema) and scheduled for its `due` (the scheduled date), which
-    `set_scheduled` and `create` write through REST. Tasks assigned from a
+    `set_scheduled` and `create` write through REST (`due` needs a full
+    timestamp, `<date>T00:00:00.000Z`; the time is ignored and always read
+    back as midnight, so only its date is used). Tasks assigned from a
     Doc or Chat space (`assignmentInfo`, listed only with
     `showAssigned=true`) can't have deadlines: those are due on `due`,
     aren't scheduled (`set_scheduled` returns false), and `set_due` changes
@@ -119,7 +130,13 @@ frontend in `frontend/`. See README.md for features and configuration.
     (`Source: manually created`) have no link, so they link to
     `app.slack.com/client/<workspace_id>/to-dos#<id>`, from the account's
     optional `workspace_id` (no MCP tool gives it), and are skipped
-    without one.
+    without one. `slack_list_todos` prints times as local times in the
+    user's Slack time zone with its abbreviation (e.g. `03:40:44 PST`,
+    perhaps then ` [OVERDUE]`), which isn't reliably parseable: due dates
+    are the printed date, and `Created` is read in `[server] timezone`,
+    ignoring the label. `set_due` sends `date_due` as
+    `"YYYY-MM-DD 09:00:00"` (read in the user's Slack zone), or `"0"` to
+    clear it.
   - Slack: the account's API URL must be the gateway's Slack MCP server.
     Runlayer's "Slack (Deploy)" server only offers `send_message`, and
     adding an account fails with "doesn't offer Slack search". Don't connect
@@ -159,21 +176,21 @@ frontend in `frontend/`. See README.md for features and configuration.
 - `db.rs` — items, groups and source status (sqlx runtime queries; sqlx
   0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
   one per schema change and never edit existing ones. Timestamps are epoch
-  milliseconds. Query functions take `now` explicitly. An item's URL
+  milliseconds; due and scheduled dates are `YYYY-MM-DD` TEXT. Query functions take `now` explicitly. An item's URL
   identifies it: when several sources yield the same URL, `list_groups`
   shows only the copy that sorts first. Items sharing references form a
   group, and the API lists groups (`Group`: its items, lead first, and the
   user's state). `groups` holds the state per group (snooze, due override,
   `scheduled_override`, a `title` the user gave it), `group_members` maps item URLs to
   groups, and groups of one item are stored too. Snoozing doesn't touch
-  the scheduled override. An override is the user's date for the group (0,
-  `groups::NO_DATE`, when they cleared it), or NULL when the group tracks
+  the scheduled override. An override is the user's date for the group
+  (1970-01-01, `groups::NO_DATE`, when they cleared it), or NULL when the group tracks
   its items. `group_members` marks each member `due_overridden` and
   `scheduled_overridden`: setting an override marks every member, and
   marks only exist while that date's override isn't NULL. A group is due
   on the earliest of its override (not `NO_DATE`) and its unmarked
   listed members' due dates, or has none; it's scheduled the same way
-  from its members' `scheduled` (dates without a time, as midday UTC).
+  from its members' `scheduled`.
   `list_groups` works these out, so the API's `Group.due`/`scheduled` are
   the group's dates (`scheduled_override` isn't sent; `due_override` is,
   for the badge's icon). `replace_items` unmarks a member whose date
@@ -224,8 +241,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   every group whose date differs after the fetch ("group's due date
   changed", with one of its items' URLs; a group new since the fetch
   started changes from none). `set_due`/`set_scheduled` log what the user
-  asked for and the override kept (`None` when every item stored it; 1970
-  is `NO_DATE`), and `regroup` logs overrides a new group takes from the
+  asked for and the override kept (`None` when every item stored it;
+  1970-01-01 is `NO_DATE`), and `regroup` logs overrides a new group takes from the
   groups its items were in. Joining and removing from a group are logged
   too, but not the dates they leave, nor `delete_source`.
 - `summaries.rs` — text written by an LLM (`[summaries]`: an
@@ -264,9 +281,11 @@ frontend in `frontend/`. See README.md for features and configuration.
   frontend shows the user's `title`, else the summary when the group shows
   several items (`groups.ts` `defaultTitle`), else the lead's.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
-  arithmetic). Every source type offers them; the scheduler gives items
-  without `due` one counted from their `due_from` (requested), `created` or
-  `modified`, as the source's settings choose.
+  arithmetic on dates). Every source type offers them; the scheduler gives
+  items without `due` one counted from the date, in `[server] timezone`, of
+  their `due_from` (requested), `created` or `modified`, as the source's
+  settings choose, so items whose times fall on the same day there are due
+  on the same day.
 - `scheduler.rs` — one polling task per source; `SourceHandle` forces
   refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
   stale, older than half the active interval (`wake_if_stale`,
@@ -295,15 +314,19 @@ frontend in `frontend/`. See README.md for features and configuration.
   load and keeps it in the URLs it writes. Connecting a Google account
   returns to a plain `/settings`, so `settings-page` saves it in
   `sessionStorage` first and `app-shell` takes it back);
-  `format.ts` — date helpers; `groups.ts` — `groupReferences`, a group's
+  `format.ts` — date helpers. Due and scheduled dates are plain
+  `YYYY-MM-DD` strings, compared with today's local date (`localDate`) as
+  strings; an item is overdue from the day after its due date
+  (`isOverdue`), and due badges count whole days ("Due today", "Due in 5
+  days", "Due yesterday": `relativeDay`). Only snoozes are instants;
+  `groups.ts` — `groupReferences`, a group's
   references for its row: those on all of its items, once each, never the
   items themselves (`item-row` shows more than three as a "Links" badge
   opening a menu of them), and `drawerReferences`, those on several items
   shown above them in `group-drawer` and each item's own shown in it;
   `today.ts` — which groups are today's: those with a scheduled date
-  (`format.ts` `effectiveScheduled`) on or before today (local time), even
-  if overdue, and those without one that are overdue or due by the end of
-  today (default due dates included); `update.ts` — spots a new frontend build by comparing the
+  on or before today's local date, even if overdue, and those without one
+  due today or earlier (default due dates included); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
@@ -321,11 +344,13 @@ frontend in `frontend/`. See README.md for features and configuration.
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
   installed Material Symbols). There is one `item-row` per group,
   showing its lead and the lead's quick actions; snooze, due and scheduled
-  dates act on the group. The due date menu has one clear item, "Clear
+  dates act on the group. The due date menu offers dates (Tomorrow, the
+  weekend, Next week) and "Pick a date…", which asks for a date only
+  (`date-dialog`'s `pickDate`; `pick` asks for a date and time, for
+  snoozing). It has one clear item, "Clear
   due date", shown when the group has a due date; the scheduled date menu
   works like it ("Clear scheduled date"), and a future scheduled date shows as a badge (`event_upcoming`
-  icon and a short date) opening it. Scheduled dates are sent as midday
-  UTC on the local date (`toScheduled`). A group with several items has an
+  icon and a short date) opening it. A group with several items has an
   "N items" badge that opens `group-drawer`, a side drawer listing each
   item with its own due and scheduled dates and quick actions (and "Remove from group" for items with
   `manually_grouped`). Rows are `draggable` outside the Snoozed view:
@@ -360,6 +385,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   `tests/github.rs`); sources take a configurable API base URL for this.
   `tests/google.rs` mocks Google's OAuth and Tasks endpoints end to end.
 - Scheduler tests use real time with millisecond intervals.
+- `common::time(day)` is an instant and `common::date(day)` a date, both in
+  January 2026; `common::start_with` takes TOML, e.g. a `[server]
+  timezone`.
 - Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch` and
   fixtures. Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.

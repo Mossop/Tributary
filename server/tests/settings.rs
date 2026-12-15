@@ -546,9 +546,9 @@ async fn default_due_dates_count_from_items() {
             .clone()
     };
     // Jan 5th 2026 + 3 days.
-    assert_eq!(due("counted"), "2026-01-08T00:00:00Z");
+    assert_eq!(due("counted"), "2026-01-08");
     // The source's own due date wins.
-    assert_eq!(due("own"), "2026-01-20T00:00:00Z");
+    assert_eq!(due("own"), "2026-01-20");
     assert_eq!(due("none"), Value::Null);
 
     // Business days: Monday Jan 5th + 3 is Thursday; Friday Jan 9th + 1 is
@@ -579,13 +579,7 @@ async fn default_due_dates_count_from_items() {
         .iter()
         .map(|i| (i["id"].as_str().unwrap(), i["due"].as_str().unwrap()))
         .collect();
-    assert_eq!(
-        dues,
-        [
-            ("counted", "2026-01-06T00:00:00Z"),
-            ("friday", "2026-01-12T00:00:00Z")
-        ]
-    );
+    assert_eq!(dues, [("counted", "2026-01-06"), ("friday", "2026-01-12")]);
 
     // Turning it off.
     app.request(
@@ -598,6 +592,35 @@ async fn default_due_dates_count_from_items() {
     let items = app.items("default").await;
     assert_eq!(items[0]["due"], Value::Null);
     assert_eq!(app.get("/api/sources").await[0]["default_due"], Value::Null);
+}
+
+#[tokio::test]
+async fn default_due_dates_count_from_dates_in_the_servers_time_zone() {
+    let app = start_with(
+        "[server]\ntimezone = \"America/Los_Angeles\"\n",
+        db::connect_in_memory().await.unwrap(),
+    )
+    .await;
+    add_due_source(
+        &app,
+        "d",
+        json!({ "days": 1, "business_days": false, "from": "requested" }),
+    )
+    .await;
+    // Both on Jan 5th in Los Angeles, though the second is on the 6th in
+    // UTC.
+    let mut morning = item("morning", 1, None);
+    morning.due_from = Some(time(5) + chrono::Duration::hours(17));
+    let mut evening = item("evening", 2, None);
+    evening.due_from = Some(time(6) + chrono::Duration::hours(3));
+    app.source("d").set_items(vec![morning, evening]);
+    app.refresh("default").await;
+
+    let items = app.items("default").await;
+    for item in items.as_array().unwrap() {
+        assert_eq!(item["due"], "2026-01-06", "{}", item["id"]);
+    }
+    assert_eq!(items.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -623,15 +646,15 @@ async fn overrides_beat_default_due_dates() {
         .request(
             Method::PUT,
             &format!("/api/groups/{group}/due"),
-            Some(json!({ "due": "2026-02-01T00:00:00Z" })),
+            Some(json!({ "due": "2026-02-01" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/default/items").await;
     // The item keeps its default, but the group is due on the user's date.
-    assert_eq!(groups[0]["items"][0]["due"], "2026-01-08T00:00:00Z");
-    assert_eq!(groups[0]["due"], "2026-02-01T00:00:00Z");
-    assert_eq!(groups[0]["due_override"], "2026-02-01T00:00:00Z");
+    assert_eq!(groups[0]["items"][0]["due"], "2026-01-08");
+    assert_eq!(groups[0]["due"], "2026-02-01");
+    assert_eq!(groups[0]["due_override"], "2026-02-01");
 }
 
 #[tokio::test]
@@ -740,7 +763,7 @@ async fn default_due_dates_count_from_the_chosen_time() {
     assert_eq!(
         dues(app.items("default").await),
         [
-            ("created".to_string(), json!("2026-01-05T00:00:00Z")),
+            ("created".to_string(), json!("2026-01-05")),
             ("unknown".to_string(), Value::Null),
         ]
     );
@@ -762,8 +785,8 @@ async fn default_due_dates_count_from_the_chosen_time() {
     assert_eq!(
         dues(app.items("default").await),
         [
-            ("unknown".to_string(), json!("2026-01-10T00:00:00Z")),
-            ("created".to_string(), json!("2026-01-11T00:00:00Z")),
+            ("unknown".to_string(), json!("2026-01-10")),
+            ("created".to_string(), json!("2026-01-11")),
         ]
     );
 }

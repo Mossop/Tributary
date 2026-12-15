@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use anyhow::bail;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -184,12 +185,13 @@ pub struct SourceItem {
     pub created: Option<DateTime<Utc>>,
     #[serde(default)]
     pub description: Option<SummarizableString>,
+    /// The date the item is due on.
     #[serde(default)]
-    pub due: Option<DateTime<Utc>>,
-    /// The day the item is scheduled for, i.e. when the user means to work on
-    /// it, as midday UTC on that date.
+    pub due: Option<NaiveDate>,
+    /// The date the item is scheduled for, i.e. when the user means to work
+    /// on it.
     #[serde(default)]
-    pub scheduled: Option<DateTime<Utc>>,
+    pub scheduled: Option<NaiveDate>,
     /// Quick actions offered for this item, performed by [`Source::perform`].
     #[serde(default)]
     pub actions: Vec<QuickAction>,
@@ -272,18 +274,14 @@ pub trait Source: Send + Sync {
     /// itself. Only called for types with [`Capabilities::EDIT_DUE`]; others
     /// get the dashboard's override instead. The source is refreshed
     /// afterwards.
-    async fn set_due(
-        &self,
-        _item_id: &str,
-        _due: Option<DateTime<Utc>>,
-    ) -> Result<(), SourceError> {
+    async fn set_due(&self, _item_id: &str, _due: Option<NaiveDate>) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source can't change due dates".to_string(),
         ))
     }
 
-    /// Changes (or with `None` removes) the day an item is scheduled for in
-    /// the source itself (`scheduled` is midday UTC on that date). Only
+    /// Changes (or with `None` removes) the date an item is scheduled for in
+    /// the source itself. Only
     /// called for types with [`Capabilities::EDIT_SCHEDULED`]. Returns
     /// whether the item could store it: when it can't, its group gets the
     /// dashboard's override instead, as for sources without the capability.
@@ -291,7 +289,7 @@ pub trait Source: Send + Sync {
     async fn set_scheduled(
         &self,
         _item_id: &str,
-        _scheduled: Option<DateTime<Utc>>,
+        _scheduled: Option<NaiveDate>,
     ) -> Result<bool, SourceError> {
         Err(SourceError::Message(
             "this source can't change scheduled dates".to_string(),
@@ -314,15 +312,14 @@ pub trait Source: Send + Sync {
     }
 
     /// Creates an item titled `title`, described by `description`, due on
-    /// `due` and scheduled for `scheduled` (midday UTC on that date) if
-    /// given. Only called for types with [`Capabilities::CREATE`]. The source
-    /// is refreshed afterwards.
+    /// `due` and scheduled for `scheduled` if given. Only called for types
+    /// with [`Capabilities::CREATE`]. The source is refreshed afterwards.
     async fn create(
         &self,
         _title: &str,
         _description: Option<&str>,
-        _due: Option<DateTime<Utc>>,
-        _scheduled: Option<DateTime<Utc>>,
+        _due: Option<NaiveDate>,
+        _scheduled: Option<NaiveDate>,
     ) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source can't create items".to_string(),
@@ -430,6 +427,9 @@ pub struct SourceContext {
     /// so items should set `due_from`.
     /// Sources can skip work needed only for that otherwise.
     pub wants_due_from: bool,
+    /// The server's time zone (`[server] timezone`), for reading local times
+    /// a source prints without a usable zone.
+    pub timezone: Tz,
 }
 
 type BuildFn = dyn Fn(&Value, &SourceContext) -> anyhow::Result<Arc<dyn Source>> + Send + Sync;
@@ -726,6 +726,7 @@ mod tests {
         SourceContext {
             accounts: Arc::new(Accounts::new(pool, None, crate::events::channel())),
             wants_due_from: false,
+            timezone: Tz::UTC,
         }
     }
 

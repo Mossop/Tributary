@@ -19,12 +19,14 @@ vi.mock(
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 
+import { absoluteDate } from "../format.ts";
 import { makeGroup, makeItem, makeSource } from "../test-helpers.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
 import "./group-drawer.ts";
 import type { ItemAction } from "./item-row.ts";
 
-let now = new Date("2026-01-10T12:00:00Z");
+/** Midday on January 10th, local time. */
+let now = new Date(2026, 0, 10, 12);
 
 async function render(fields: Partial<GroupDrawer>) {
   let drawer = document.createElement("group-drawer");
@@ -50,8 +52,8 @@ let group = makeGroup({
     makeItem({
       id: "patch",
       title: "Fix the bug",
-      due: "2026-01-09T00:00:00Z",
-      scheduled: "2026-01-13T12:00:00Z",
+      due: "2026-01-09",
+      scheduled: "2026-01-13",
       actions: [complete],
     }),
   ],
@@ -101,8 +103,10 @@ describe("group-drawer", () => {
     );
     expect(scheduled.getAttribute("title")).toContain("Scheduled for");
     expect(scheduled.textContent).not.toContain("Scheduled");
+    // Overdue from the day after its due date, in days.
     expect(due.getAttribute("variant")).toBe("danger");
-    expect(due.textContent).toContain("Due");
+    expect(due.textContent).toContain("Due yesterday");
+    expect(due.getAttribute("title")).toBe(absoluteDate("2026-01-09"));
     expect(patch.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );

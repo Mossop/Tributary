@@ -25,9 +25,9 @@ jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
 groups=$(request GET /contexts/demo/items)
 group() { jq -r --arg id "$1" '.[] | select(any(.items[]; .id == $id)) | .id' <<<"$groups"; }
 day() { jq -n "(now | floor) + $1 * 3600 | todate"; }
-today=$(jq -n '(now | floor) | strftime("%Y-%m-%dT12:00:00Z")')
-request PUT "/groups/$(group today-2)/scheduled" "{\"scheduled\": $today}" >/dev/null
-request PUT "/groups/$(group overridden)/due" "{\"due\": $(day 30)}" >/dev/null
+date_in() { jq -n "(now | floor) + $1 * 3600 | strflocaltime(\"%Y-%m-%d\")"; }
+request PUT "/groups/$(group today-2)/scheduled" "{\"scheduled\": $(date_in 0)}" >/dev/null
+request PUT "/groups/$(group overridden)/due" "{\"due\": $(date_in 30)}" >/dev/null
 request PUT "/groups/$(group snoozed)/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
 
 echo "Demo ready: browse http://localhost:8080/c/demo"

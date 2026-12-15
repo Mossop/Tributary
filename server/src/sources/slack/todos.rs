@@ -15,10 +15,16 @@
 //!
 //! `Due` is `none set` without a due date. Reminders the user created have
 //! `Source: manually created` and no `Link`.
+//!
+//! Times are local times in the user's Slack time zone, labelled with its
+//! abbreviation (e.g. `PST`), which doesn't reliably say which zone it is.
+//! The due date is taken as printed, and the creation time is read in the
+//! server's time zone (`[server] timezone`), ignoring the label.
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::Value;
 use tracing::warn;
@@ -31,7 +37,7 @@ pub struct Todo {
     /// In Slack's mrkdwn.
     pub title: String,
     pub completed: bool,
-    pub due: Option<DateTime<Utc>>,
+    pub due: Option<NaiveDate>,
     pub source: TodoSource,
     pub created: DateTime<Utc>,
     pub link: Option<String>,
@@ -63,8 +69,9 @@ static MESSAGE_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^saved message in channel (\S+) \(message ts ([0-9.]+)\)").unwrap()
 });
 
-/// Parses a page of the tool's output.
-pub fn parse_page(output: &str) -> Page {
+/// Parses a page of the tool's output, reading its local times in
+/// `timezone`.
+pub fn parse_page(output: &str, timezone: Tz) -> Page {
     let text = serde_json::from_str::<Value>(output)
         .ok()
         .and_then(|json| json["result"].as_str().map(str::to_string))
@@ -79,7 +86,7 @@ pub fn parse_page(output: &str) -> Page {
                 text[..next].rfind('\n').unwrap_or(next)
             });
             let block = &text[start..end];
-            let todo = parse_todo(block);
+            let todo = parse_todo(block, timezone);
             if todo.is_none() {
                 warn!(block, "skipping a Slack to-do that didn't parse");
             }
@@ -101,7 +108,7 @@ fn field<'a>(block: &'a str, label: &str) -> Option<&'a str> {
 }
 
 /// Parses a block, which starts just after the title's opening `**`.
-fn parse_todo(block: &str) -> Option<Todo> {
+fn parse_todo(block: &str, timezone: Tz) -> Option<Todo> {
     let (title, rest) = block.split_once("\n   ID:")?;
     let title = title.trim_end().strip_suffix("**")?;
     let rest = format!("ID:{rest}");
@@ -109,7 +116,7 @@ fn parse_todo(block: &str) -> Option<Todo> {
     let completed = field(&rest, "Status")? == "completed";
     let due = match field(&rest, "Due")? {
         "none set" => None,
-        due => Some(parse_time(due)?),
+        due => Some(parse_date(due)?),
     };
     let source = match field(&rest, "Source").unwrap_or_default() {
         source if source.starts_with("Salesforce") => TodoSource::Salesforce,
@@ -127,20 +134,32 @@ fn parse_todo(block: &str) -> Option<Todo> {
         completed,
         due,
         source,
-        created: parse_time(field(&rest, "Created")?)?,
+        created: parse_time(field(&rest, "Created")?, timezone)?,
         link: field(&rest, "Link")
             .filter(|link| !link.is_empty())
             .map(str::to_string),
     })
 }
 
-/// A time like `2026-12-11 18:45:48 GMT`, perhaps followed by `[OVERDUE]`.
-fn parse_time(value: &str) -> Option<DateTime<Utc>> {
-    let value = value.trim_end_matches("[OVERDUE]").trim();
-    let value = value.strip_suffix(" GMT").unwrap_or(value);
-    NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S")
-        .ok()
-        .map(|time| time.and_utc())
+/// The date of a time like `2026-12-11 18:45:48 PST [OVERDUE]`, as
+/// printed.
+fn parse_date(value: &str) -> Option<NaiveDate> {
+    let date = value.split_whitespace().next()?;
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+/// A time like `2026-12-11 18:45:48 PST`, read as a local time in
+/// `timezone` whatever its label says.
+fn parse_time(value: &str, timezone: Tz) -> Option<DateTime<Utc>> {
+    let mut parts = value.split_whitespace();
+    let local = format!("{} {}", parts.next()?, parts.next()?);
+    let local = NaiveDateTime::parse_from_str(&local, "%Y-%m-%d %H:%M:%S").ok()?;
+    // A time skipped when the clocks went forward is read as UTC.
+    let time = timezone
+        .from_local_datetime(&local)
+        .earliest()
+        .map_or_else(|| local.and_utc(), |time| time.to_utc());
+    Some(time)
 }
 
 static CURSOR: LazyLock<Regex> =
@@ -166,9 +185,13 @@ mod tests {
         DateTime::parse_from_rfc3339(value).unwrap().to_utc()
     }
 
+    fn date(value: &str) -> NaiveDate {
+        value.parse().unwrap()
+    }
+
     #[test]
     fn parses_to_dos() {
-        let page = parse_page(PAGE);
+        let page = parse_page(PAGE, Tz::UTC);
         assert_eq!(page.cursor, None);
         assert_eq!(
             page.todos,
@@ -193,7 +216,7 @@ mod tests {
                     id: "cmVtaW5kZXI6".into(),
                     title: "This is a test reminder".into(),
                     completed: false,
-                    due: Some(time("2026-12-10T09:00:00Z")),
+                    due: Some(date("2026-12-10")),
                     source: TodoSource::Other,
                     created: time("2026-12-11T16:07:34Z"),
                     link: None,
@@ -227,6 +250,7 @@ mod tests {
     fn parses_empty_pages() {
         let page = parse_page(
             r###"{"result":"## To-dos\n\nNo to-dos found.\n\nFilters applied: status=completed, sort_by=date_due, sort_direction=asc. Widening or removing these filters may return to-dos.\n"}"###,
+            Tz::UTC,
         );
         assert_eq!(page, Page::default());
     }
@@ -234,9 +258,12 @@ mod tests {
     #[test]
     fn reads_cursors() {
         let page = |pagination: &str| {
-            parse_page(&json_page(&format!(
-                "1. **A**\n   ID: a\n   Status: pending\n   Due: none set\n   Source: manually created\n   Created: 2026-12-11 16:07:34 GMT\n\n{pagination}"
-            )))
+            parse_page(
+                &json_page(&format!(
+                    "1. **A**\n   ID: a\n   Status: pending\n   Due: none set\n   Source: manually created\n   Created: 2026-12-11 16:07:34 GMT\n\n{pagination}"
+                )),
+                Tz::UTC,
+            )
         };
         assert_eq!(
             page("More to-dos available. Use cursor `abc=` for the next page.")
@@ -259,9 +286,31 @@ mod tests {
 
     #[test]
     fn skips_to_dos_that_dont_parse() {
-        let page = parse_page(&json_page(
-            "1. **No id**\n   Status: pending\n\n2. **Fine**\n   ID: b\n   Status: pending\n   Due: soon\n",
-        ));
+        let page = parse_page(
+            &json_page(
+                "1. **No id**\n   Status: pending\n\n2. **Fine**\n   ID: b\n   Status: pending\n   Due: soon\n",
+            ),
+            Tz::UTC,
+        );
         assert_eq!(page.todos, []);
+    }
+
+    #[test]
+    fn reads_local_times_whatever_their_label() {
+        let page = parse_page(
+            &json_page(
+                "1. **A**\n   ID: a\n   Status: pending\n   Due: 2026-12-15 03:40:44 PST [OVERDUE]\n   Source: manually created\n   Created: 2026-12-14 17:30:00 PST\n\n2. **B**\n   ID: b\n   Status: pending\n   Due: 2026-12-16 23:59:00 CET\n   Source: manually created\n   Created: 2026-12-01 09:00:00 GMT\n",
+            ),
+            Tz::America__Los_Angeles,
+        );
+        let [a, b] = &page.todos[..] else {
+            panic!("expected two to-dos, got {:?}", page.todos);
+        };
+        // Due dates are as printed.
+        assert_eq!(a.due, Some(date("2026-12-15")));
+        assert_eq!(b.due, Some(date("2026-12-16")));
+        // Creation times are read in the server's time zone.
+        assert_eq!(a.created, time("2026-12-15T01:30:00Z"));
+        assert_eq!(b.created, time("2026-12-01T17:00:00Z"));
     }
 }

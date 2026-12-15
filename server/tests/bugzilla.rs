@@ -645,7 +645,7 @@ async fn requests_are_due_after_they_were_made() {
     app.refresh("default").await;
     let items = app.items("default").await;
     // Friday + 2 business days is Tuesday.
-    assert_eq!(items[0]["due"], "2026-02-10T09:00:00Z");
+    assert_eq!(items[0]["due"], "2026-02-10");
 }
 
 #[tokio::test]
@@ -682,5 +682,5 @@ async fn bugs_can_be_due_after_they_were_created() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     app.refresh("default").await;
     let items = app.items("default").await;
-    assert_eq!(items[0]["due"], "2026-02-10T12:00:00Z");
+    assert_eq!(items[0]["due"], "2026-02-10");
 }

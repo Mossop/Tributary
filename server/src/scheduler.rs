@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use chrono_tz::Tz;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -85,6 +86,8 @@ pub struct Schedule {
     pub idle_interval: Duration,
     /// Given to items without a due date.
     pub default_due: Option<DefaultDue>,
+    /// The time zone whose dates default due dates count from.
+    pub timezone: Tz,
 }
 
 /// Spawns the polling task for a source. Links to shorteners in its items'
@@ -123,7 +126,7 @@ pub fn spawn(
             }
             let mut defaulted = HashSet::new();
             if let (Ok(items), Some(default_due)) = (&mut result, schedule.default_due) {
-                defaulted = apply_default_due(items, default_due);
+                defaulted = apply_default_due(items, default_due, schedule.timezone);
             }
             // The source was removed or replaced while fetching; don't store
             // stale results.
@@ -170,16 +173,17 @@ pub fn spawn(
     SourceHandle { tx }
 }
 
-/// Gives items without a due date one counted from the time `default_due`
-/// says, returning the ids of those items.
+/// Gives items without a due date one counted from the date (in `timezone`)
+/// of the time `default_due` says, returning the ids of those items.
 fn apply_default_due(
     items: &mut [crate::sources::SourceItem],
     default_due: DefaultDue,
+    timezone: Tz,
 ) -> HashSet<String> {
     let mut defaulted = HashSet::new();
     for item in items {
         if item.due.is_none() {
-            item.due = default_due.due(item);
+            item.due = default_due.due(item, timezone);
             if item.due.is_some() {
                 defaulted.insert(item.id.clone());
             }

@@ -1,31 +1,20 @@
 import type { Group } from "./api.ts";
-import { effectiveDue, effectiveScheduled } from "./format.ts";
-
-/** Midnight local time, `days` days after `now`'s date. */
-export function startOfDay(now: Date, days = 0): Date {
-  let date = new Date(now);
-  date.setDate(date.getDate() + days);
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
+import { localDate } from "./format.ts";
 
 /** Whether a group is one of today's. A group with a scheduled date is if
- * that's today or earlier, even if it's overdue; one without is if it's
- * overdue or due by the end of today. */
+ * that's today or earlier (local time), even if it's overdue; one without is
+ * if it's due today or earlier. */
 export function isToday(group: Group, now: Date): boolean {
-  let endOfToday = startOfDay(now, 1);
-  let scheduled = effectiveScheduled(group);
-  if (scheduled) {
-    return scheduled < endOfToday;
+  let today = localDate(now);
+  if (group.scheduled) {
+    return group.scheduled <= today;
   }
-  let due = effectiveDue(group);
-  return due != null && due < endOfToday;
+  return group.due != null && group.due <= today;
 }
 
 /** Whether a group is scheduled for a day after today. */
 export function isScheduledLater(group: Group, now: Date): boolean {
-  let scheduled = effectiveScheduled(group);
-  return scheduled != null && scheduled >= startOfDay(now, 1);
+  return group.scheduled != null && group.scheduled > localDate(now);
 }
 
 /** Splits groups into today's and the rest, keeping their order. */

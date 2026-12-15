@@ -478,7 +478,7 @@ async fn fetches_tasks_from_one_list() {
     assert_eq!(items[0]["id"], "inbox/dDE");
     assert_eq!(items[0]["actions"][0]["id"], "complete");
     assert_eq!(items[0]["description"], "Some notes");
-    assert_eq!(items[0]["due"], "2026-02-01T12:00:00Z");
+    assert_eq!(items[0]["due"], "2026-02-01");
     // Without a link, the item links to Google Tasks itself.
     assert_eq!(items[0]["url"], "https://tasks.google.com/#dDE");
     assert_eq!(items[1]["title"], "Second");
@@ -774,20 +774,16 @@ async fn sets_due_dates_on_tasks() {
     let source = source["id"].as_str().unwrap();
     let group = app.group(source, "inbox/dDE").await;
     // An override from before tasks' own due dates were changed.
-    db::set_due_override(
-        &app.pool,
-        group,
-        Some("2026-05-01T00:00:00Z".parse().unwrap()),
-    )
-    .await
-    .unwrap();
+    db::set_due_override(&app.pool, group, Some("2026-05-01".parse().unwrap()))
+        .await
+        .unwrap();
     let fetches_before = task_fetches(&google).await;
 
     let (status, body) = app
         .request(
             Method::PUT,
             &format!("/api/groups/{group}/due"),
-            Some(json!({ "due": "2026-03-04T09:00:00Z" })),
+            Some(json!({ "due": "2026-03-04" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -803,7 +799,7 @@ async fn sets_due_dates_on_tasks() {
     // Nothing else in the group needs an override, so the group shows the
     // task's due date as the source has it (the mock doesn't change it).
     assert_eq!(task["due_override"], Value::Null);
-    assert_eq!(task["due"], "2026-02-01T12:00:00Z");
+    assert_eq!(task["due"], "2026-02-01");
 }
 
 #[tokio::test]
@@ -958,11 +954,7 @@ async fn set_due_on_assigned_task(due: Value, expected: Value) {
 
 #[tokio::test]
 async fn sets_due_dates_on_assigned_tasks() {
-    set_due_on_assigned_task(
-        json!("2026-03-04T09:00:00Z"),
-        json!("2026-03-04T00:00:00.000Z"),
-    )
-    .await;
+    set_due_on_assigned_task(json!("2026-03-04"), json!("2026-03-04T00:00:00.000Z")).await;
 }
 
 #[tokio::test]
@@ -994,9 +986,9 @@ async fn tasks_are_scheduled_for_their_due_dates() {
     add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
     let groups = app.get("/api/contexts/default/items").await;
-    assert_eq!(groups[0]["items"][0]["due"], "2026-03-06T12:00:00Z");
-    assert_eq!(groups[0]["items"][0]["scheduled"], "2026-03-02T12:00:00Z");
-    assert_eq!(groups[0]["scheduled"], "2026-03-02T12:00:00Z");
+    assert_eq!(groups[0]["items"][0]["due"], "2026-03-06");
+    assert_eq!(groups[0]["items"][0]["scheduled"], "2026-03-02");
+    assert_eq!(groups[0]["scheduled"], "2026-03-02");
 }
 
 /// Schedules the task `dDE`, assigned from a Doc if `assigned`, for
@@ -1052,7 +1044,7 @@ async fn schedule_task(assigned: bool, scheduled: Value, expected: Option<Value>
 async fn schedules_tasks() {
     let group = schedule_task(
         false,
-        json!("2026-03-04T12:00:00Z"),
+        json!("2026-03-04"),
         Some(json!("2026-03-04T00:00:00.000Z")),
     )
     .await;
@@ -1071,8 +1063,8 @@ async fn unschedules_tasks() {
 #[tokio::test]
 async fn assigned_tasks_are_scheduled_by_override() {
     // Their due date is their deadline, so it isn't changed.
-    let group = schedule_task(true, json!("2026-03-04T12:00:00Z"), None).await;
-    assert_eq!(group["scheduled"], "2026-03-04T12:00:00Z");
+    let group = schedule_task(true, json!("2026-03-04"), None).await;
+    assert_eq!(group["scheduled"], "2026-03-04");
     let group = schedule_task(true, Value::Null, None).await;
     assert_eq!(group["scheduled"], Value::Null);
 }
@@ -1115,7 +1107,7 @@ async fn groups_with_other_items_are_scheduled_by_override_too() {
         .request(
             Method::PUT,
             &format!("/api/groups/{group}/scheduled"),
-            Some(json!({ "scheduled": "2026-03-04T12:00:00Z" })),
+            Some(json!({ "scheduled": "2026-03-04" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -1127,7 +1119,7 @@ async fn groups_with_other_items_are_scheduled_by_override_too() {
         .find(|g| g["items"].as_array().unwrap().len() == 2)
         .unwrap();
     // Unlike a task on its own, the group is scheduled by override.
-    assert_eq!(joined["scheduled"], "2026-03-04T12:00:00Z");
+    assert_eq!(joined["scheduled"], "2026-03-04");
 }
 
 /// Mocks creating a task in `list`, with the body `task`, which gets the id
@@ -1195,7 +1187,7 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
             Method::POST,
             &format!("/api/sources/{source}/items"),
             // A blank description is none.
-            Some(json!({ "title": "New task", "description": " ", "due": "2026-03-04T12:00:00Z" })),
+            Some(json!({ "title": "New task", "description": " ", "due": "2026-03-04" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
@@ -1229,8 +1221,8 @@ async fn creates_scheduled_tasks() {
             &format!("/api/sources/{source}/items"),
             Some(json!({
                 "title": "New task",
-                "due": "2026-03-04T12:00:00Z",
-                "scheduled": "2026-03-02T12:00:00Z",
+                "due": "2026-03-04",
+                "scheduled": "2026-03-02",
             })),
         )
         .await;

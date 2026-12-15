@@ -9,14 +9,7 @@ import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
 
 import type { Group, Item, Reference, Source } from "../api.ts";
-import {
-  absoluteDate,
-  absoluteTime,
-  effectiveDue,
-  effectiveScheduled,
-  isOverdue,
-  relativeTime,
-} from "../format.ts";
+import { absoluteDate, isOverdue, localDate, relativeDay } from "../format.ts";
 import { drawerReferences } from "../groups.ts";
 import { itemKey } from "../store.ts";
 import {
@@ -88,26 +81,27 @@ export class GroupDrawer extends LitElement {
 
   /** The item's own due date, from its source. */
   private renderDue(item: Item) {
-    let due = effectiveDue(item);
+    let due = item.due;
     if (!due) {
       return nothing;
     }
-    let overdue = isOverdue(item, this.now);
+    let today = localDate(this.now);
+    let overdue = isOverdue(item, today);
     return html`<wa-tag
       size="s"
       variant=${overdue ? "danger" : "neutral"}
-      title=${absoluteTime(due)}
+      title=${absoluteDate(due)}
     >
       <span class="tag-content">
         <wa-icon name="event"></wa-icon>
-        Due ${relativeTime(due, this.now)}
+        Due ${relativeDay(due, today)}
       </span>
     </wa-tag>`;
   }
 
   /** The item's own scheduled date, from its source. */
   private renderScheduled(item: Item) {
-    let scheduled = effectiveScheduled(item);
+    let scheduled = item.scheduled;
     if (!scheduled) {
       return nothing;
     }

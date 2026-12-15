@@ -637,7 +637,7 @@ async fn reviews_are_due_after_they_were_requested() {
         .iter()
         .find(|i| i["id"] == "owner/repo#12")
         .unwrap();
-    assert_eq!(pr["due"], "2026-03-04T10:00:00Z");
+    assert_eq!(pr["due"], "2026-03-04");
     // Issues have no review to count from.
     let issue = items
         .as_array()
@@ -673,5 +673,5 @@ async fn items_can_be_due_after_they_were_created() {
     assert_eq!(last_error(&app).await, Value::Null);
     let items = app.items("default").await;
     // Friday + 1 business day.
-    assert_eq!(items[0]["due"], "2026-03-02T08:00:00Z");
+    assert_eq!(items[0]["due"], "2026-03-02");
 }

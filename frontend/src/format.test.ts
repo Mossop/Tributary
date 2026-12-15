@@ -2,19 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import type { Group } from "./api.ts";
 import {
-  effectiveDue,
-  effectiveScheduled,
+  absoluteDate,
   fromDateInput,
   fromLocalInput,
   isOverdue,
   linkify,
-  relativeTime,
+  localDate,
+  relativeDay,
   duePresets,
   shortDate,
   snoozePresets,
-  toDateInput,
   toLocalInput,
-  toScheduled,
 } from "./format.ts";
 import type { DatePreset } from "./format.ts";
 
@@ -34,90 +32,64 @@ function group(fields: Partial<Group> = {}): Group {
   };
 }
 
-describe("effectiveDue", () => {
-  it("is null without a due date", () => {
-    expect(effectiveDue(group())).toBeNull();
+describe("localDate", () => {
+  it("is the local date", () => {
+    expect(localDate(new Date(2026, 0, 5, 23, 30))).toBe("2026-01-05");
+    expect(localDate(new Date(2026, 0, 5, 0, 30))).toBe("2026-01-05");
   });
 
-  it("uses the source's due date", () => {
-    expect(effectiveDue(group({ due: "2026-01-05T00:00:00Z" }))).toEqual(
-      new Date("2026-01-05T00:00:00Z"),
-    );
-  });
-
-  it("uses the group's date as the server worked it out", () => {
-    // The override is only shown in the badge's icon.
-    expect(
-      effectiveDue(
-        group({
-          due: "2026-01-05T00:00:00Z",
-          due_override: "2026-02-01T00:00:00Z",
-        }),
-      ),
-    ).toEqual(new Date("2026-01-05T00:00:00Z"));
+  it("counts days on", () => {
+    expect(localDate(new Date(2026, 0, 31, 12), 1)).toBe("2026-02-01");
+    expect(localDate(new Date(2026, 11, 31, 12), 1)).toBe("2027-01-01");
+    expect(localDate(new Date(2026, 0, 1, 12), -1)).toBe("2025-12-31");
   });
 });
 
-describe("effectiveScheduled", () => {
-  it("is null without a scheduled date", () => {
-    expect(effectiveScheduled(group())).toBeNull();
-  });
-
-  it("uses the scheduled date", () => {
-    let scheduled = "2026-01-05T12:00:00Z";
-    expect(effectiveScheduled(group({ scheduled }))).toEqual(
-      new Date(scheduled),
-    );
-  });
-});
-
-describe("scheduled dates", () => {
-  it("are midday UTC on the local date", () => {
-    expect(toScheduled(new Date(2026, 0, 5, 23, 30))).toEqual(
-      new Date("2026-01-05T12:00:00Z"),
-    );
-    expect(toDateInput(new Date("2026-01-05T12:00:00Z"))).toBe("2026-01-05");
-  });
-
+describe("dates", () => {
   it("are formatted briefly", () => {
     // A Wednesday.
-    let now = new Date(2026, 0, 14, 15);
-    let on = (day: number) =>
-      shortDate(new Date(2026, 0, day, 12), now, "en-US");
-    expect(on(15)).toBe("Tomorrow");
-    expect(on(16)).toBe("Fri");
-    expect(on(20)).toBe("Tue");
-    expect(on(21)).toBe("Jan 21");
+    let today = "2026-01-14";
+    let on = (date: string) => shortDate(date, today, "en-US");
+    expect(on("2026-01-15")).toBe("Tomorrow");
+    expect(on("2026-01-16")).toBe("Fri");
+    expect(on("2026-01-20")).toBe("Tue");
+    expect(on("2026-01-21")).toBe("Jan 21");
+  });
+
+  it("are formatted in full without a time", () => {
+    expect(absoluteDate("2026-01-05", "en-US")).toBe("Monday, January 5, 2026");
   });
 });
 
 describe("isOverdue", () => {
-  let now = new Date("2026-01-10T00:00:00Z");
+  let today = "2026-01-10";
 
   it("is false without a due date", () => {
-    expect(isOverdue(group(), now)).toBe(false);
+    expect(isOverdue(group(), today)).toBe(false);
   });
 
-  it("compares the due date", () => {
-    expect(isOverdue(group({ due: "2026-01-05T00:00:00Z" }), now)).toBe(true);
-    expect(isOverdue(group({ due: "2026-01-11T00:00:00Z" }), now)).toBe(false);
+  it("is overdue from the day after the due date", () => {
+    expect(isOverdue(group({ due: "2026-01-05" }), today)).toBe(true);
+    expect(isOverdue(group({ due: "2026-01-09" }), today)).toBe(true);
+    expect(isOverdue(group({ due: "2026-01-10" }), today)).toBe(false);
+    expect(isOverdue(group({ due: "2026-01-11" }), today)).toBe(false);
   });
 });
 
-describe("relativeTime", () => {
-  let now = new Date("2026-01-10T12:00:00Z");
-  let at = (ms: number) =>
-    relativeTime(new Date(now.getTime() + ms), now, "en");
+describe("relativeDay", () => {
+  let on = (date: string) => relativeDay(date, "2026-01-10", "en");
 
-  it("formats past and future times", () => {
-    expect(at(-3 * 60 * 60 * 1000)).toBe("3 hours ago");
-    expect(at(2 * 24 * 60 * 60 * 1000)).toBe("in 2 days");
-    expect(at(-24 * 60 * 60 * 1000)).toBe("yesterday");
-    expect(at(-5 * 60 * 1000)).toBe("5 minutes ago");
+  it("counts whole days", () => {
+    expect(on("2026-01-10")).toBe("today");
+    expect(on("2026-01-11")).toBe("tomorrow");
+    expect(on("2026-01-15")).toBe("in 5 days");
+    expect(on("2026-01-09")).toBe("yesterday");
+    expect(on("2026-01-07")).toBe("3 days ago");
   });
 
-  it("treats very recent times as now", () => {
-    expect(at(-10 * 1000)).toBe("this minute");
+  it("counts across months and years", () => {
+    expect(relativeDay("2027-01-01", "2026-12-31", "en")).toBe("tomorrow");
+    expect(relativeDay("2026-03-01", "2026-02-27", "en")).toBe("in 2 days");
   });
 });
 
@@ -187,7 +159,7 @@ describe("snoozePresets", () => {
 
   it("offers a day and a week before a due date, in date order", () => {
     let wednesday = new Date(2026, 0, 7, 14, 30);
-    let due = new Date(2026, 0, 20, 17, 0);
+    let due = "2026-01-20";
     expect(described(snoozePresets(wednesday, due))).toEqual([
       "Tomorrow 1/8 9:00",
       "This weekend 1/10 9:00",
@@ -200,15 +172,13 @@ describe("snoozePresets", () => {
 
   it("leaves out times before the due date that have passed", () => {
     let wednesday = new Date(2026, 0, 7, 14, 30);
-    let labels = (due: Date) =>
+    let labels = (due: string) =>
       snoozePresets(wednesday, due).map((preset) => preset.label);
     // A week before has passed.
-    expect(labels(new Date(2026, 0, 10, 9, 0))).toContain("One day before due");
-    expect(labels(new Date(2026, 0, 10, 9, 0))).not.toContain(
-      "One week before due",
-    );
+    expect(labels("2026-01-10")).toContain("One day before due");
+    expect(labels("2026-01-10")).not.toContain("One week before due");
     // Both have passed, e.g. when overdue.
-    let overdue = labels(new Date(2026, 0, 8, 9, 0));
+    let overdue = labels("2026-01-08");
     expect(overdue).not.toContain("One day before due");
     expect(overdue).not.toContain("One week before due");
   });
@@ -220,12 +190,12 @@ describe("snoozePresets", () => {
 });
 
 describe("duePresets", () => {
-  it("offers tomorrow, the weekend and next week", () => {
+  it("offers the dates of tomorrow, the weekend and next week", () => {
     let wednesday = new Date(2026, 0, 7, 14, 30);
-    expect(described(duePresets(wednesday))).toEqual([
-      "Tomorrow 1/8 9:00",
-      "This weekend 1/10 9:00",
-      "Next week 1/12 9:00",
+    expect(duePresets(wednesday)).toEqual([
+      { label: "Tomorrow", date: "2026-01-08" },
+      { label: "This weekend", date: "2026-01-10" },
+      { label: "Next week", date: "2026-01-12" },
     ]);
   });
 });
@@ -244,10 +214,8 @@ describe("local input conversion", () => {
 });
 
 describe("fromDateInput", () => {
-  it("parses dates as midday UTC", () => {
-    expect(fromDateInput("2026-03-04")?.toISOString()).toBe(
-      "2026-03-04T12:00:00.000Z",
-    );
+  it("keeps dates", () => {
+    expect(fromDateInput("2026-03-04")).toBe("2026-03-04");
   });
 
   it("rejects empty and invalid input", () => {

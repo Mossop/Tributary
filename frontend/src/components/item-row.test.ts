@@ -19,11 +19,13 @@ vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 
 import type { Group, Item, Reference, Source } from "../api.ts";
+import { absoluteDate } from "../format.ts";
 import { dragEvent, makeGroup, makeItem, makeSource } from "../test-helpers.ts";
 import type { ItemAction, ItemRow } from "./item-row.ts";
 import "./item-row.ts";
 
-let now = new Date("2026-01-10T12:00:00Z");
+/** Midday on Saturday, January 10th, local time. */
+let now = new Date(2026, 0, 10, 12);
 
 interface Options extends Partial<Omit<ItemRow, "group" | "sources">> {
   /** The group's only item, unless `items` is given. */
@@ -433,18 +435,30 @@ describe("item-row", () => {
     ).toBe("stacks");
   });
 
-  it("marks overdue groups", async () => {
-    let row = await render({ group: { due: "2026-01-09T00:00:00Z" } });
+  it("marks groups overdue from the day after their due date", async () => {
+    let row = await render({ group: { due: "2026-01-09" } });
     let tag = row.shadowRoot!.querySelector("wa-tag")!;
     expect(tag.getAttribute("variant")).toBe("danger");
-    expect(tag.textContent).toContain("Due");
+    expect(tag.textContent).toContain("Due yesterday");
+
+    // Due today isn't overdue.
+    row = await render({ group: { due: "2026-01-10" } });
+    tag = row.shadowRoot!.querySelector("wa-tag")!;
+    expect(tag.getAttribute("variant")).toBe("neutral");
+    expect(tag.textContent).toContain("Due today");
   });
 
-  it("shows upcoming due dates as neutral", async () => {
-    let row = await render({ group: { due: "2026-01-20T00:00:00Z" } });
+  it("shows upcoming due dates as neutral, in days", async () => {
+    let row = await render({ group: { due: "2026-01-15" } });
+    let tag = row.shadowRoot!.querySelector("wa-tag")!;
+    expect(tag.getAttribute("variant")).toBe("neutral");
+    expect(tag.textContent).toContain("Due in 5 days");
+    // The date, without a time.
     expect(
-      row.shadowRoot!.querySelector("wa-tag")!.getAttribute("variant"),
-    ).toBe("neutral");
+      row
+        .shadowRoot!.querySelector("button.due-trigger")!
+        .getAttribute("title"),
+    ).toBe(`${absoluteDate("2026-01-15")}. Change the due date`);
   });
 
   it("fires unsnooze in the snoozed view", async () => {
@@ -494,26 +508,15 @@ describe("item-row", () => {
     select(scheduled, "0");
     select(scheduled, "1");
     select(scheduled, "custom");
-    // Days, as midday UTC on their local dates.
-    let local = new Date(now);
-    let day = (days: number) =>
-      new Date(
-        Date.UTC(
-          local.getFullYear(),
-          local.getMonth(),
-          local.getDate() + days,
-          12,
-        ),
-      );
     expect(actions).toEqual([
-      { action: "scheduled", group, scheduled: day(0) },
-      { action: "scheduled", group, scheduled: day(1) },
+      { action: "scheduled", group, scheduled: "2026-01-10" },
+      { action: "scheduled", group, scheduled: "2026-01-11" },
       { action: "scheduled-custom", group },
     ]);
   });
 
   it("offers clearing scheduled dates", async () => {
-    let scheduled = "2026-01-20T12:00:00Z";
+    let scheduled = "2026-01-20";
     let items = (row: ItemRow) =>
       [...scheduledMenu(row).querySelectorAll("wa-dropdown-item")].filter(
         (item) => item.textContent!.includes("Clear"),
@@ -536,16 +539,16 @@ describe("item-row", () => {
 
   it("shows scheduled dates after today", async () => {
     // Today's and earlier aren't shown: they're under Today.
-    for (let scheduled of ["2026-01-10T12:00:00Z", "2026-01-05T12:00:00Z"]) {
+    for (let scheduled of ["2026-01-10", "2026-01-05"]) {
       let row = await render({ group: { scheduled } });
       expect(row.shadowRoot!.querySelector("button.scheduled")).toBeNull();
     }
 
-    let row = await render({ group: { scheduled: "2026-01-13T12:00:00Z" } });
+    let row = await render({ group: { scheduled: "2026-01-13" } });
     let actions = listen(row);
     let trigger = row.shadowRoot!.querySelector("button.scheduled")!;
     expect(trigger.getAttribute("title")).toContain(
-      `Scheduled for ${new Date("2026-01-13T12:00:00Z").toLocaleDateString(undefined, { dateStyle: "full" })}`,
+      `Scheduled for ${new Date(2026, 0, 13).toLocaleDateString(undefined, { dateStyle: "full" })}`,
     );
     let tag = trigger.querySelector("wa-tag")!;
     expect(tag.querySelector("wa-icon")!.getAttribute("name")).toBe(
@@ -553,7 +556,7 @@ describe("item-row", () => {
     );
     // The bare date: a Tuesday.
     expect(tag.textContent!.trim()).toBe(
-      new Date("2026-01-13T12:00:00Z").toLocaleDateString(undefined, {
+      new Date(2026, 0, 13).toLocaleDateString(undefined, {
         weekday: "short",
       }),
     );
@@ -565,15 +568,14 @@ describe("item-row", () => {
 
     // In the snoozed view too.
     row = await render({
-      group: { scheduled: "2026-01-13T12:00:00Z", snoozed_forever: true },
+      group: { scheduled: "2026-01-13", snoozed_forever: true },
       snoozed: true,
     });
     expect(row.shadowRoot!.querySelector("button.scheduled")).not.toBeNull();
   });
 
   it("offers snoozing until before the due date", async () => {
-    // Midday UTC: the 20th in practically every time zone.
-    let row = await render({ group: { due: "2026-01-20T12:00:00Z" } });
+    let row = await render({ group: { due: "2026-01-20" } });
     let actions = listen(row);
 
     let snooze = menu(row, "Snooze");
@@ -615,15 +617,14 @@ describe("item-row", () => {
 
     select(due, "0");
     select(due, "custom");
-    expect(actions[0]).toMatchObject({ action: "due", group });
-    expect((actions[0] as { due: Date }).due).toEqual(
-      new Date(2026, 0, 11, 9, 0),
-    );
-    expect(actions[1]).toEqual({ action: "due-custom", group });
+    expect(actions).toEqual([
+      { action: "due", group, due: "2026-01-11" },
+      { action: "due-custom", group },
+    ]);
   });
 
   it("opens the due date menu from the badge", async () => {
-    let row = await render({ group: { due: "2026-01-20T00:00:00Z" } });
+    let row = await render({ group: { due: "2026-01-20" } });
     let actions = listen(row);
 
     let trigger = row.shadowRoot!.querySelector("button.due-trigger")!;
@@ -644,7 +645,7 @@ describe("item-row", () => {
   });
 
   it("offers clearing the due date of groups with one", async () => {
-    let due = "2026-01-20T12:00:00Z";
+    let due = "2026-01-20";
     let items = (row: ItemRow) =>
       [...dueMenu(row).querySelectorAll("wa-dropdown-item")].filter((item) =>
         item.textContent!.includes("Clear"),
@@ -665,7 +666,7 @@ describe("item-row", () => {
     // Not without a due date, even when the user cleared it.
     expect(items(await render({}))).toEqual([]);
     let row = await render({
-      group: { due_override: "1970-01-01T00:00:00Z" },
+      group: { due_override: "1970-01-01" },
     });
     expect(items(row)).toEqual([]);
     expect(row.shadowRoot!.querySelector(".due-trigger")).toBeNull();

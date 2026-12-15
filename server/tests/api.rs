@@ -84,7 +84,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "icon": null,
                 "description": null,
                 "modified": "2026-01-01T00:00:00Z",
-                "due": "2026-01-10T00:00:00Z",
+                "due": "2026-01-10",
                 "due_is_default": false,
                 "scheduled": null,
                 "actions": [],
@@ -92,7 +92,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "manually_grouped": false,
                 "editable_description": null,
             }],
-            "due": "2026-01-10T00:00:00Z",
+            "due": "2026-01-10",
             "due_is_default": false,
             "scheduled": null,
             "summary": null,
@@ -122,7 +122,7 @@ async fn items_sharing_references_are_one_group() {
     assert_eq!(groups.as_array().unwrap().len(), 2);
     assert_eq!(groups[1]["items"].as_array().unwrap().len(), 2);
     // Due on its earliest item's date.
-    assert_eq!(groups[1]["due"], "2026-01-10T00:00:00Z");
+    assert_eq!(groups[1]["due"], "2026-01-10");
 
     // Its state is the group's.
     let path = group_path(&app, "b", "bug", "snooze").await;
@@ -342,17 +342,13 @@ async fn due_override() {
     // The test source can't store due dates, so the group gets an override.
     let path = group_path(&app, "b", "2", "due").await;
     let (status, _) = app
-        .request(
-            Method::PUT,
-            &path,
-            Some(json!({ "due": "2026-01-05T00:00:00Z" })),
-        )
+        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[0]["items"][0]["id"], "2");
-    assert_eq!(groups[0]["due"], "2026-01-05T00:00:00Z");
-    assert_eq!(groups[0]["due_override"], "2026-01-05T00:00:00Z");
+    assert_eq!(groups[0]["due"], "2026-01-05");
+    assert_eq!(groups[0]["due_override"], "2026-01-05");
 
     // Clearing a due date the source can't edit overrides it with none,
     // which hides the item's own.
@@ -364,20 +360,16 @@ async fn due_override() {
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
     assert!(groups[1]["due"].is_null());
-    assert_eq!(groups[1]["due_override"], "1970-01-01T00:00:00Z");
+    assert_eq!(groups[1]["due_override"], "1970-01-01");
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/2", "b/1"]);
 
     // Setting one again replaces it.
     let (status, _) = app
-        .request(
-            Method::PUT,
-            &path,
-            Some(json!({ "due": "2026-01-02T00:00:00Z" })),
-        )
+        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-02" })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
-    assert_eq!(groups[0]["due"], "2026-01-02T00:00:00Z");
+    assert_eq!(groups[0]["due"], "2026-01-02");
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/1", "b/2"]);
 }
 
@@ -396,13 +388,13 @@ async fn scheduled_override() {
         .request(
             Method::PUT,
             &path,
-            Some(json!({ "scheduled": "2026-01-15T12:00:00Z" })),
+            Some(json!({ "scheduled": "2026-01-15" })),
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
-    assert_eq!(groups[1]["scheduled"], "2026-01-15T12:00:00Z");
+    assert_eq!(groups[1]["scheduled"], "2026-01-15");
     assert!(groups[1]["items"][0]["scheduled"].is_null());
 
     // Clearing it overrides it with none.

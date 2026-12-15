@@ -17,7 +17,7 @@ import {
   routeUrl,
   takeHideSwitcher,
 } from "../route.ts";
-import { effectiveDue, effectiveScheduled, toScheduled } from "../format.ts";
+import { localDate } from "../format.ts";
 import { defaultTitle } from "../groups.ts";
 import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
@@ -418,9 +418,8 @@ export class AppShell extends LitElement {
       }
       case "due-custom": {
         let { group } = detail;
-        let initial =
-          effectiveDue(group) ?? new Date(Date.now() + 24 * 60 * 60 * 1000);
-        let due = await this.dateDialog.pick("Due date", initial);
+        let initial = group.due ?? localDate(new Date(), 1);
+        let due = await this.dateDialog.pickDate("Due date", initial);
         if (due) {
           await this.store.setDue(group, due);
         }
@@ -428,13 +427,10 @@ export class AppShell extends LitElement {
       }
       case "scheduled-custom": {
         let { group } = detail;
-        let initial =
-          effectiveScheduled(group) ??
-          new Date(Date.now() + 24 * 60 * 60 * 1000);
-        let scheduled = await this.dateDialog.pick(
+        let initial = group.scheduled ?? localDate(new Date(), 1);
+        let scheduled = await this.dateDialog.pickDate(
           "Scheduled date",
           initial,
-          true,
         );
         if (scheduled) {
           await this.store.setScheduled(group, scheduled);
@@ -831,11 +827,8 @@ export class AppShell extends LitElement {
       return;
     }
     event.preventDefault();
-    let day = new Date();
-    if (section == "rest") {
-      day.setDate(day.getDate() + 1);
-    }
-    await this.store.setScheduled(group, toScheduled(day));
+    let day = localDate(new Date(), section == "rest" ? 1 : 0);
+    await this.store.setScheduled(group, day);
   }
 
   private sourcesById() {

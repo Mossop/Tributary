@@ -156,11 +156,11 @@ export interface Item {
   icon: string | null;
   description: string | null;
   modified: string;
-  /** The due date reported by its source. */
+  /** The due date reported by its source, "YYYY-MM-DD". */
   due: string | null;
   /** Whether `due` is the source's default rather than the item's own. */
   due_is_default: boolean;
-  /** The day its source says it's scheduled for, as midday UTC. */
+  /** The date its source says it's scheduled for, "YYYY-MM-DD". */
   scheduled: string | null;
   actions: QuickAction[];
   /** What the item is about, including itself (first). Items sharing one
@@ -179,15 +179,15 @@ export interface Group {
   id: number;
   /** Its items in the context's sources, the lead first. */
   items: Item[];
-  /** Its due date: the earliest of the user's date and its items' that
-   * the user's doesn't override. */
+  /** Its due date, "YYYY-MM-DD": the earliest of the user's date and its
+   * items' that the user's doesn't override. */
   due: string | null;
   /** Whether its earliest due item's date is a source's default. */
   due_is_default: boolean;
-  /** The due date the user gave it, the epoch for none, or null when it
+  /** The due date the user gave it, "1970-01-01" for none, or null when it
    * tracks its items. */
   due_override: string | null;
-  /** The day it's scheduled for, as midday UTC, worked out like `due`. */
+  /** The date it's scheduled for, "YYYY-MM-DD", worked out like `due`. */
   scheduled: string | null;
   /** The title the user gave the group, shown instead of its lead's. */
   title: string | null;
@@ -300,17 +300,15 @@ export function unsnooze(group: Group) {
 /** Sets a group's due date: its items from sources that can edit due dates
  * are changed, and if it has any others the group gets the date as an
  * override of its items' current ones. With null, removes the due date. */
-export function setDue(group: Group, due: Date | null) {
-  return request<void>("PUT", `${groupPath(group)}/due`, {
-    due: due?.toISOString() ?? null,
-  });
+export function setDue(group: Group, due: string | null) {
+  return request<void>("PUT", `${groupPath(group)}/due`, { due });
 }
 
-/** Sets the day a group is scheduled for (midday UTC on that date), like
- * `setDue`. With null, removes the scheduled date. */
-export function setScheduled(group: Group, scheduled: Date | null) {
+/** Sets the date ("YYYY-MM-DD") a group is scheduled for, like `setDue`.
+ * With null, removes the scheduled date. */
+export function setScheduled(group: Group, scheduled: string | null) {
   return request<void>("PUT", `${groupPath(group)}/scheduled`, {
-    scheduled: scheduled?.toISOString() ?? null,
+    scheduled,
   });
 }
 
@@ -461,13 +459,13 @@ export function createItem(
   source: string,
   title: string,
   description: string | null,
-  due: Date | null,
-  scheduled: Date | null,
+  due: string | null,
+  scheduled: string | null,
 ) {
   return request<void>("POST", `${sourcePath(source)}/items`, {
     title,
     description,
-    due: due?.toISOString() ?? null,
-    scheduled: scheduled?.toISOString() ?? null,
+    due,
+    scheduled,
   });
 }
