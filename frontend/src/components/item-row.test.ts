@@ -448,20 +448,20 @@ describe("item-row", () => {
     expect(tag.textContent).toContain("Due today");
   });
 
-  it("colours due badges yellow, then red once overdue", async () => {
+  it("colours due badges yellow, then redder each day overdue", async () => {
     let badge = async (due: string) => {
       let row = await render({ group: { due } });
       let tag = row.shadowRoot!.querySelector("wa-tag")!;
       return tag.classList.contains("due")
-        ? `${tag.className} ${tag.getAttribute("style")}`
+        ? `${tag.className} ${tag.getAttribute("style") ?? ""}`.trim()
         : null;
     };
     expect(await badge("2026-01-12")).toBe(null);
-    expect(await badge("2026-01-11")).toBe("due --muted: 60%");
-    expect(await badge("2026-01-10")).toBe("due --muted: 0%");
-    expect(await badge("2026-01-09")).toBe("due overdue --heat: 0%");
-    expect(await badge("2026-01-08")).toBe("due overdue --heat: 25%");
-    expect(await badge("2026-01-06")).toBe("due overdue --heat: 75%");
+    expect(await badge("2026-01-11")).toBe("due");
+    expect(await badge("2026-01-10")).toBe("due today");
+    expect(await badge("2026-01-09")).toBe("due overdue --heat: 25%");
+    expect(await badge("2026-01-08")).toBe("due overdue --heat: 43.75%");
+    expect(await badge("2026-01-06")).toBe("due overdue --heat: 81.25%");
     expect(await badge("2026-01-05")).toBe("due overdue --heat: 100%");
     expect(await badge("2026-01-01")).toBe("due overdue --heat: 100%");
   });
