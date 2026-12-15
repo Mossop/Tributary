@@ -169,7 +169,7 @@ pub struct SourceItem {
     pub kind: ItemKind,
     pub title: SummarizableString,
     /// Where to view the full details of the item. It identifies the item,
-    /// so it must be unique to it (see the README).
+    /// so it must be unique to it (see CONTRIBUTING.md).
     pub url: String,
     /// What the dashboard links to instead of `url`, if anything, e.g. `url`
     /// through Google's account chooser.

@@ -1,7 +1,29 @@
 # Tributary
 
 Unified task dashboard: Rust (axum) server in `server/`, Lit + Web Awesome
-frontend in `frontend/`. See README.md for features and configuration.
+frontend in `frontend/`.
+
+## Documentation
+
+Every change in behaviour must be documented in the same change, in
+whichever of these it belongs (often more than one):
+
+- `README.md` — a short introduction: the main features and the source
+  list. It should rarely change: only for a new source type or headline
+  feature.
+- `INSTALL.md` — for people running Tributary: Docker, configuration keys,
+  accounts, each source type's settings and behaviour, and how the
+  dashboard behaves for users. Anything a user or operator would notice
+  goes here.
+- `CONTRIBUTING.md` — development practices, tooling, testing, the
+  architecture overview and the contract for adding a source type. Changes
+  to the `Source` trait, `SourceItem`, capabilities, references or the dev
+  workflow go here.
+- This file — the detailed map of the code. Update the entry for any
+  module whose behaviour, names or reasoning changed, and add entries for
+  new modules.
+
+Remove what a change makes untrue as well as adding what's new.
 
 ## Tooling
 
@@ -39,15 +61,20 @@ frontend in `frontend/`. See README.md for features and configuration.
 
 ## Server layout (`server/src`)
 
+- `main.rs` — the binary: `--config`/`-c` (default `tributary.toml`, which
+  needn't exist), logging filtered by `RUST_LOG` (default `info`), and a
+  graceful shutdown on Ctrl-C or SIGTERM.
 - `config.rs` — `[server]`, `[polling]`, `[google]` and `[summaries]` TOML + `TRIBUTARY_` env config via
-  figment. Polling intervals are global, not per source or UI configurable.
+  figment. `[google]` also takes Google's endpoint URLs (`auth_url`,
+  `token_url`, `userinfo_url`, `tasks_api_url`, `tasks_mcp_url`,
+  `gmail_api_url`, `drive_api_url`), only overridden by tests. Polling intervals are global, not per source or UI configurable.
   `[server] timezone` (IANA name, `chrono-tz`, UTC when unset) reaches
   sources as `SourceContext.timezone` and the scheduler as
   `Schedule.timezone`.
 - Due and scheduled dates are plain dates (`NaiveDate`) everywhere:
   `SourceItem.due`/`scheduled`, `Source::set_due`/`set_scheduled`/`create`,
   the database (`YYYY-MM-DD` TEXT) and the JSON API (`"2026-12-29"`, in
-  item and group `due`/`scheduled`, `due_override`, and the bodies of
+  item and group `due`/`scheduled`, and the bodies of
   `PUT .../due`, `PUT .../scheduled` and `POST .../items`). `created`,
   `modified`, `due_from` and snoozes stay instants.
 - `settings.rs` — contexts and sources in SQLite. Context `id` is the URL slug
@@ -74,7 +101,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), Slack
   messages and channels (`slack` `<channel>/<ts>`, `slack_channel`, from
   links on any workspace's host or `app.slack.com`), Gmail threads and
-  Google tasks (`gmail`, `google_task`: only the items themselves), and
+  Google tasks and Slack to-dos (`gmail`, `google_task`, `slack_todo`: only
+  the items themselves), and
   any other web link (`web` by URL without its fragment; not for Gmail,
   which uses `known_in_text` because emails have too many). The frontend shows a `web` reference as its
   hostname with the site's `/favicon.ico`, falling back to a generic icon
@@ -84,7 +112,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   (by its service's id, so links in other forms convert to it), and
   `groupReferences` leaves those out, so rows never show them. Slack items'
   `link` is their reference's `app.slack.com` URL.
-  - The README's "Adding a source type" covers the contract: the
+  - CONTRIBUTING.md's "Adding a source type" covers the contract: the
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions
     and references.
@@ -94,6 +122,15 @@ frontend in `frontend/`. See README.md for features and configuration.
     results (100 with review requests times out with a 502), two at most.
     Results GitHub withholds (e.g. for SAML SSO) are null and skipped;
     running out of points is a `RATE_LIMITED` error with a 200 status.
+    When rate limited the source remembers when it may try again
+    (`retry-after` or `x-ratelimit-reset`, else a minute) and fails fetches
+    without making requests until then. Results are sorted
+    `sort:updated-desc` unless the query has its own `sort:`.
+    `sources/octicons/` holds the issue and pull request icons.
+  - Bugzilla and Phabricator items' references (`references::bugzilla`,
+    `phab`) always name Mozilla's instances, whichever the account is on.
+    Phabricator's "Open in Lando" action is only added for accounts on
+    Mozilla's Phabricator (`conduit::DEFAULT_API_URL`).
   - Per-item requests (messages, request lookups) run
     concurrently, at most `ITEM_REQUESTS` at once, with
     `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
@@ -142,15 +179,25 @@ frontend in `frontend/`. See README.md for features and configuration.
     adding an account fails with "doesn't offer Slack search". Don't connect
     to Slack's own MCP server by OAuth with another app's identity (e.g.
     Claude's Slack app client id); that was ruled out.
-- `accounts.rs` — connected accounts in SQLite (`secret` is a Google refresh
-  token or a GitHub access token and never leaves the server; Slack
-  accounts may have a `workspace_id`) and
-  `Accounts`: Google access tokens, GitHub credentials, revocations and
-  pending OAuth states. Sources get it through `SourceContext`. Google
-  accounts connect by OAuth; GitHub accounts are added with a token
-  (`POST /api/accounts/github`), deliberately not OAuth (see README).
+- `accounts.rs` — connected accounts in SQLite, of five providers (Google,
+  GitHub, Phabricator, Bugzilla, Slack). `secret` is a Google refresh token
+  or the provider's token (GitHub access token, Conduit token, Bugzilla API
+  key, Slack gateway token) and never leaves the server; Slack accounts may
+  have a `workspace_id`. Saving an account that's already there (same
+  provider and `subject`, which is `<api_url>#<user id>` for token
+  providers) updates it. `Accounts` gives sources Google access tokens
+  (`access_token`, refreshed) and the other providers' tokens (`token`),
+  and holds revocations (`mark_revoked`, in memory only, so they're found
+  again after a restart) and pending OAuth states. Sources get it through
+  `SourceContext`. Google accounts connect by OAuth; the others are added
+  with a token (`POST /api/accounts/{github,phabricator,bugzilla,slack}`),
+  GitHub deliberately not by OAuth (see INSTALL.md). Saving or reconnecting
+  an account wakes the sources using it; deleting one that sources use is
+  refused (409).
 - `mcp.rs` — minimal MCP client (Streamable HTTP, bearer token: initialize,
-  list and call tools; JSON or SSE responses). `find_tool` matches tools by
+  list and call tools; JSON or SSE responses). A 401 or 403 is
+  `McpError::Rejected`, which marks a Slack account as needing
+  reconnecting. `find_tool` matches tools by
   name, allowing gateway suffixes like `__abc123`.
 - `google.rs` — Google OAuth client (consent URL, code exchange, refresh,
   userinfo). Endpoints are configurable so tests use wiremock.
@@ -160,7 +207,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   every other one with the `drive.metadata.readonly` scope, which the
   registry asks every Google account for. Results, including "no account
   can see it" (Drive's 404), are kept in `drive_files` for an hour;
-  other failures aren't, so they're retried next fetch. `list_items`
+  other failures aren't, so they're retried next fetch. `list_groups`
   describes `google_drive` references from it, falling back to "Google
   Drive file" and an `open?id=` link.
 - `short_links.rs` — resolves `web` references to link shorteners
@@ -174,8 +221,14 @@ frontend in `frontend/`. See README.md for features and configuration.
   or NULL when there was no redirect, are kept in `short_links` for a week;
   failures aren't, so they're retried next fetch.
 - `db.rs` — items, groups and source status (sqlx runtime queries; sqlx
-  0.9 rejects non-literal SQL). Migrations in `server/migrations`; add a new
-  one per schema change and never edit existing ones. Timestamps are epoch
+  0.9 rejects non-literal SQL). `connect` opens the database in WAL mode,
+  creating its directory, and runs the migrations. Migrations in
+  `server/migrations`; add a new
+  one per schema change and never edit existing ones (ones that move data
+  are tested with `migrator.run_to(n)`). `source_status` holds each
+  source's last attempt, last success and last error; a failed fetch keeps
+  the source's items. Items and groups have `due_is_default`, whether the
+  due date is a default one (a group's is its first listed item's). Timestamps are epoch
   milliseconds; due and scheduled dates are `YYYY-MM-DD` TEXT. Query functions take `now` explicitly. An item's URL
   identifies it: when several sources yield the same URL, `list_groups`
   shows only the copy that sorts first. Items sharing references form a
@@ -215,16 +268,19 @@ frontend in `frontend/`. See README.md for features and configuration.
   whose override for that date is NULL (`clear_unused_marks`). The lead is
   a task, else an issue, patch, review (`lead_rank`). `set_due` on a group
   (`api/items.rs`) writes the date (or none) to members whose sources can
-  (`EDIT_DUE`: Google Tasks); if all of them did, the override is set to
+  (`EDIT_DUE`: Google Tasks and Slack to-dos), one at a time with no
+  rollback if one fails; if all of them did, the override is set to
   NULL and the marks cleared, otherwise the override is set to the date
   (`NO_DATE` to clear it) and every member is marked. `set_scheduled`
   does the same for scheduled dates (`EDIT_SCHEDULED`, and
   `Source::set_scheduled` returning true).
-  `set_title` renames a group of one item in its source if it can
+  `set_title` renames a group of one stored item (copies of a URL from
+  several sources count separately) in its source if it can
   (`RENAME`: Google Tasks), clearing the group's title, and changes its
   description if one is given (`SourceItem.editable_description`, the
   text to edit, e.g. a task's raw notes, which `description` may show
-  differently; the rename dialog only asks for it then); other groups,
+  differently; `title-dialog` asks for a description whenever the item is
+  renamed in its source, empty if it has none to edit); other groups,
   including any of several items, get the title instead. Items in groups
   of several are renamed in their source one at a time from
   `group-drawer`'s edit button (`PUT /api/items/{source}/{item}/title`,
@@ -234,8 +290,9 @@ frontend in `frontend/`. See README.md for features and configuration.
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)
   leaves the rest together; it can't split items sharing references.
   A joined group's state is merged, except that it keeps the scheduled
-  override of the group dropped on, so it stays in that group's section,
-  and its title if it has one.
+  override of the group dropped on, so a group the user scheduled stays in
+  its section (without one, the joined group is scheduled by its items, so
+  it can move), and its title if it has one.
   Pairs with URLs no longer stored are deleted when regrouping.
   Date changes are logged at `info`, to explain how a group got its dates:
   `replace_items` logs each item whose due or scheduled date changed
@@ -248,7 +305,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   groups its items were in. Joining and removing from a group are logged
   too, but not the dates they leave, nor `delete_source`.
 - `summaries.rs` — text written by an LLM (`[summaries]`: an
-  OpenAI-compatible chat completions URL and model; off when unset): titles
+  the base URL of an OpenAI-compatible API, to which `/chat/completions`
+  is added, and a model; no API key is sent; off when unset): titles
   for groups of several items, and item titles and descriptions. The
   `Summarizer` API (`group_title`, `item_title`, `item_description`) builds
   the whole request and looks its SHA-256 hash up in `generated`: a hit
@@ -257,7 +315,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   so the caller keeps its text). Anything changing the request (the
   item text, the instructions, the model) makes a new one. Entries unused
   for 24 hours (`KEEP`) are deleted at the end of each pass. A
-  background task subscribed to `Events` runs a pass after each event,
+  background task subscribed to `Events` runs a pass at startup and after
+  each event (one pass for a burst of them),
   asking for every summarizable item field, then every group of more than
   one member, one request at a time, and storing what differs from what's
   shown (`SourceUpdated` for items, `GroupStateChanged` for groups); hits
@@ -265,7 +324,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   next event retries.
   Group prompt lines come from `SourceItem.context`, a sentence each source
   writes saying why the item needs the user (stored in `items.context`),
-  falling back to kind, title and description; the system message is
+  falling back to kind, title and description (at most `MAX_ITEMS`, 20,
+  lines a group); the system message is
   `server/src/prompts/group_titles.txt`. `SourceItem.title`/`description`
   are `SummarizableString`s (`original`, `summarized` the source's fallback,
   `needs_summarizing` the source asking for it; plain text converts with
@@ -288,35 +348,52 @@ frontend in `frontend/`. See README.md for features and configuration.
   their `due_from` (requested), `created` or `modified`, as the source's
   settings choose, so items whose times fall on the same day there are due
   on the same day.
-- `scheduler.rs` — one polling task per source; `SourceHandle` forces
+- `scheduler.rs` — one polling task per source, fetching as soon as it
+  starts. After each fetch it resolves short links, looks up Drive files
+  and applies default due dates, in that order, then stores the items.
+  `SourceHandle` forces
   refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
-  stale, older than half the active interval (`wake_if_stale`,
+  stale, finished (even if it failed) longer ago than half the active
+  interval (`wake_if_stale`,
   `refresh_if_stale`: the activity ping after idle, and the dashboard's
   load through `POST /api/contexts/{c}/refresh?if_stale=true`). The refresh
   button, quick actions and account changes force. Dropping all handles
   stops the task (results of an in-flight fetch are discarded).
 - `activity.rs` — active/idle tracking from client pings.
-- `events.rs` — broadcast events streamed over SSE at `/api/events`. The
+- `events.rs` — broadcast events (`SourceUpdated`, `GroupStateChanged`,
+  `SettingsChanged`; kebab-case in JSON) streamed over SSE at `/api/events`. The
   streams end on `Workspace::shutdown` so graceful shutdown doesn't hang.
-- `api/` — HTTP routes (`items.rs`, `settings_api.rs`, `accounts_api.rs`
-  including the OAuth connect/callback redirects); also serves
+- `api/` — HTTP routes, all listed in `mod.rs` (`items.rs`, `settings_api.rs`, `accounts_api.rs`
+  including the OAuth connect/callback redirects). Errors are
+  `{"error": msg}` (`ApiError`: 400, 404, 409, 502 for a source's service
+  failing, 500), unknown `/api` paths included; mutations return 204.
+  There is no authentication. It also serves
   `static_dir` with SPA fallback (nothing when it's empty, as in
   development, where Vite serves the frontend on :8080 and proxies `/api`
   to the server on :8081).
 - `lib.rs` — `Workspace` ties config, db, events, the registry and the running
   sources together; `run`/`stop` start, restart and stop sources at runtime.
+  A stored source that can't be built at startup gets a failed status
+  rather than stopping the server.
   It is the seam for future per-user state.
 
 ## Frontend layout (`frontend/src`)
 
-- `api.ts` — typed API client; `store.ts` — state, SSE subscription, activity
-  pings; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs
+- `main.ts` — entry point: registers the icons and follows the system
+  light/dark preference (`wa-dark`).
+- `api.ts` — typed API client; `store.ts` — state, SSE subscription, and a
+  60 second tick while the page is visible that pings activity, reloads
+  the items (for snoozes that ended) and checks for a new build; kind and
+  section toggles are applied at once and rolled back if saving fails; `route.ts` — `/c/<context>[/snoozed]` and `/settings` URLs
   (`?switcher=hide` shows the context's name and icon instead of the
   context switcher; `app-shell` reads it on
   load and keeps it in the URLs it writes. Connecting a Google account
   returns to a plain `/settings`, so `settings-page` saves it in
   `sessionStorage` first and `app-shell` takes it back);
-  `format.ts` — date helpers. Due and scheduled dates are plain
+  `kinds.ts` — the item kinds (`ITEM_KINDS`: labels and icons) and the kind
+  filter (`visibleGroups`: a group shows if any of its items' kinds does);
+  `format.ts` — date helpers, the date menus' presets (`datePresets`,
+  `snoozePresets`, `duePresets`) and `linkify` for links in descriptions. Due and scheduled dates are plain
   `YYYY-MM-DD` strings, compared with today's local date (`localDate`) as
   strings; an item is overdue from the day after its due date
   (`isOverdue`), and due badges count whole days ("Due today", "Due in 5
@@ -333,11 +410,14 @@ frontend in `frontend/`. See README.md for features and configuration.
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
   dev); `settings-form.ts` — pure helpers for the settings forms.
-- `app-shell` lays the items view out as cards: the kind filter bar (shift
-  or middle click shows only that kind), then a "Today" card and an
-  "Everything else" card. Both titles are shown even when their card is
-  empty, so rows can be dragged onto them (`draggedGroup`): onto Today's
-  to schedule them for today, onto Everything else's for tomorrow. Titles show the item count and collapse or expand the
+- `app-shell` lays the items view out as cards: the header with the kind
+  filter bar below it (shift or middle click shows only that kind), then a
+  "Today" card and an "Everything else" card. While any group is listed
+  both titles are shown, even when their card is empty, so rows can be
+  dragged onto them (`draggedGroup`): onto Today's to schedule them for
+  today, onto Everything else's for tomorrow (only groups not already in
+  that section). With nothing to list there is one card with a message,
+  and the Snoozed view is one untitled card. Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
   When only one card has items, neither collapses and their titles
@@ -351,7 +431,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   those dates (in the Snoozed view only set dates show, they aren't
   controls, and when the group is snoozed until is beside Unsnooze), each opening its menu (`bottom-end`). Unset, they're quiet
   (`wa-tag.unset`: no fill, dashed border, quiet text): the scheduled one
-  is its `calendar_today` icon alone and the due one says "Set due date".
+  is its `calendar_today` icon alone and the due one its `target` icon
+  (`DUE_ICON`) and "Set due date".
   Set, the scheduled one shows the icon and `shortDate` ("Today",
   "Tomorrow", a weekday, else day and month, past dates included) and the
   due one is coloured by how soon it's due. The due date menu offers dates (Tomorrow, the
@@ -359,20 +440,32 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`date-dialog`'s `pickDate`; `pick` asks for a date and time, for
   snoozing). It has one clear item, "Clear
   due date", shown when the group has a due date; the scheduled date menu
-  works like it ("Clear scheduled date"). A group with several items has an
-  "N items" badge that opens `group-drawer`, a side drawer listing each
+  works like it, with "Today" first ("Clear scheduled date"). The Snooze
+  menu has presets, "Pick a date…" and "Forever". A group with several
+  items has an "N items" badge that opens `group-drawer` (a renamed group
+  of one has a "1 item" badge too, `showsDrawer`, but `app-shell` only
+  opens the drawer for two or more), a side drawer listing each
   item with its own due and scheduled dates and quick actions (and "Remove from group" for items with
   `manually_grouped`); its date badges show the item's own dates, when
-  set, and aren't controls. Rows are `draggable` outside the Snoozed view:
+  set, and aren't controls. Rows have a drag handle (`draggable`, the row is its drag
+  image) outside the Snoozed view:
   dropping one on another fires `join`. The dragged group is kept in a
   module variable, because drag data can't be read before the drop.
   `app-shell` keeps the open group's id and
   looks it up again after each reload. Rows are keyed by group id with
-  `repeat`, so state like an open menu stays with its group. Checkbox
+  `repeat`, so state like an open menu stays with its group. Rows and the
+  drawer don't call the API: they fire a composed `item-action` event
+  (`ItemActionEvent`) that `app-shell`'s `onItemAction` handles, and
+  `group-drawer` reuses `item-row`'s exported render helpers and styles.
+  Checkbox
   dropdown items would need `.checked=${live(..)}`, because choosing one
   ticks it inside Web Awesome without Lit knowing.
 - `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
-  `settings-page`, `context-dialog`, `source-dialog` (form generated from the
+  `title-dialog` (renaming a group or item, with its description when it's
+  renamed in its source), `create-item-dialog`,
+  `settings-page` (contexts, accounts, sources; it reopens the source
+  dialog after connecting a Google account from it, and shows a failed
+  connection's `?error=`), `context-dialog`, `source-dialog` (form generated from the
   source type's fields), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token
   entry).
@@ -390,10 +483,13 @@ frontend in `frontend/`. See README.md for features and configuration.
   its Escape.
 - `icons.ts` registers Material Symbols as Web Awesome's default icon library
   (served from node_modules in dev, copied to `dist/material-symbols` on build).
+  `parseIcon` reads the icon strings the server sends: `symbol:<name>` for
+  a Material Symbol, else a URL.
 - `frontend/public/` holds the logo (`tributary.svg`, a cleaned copy of
   `logo/tributary.svg`) and `favicon.ico` (16–64px, rendered from it with
   Inkscape). `styles.css` overrides Web Awesome's brand and neutral colour
-  scales with the logo's warm browns.
+  scales with the logo's warm browns, and defines the kind colours
+  (`--kind-*`).
 - Style: `let` everywhere except module-level constants (ESLint `prefer-const`
   is off for this reason); `==` unless coercion matters. Import with `.ts`
   extensions.
@@ -404,14 +500,19 @@ frontend in `frontend/`. See README.md for features and configuration.
   registers a `test` source type; `add_source(key, contexts)` creates one via
   the API and `source(key)` returns its controllable `TestSource`.
 - Real sources are tested by intercepting HTTP with wiremock (see
-  `tests/github.rs`); sources take a configurable API base URL for this.
-  `tests/google.rs` mocks Google's OAuth and Tasks endpoints end to end.
+  `tests/github.rs`, and `phabricator.rs`, `bugzilla.rs`, `slack.rs`);
+  sources take a configurable API base URL for this.
+  `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
+  endpoints end to end, and `tests/summaries.rs` the model. `tests/api.rs`
+  and `tests/settings.rs` cover the items and settings APIs.
 - Scheduler tests use real time with millisecond intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
-  January 2026; `common::start_with` takes TOML, e.g. a `[server]
-  timezone`.
+  January 2026; `common::start_with(toml, pool)` takes TOML, e.g. a
+  `[server] timezone`, and a database; `start_polling(active, idle)` just
+  polling intervals; `wait_for` waits for a condition.
 - Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch`,
-  fixtures, and `tooltipText`/`withTooltip` for finding controls by tooltip. Component tests `vi.mock` the Web Awesome component modules
+  fixtures, `tooltipText`/`withTooltip` for finding controls by tooltip, and
+  `dragEvent` for drag and drop. Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.
 
 ## Scope notes
@@ -429,7 +530,8 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`SourceItem.actions`, `Source::perform`, `POST
   /api/items/{source}/{item}/actions/{action}`, which refreshes the source
   before responding): Google Tasks "complete" and "delete", Gmail "mark-read",
-  "archive" and "unstar", and Phabricator's "Open in Lando" link.
+  "archive" and "unstar", Slack to-dos' "complete", and Phabricator's
+  "Open in Lando" link.
 - Sources do not have configurable icons; a source defines its icon and items
   may optionally override it.
 - Not built yet: a Google Docs/Sheets/Slides source for comments assigned to

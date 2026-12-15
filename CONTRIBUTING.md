@@ -1,0 +1,448 @@
+# Contributing to Tributary
+
+- [Getting started](#getting-started)
+- [Development practices](#development-practices)
+- [Testing](#testing)
+- [Continuous integration and the Docker image](#continuous-integration-and-the-docker-image)
+- [How it's put together](#how-its-put-together)
+- [Adding a source type](#adding-a-source-type)
+
+[CLAUDE.md](CLAUDE.md) is the detailed map of the code, module by module,
+with the reasons behind the less obvious decisions. It's written for coding
+agents but is the place to look (and to update) for how a particular module
+behaves.
+
+## Getting started
+
+The server is Rust (axum, tokio, sqlx/SQLite) in `server/`. The frontend is
+TypeScript with Lit and [Web Awesome](https://webawesome.com) components,
+using [Material Symbols](https://fonts.google.com/icons) for icons, in
+`frontend/`.
+
+Tools and tasks are managed by [mise](https://mise.jdx.dev): `mise install`
+installs the pinned Rust, Node, watchexec and Ollama, and `mise tasks` lists
+every task. The main ones:
+
+```sh
+mise run dev            # the server and Vite, restarted when their sources change, and Ollama
+mise run demo           # the same against a fresh database of stub items
+mise run test           # Rust and frontend tests (test:server, test:frontend)
+mise run lint           # rustfmt, clippy, tsc, eslint and prettier checks
+mise run fmt            # format everything
+mise run build          # frontend/dist and a release server binary
+```
+
+### Running in development
+
+`mise run dev` runs three things:
+
+- `dev:server`: the API on `127.0.0.1:8081`, reading `tributary.toml` if
+  there is one (copy `tributary.example.toml`; see
+  [INSTALL.md](INSTALL.md#configuration)). It sets `listen`, an empty
+  `static_dir` and `[summaries]` through environment variables, which
+  override the file.
+- `dev:frontend`: Vite on `:8080`, proxying `/api` to the server.
+- `dev:ollama`: Ollama on `:11434` with `llama3.2:3b`, pulled the first
+  time, which the dev server uses for
+  [summaries](INSTALL.md#group-summaries).
+
+Open `http://localhost:8080`, the same address as in production, so the
+Google OAuth redirect works unchanged. The server is restarted when its
+code, migrations or `tributary.toml` change, and Vite when its
+configuration or dependencies change (Vite reloads the app itself). Each
+task can be run alone, and `mise watch dev:server` or `mise watch
+dev:frontend` watches just one.
+
+`mise run demo` is for trying out layouts without real accounts. It runs
+the same servers against a database in `data/demo`, which is reset when it
+starts and then seeded through the API by `dev/demo.sh` with a "Demo"
+context holding one stub source of the items in `dev/demo-items.jq`. Server
+restarts keep the database. Browse `http://localhost:8080/c/demo`.
+
+### Running a build
+
+`mise run build` then `server/target/release/tributary` serves the
+dashboard on `:8080` with the default configuration, which finds the
+frontend in `frontend/dist` and keeps the database in `data/`.
+
+`mise run docker:build` builds the Docker image (skipped when none of its
+`sources` changed; `--force` builds anyway) and `mise run docker:run` runs
+it with `./tributary.toml` and `./data`.
+
+## Development practices
+
+- **Version control** is [jujutsu](https://jj-vcs.github.io/jj/) (`jj`),
+  colocated with git, so git works too.
+- **Before sending a change**, run `mise run lint` and `mise run test`; CI
+  runs both. `mise run fmt` fixes formatting. Clippy warnings are errors.
+- **Tests come with changes.** Server behaviour is tested through the API
+  in `server/tests/`, sources against mocked HTTP, and frontend modules and
+  components with Vitest (see [Testing](#testing)).
+- **Schema changes** are a new file in `server/migrations/` each. Never
+  edit an existing migration: they've already run on people's databases.
+  Timestamps are stored as epoch milliseconds and dates as `YYYY-MM-DD`
+  text.
+- **Rust** is pinned to 1.100 in both `mise.toml` and the `Dockerfile`;
+  keep them in step, and don't downgrade (older toolchains' release builds
+  fail on macOS 27).
+- **Frontend style**: `let` everywhere except module-level constants
+  (ESLint's `prefer-const` is off for this reason), `==` unless the coercion
+  matters, and imports with `.ts` extensions. Tooltips are `wa-tooltip`s
+  with `trigger="hover"`, not `title` attributes. Ask for confirmation with
+  `confirm-dialog`, not `window.confirm`.
+- **mise tasks**: keep a task's `sources` up to date when adding files it
+  depends on (`docker:build` lists everything the `Dockerfile` copies).
+- **Prompts** for the language model are in `server/src/prompts/`
+  (`group_titles.txt`, `title.txt`, `description.txt`). They're built into
+  the server with `include_str!`, so changes need a rebuild (`mise run dev`
+  restarts it), and changing one makes every text it wrote be written again.
+- **Documentation**: keep it in step with the code in the same change.
+  - [README.md](README.md) is a short introduction and should rarely need
+    changing: only for a new source type or a new headline feature.
+  - [INSTALL.md](INSTALL.md) is for people running Tributary:
+    configuration, accounts, each source type's settings and behaviour, and
+    how the dashboard behaves.
+  - This file covers how to work on the project and the contracts
+    contributors write against.
+  - [CLAUDE.md](CLAUDE.md) describes the code's layout and behaviour in
+    detail; update the module's entry when changing what it says.
+
+## Testing
+
+`mise run test` runs everything; `test:server` and `test:frontend` run one
+side.
+
+**Server.** Modules have unit tests beside their code, and integration
+tests in `server/tests/` drive the whole server through its API:
+
+- `common::start` starts a server on an in-memory database with a `test`
+  source type registered. `add_source(key, contexts)` creates a source of
+  it through the API and `source(key)` returns its controllable
+  `TestSource` (`set_items`, `set_error`, `fetches`, `performed`…).
+  `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
+  and `start_polling(active, idle)` polling intervals.
+- `common::time(day)` is an instant and `common::date(day)` a date, both in
+  January 2026. Query functions in `db.rs` take `now` explicitly, so tests
+  never depend on the clock.
+- Real sources are tested by intercepting their HTTP calls with wiremock
+  (`tests/github.rs`, `google.rs`, `phabricator.rs`, `bugzilla.rs`,
+  `slack.rs`), which is why every source takes a configurable API base URL.
+  `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
+  endpoints end to end, and `tests/summaries.rs` the language model.
+- Scheduler tests use real time with millisecond intervals;
+  `common::wait_for` waits for a condition.
+- Migrations that move data are tested by running the migrator up to the
+  one before (`migrator.run_to(n)`), adding rows, then running the rest
+  (see the tests in `db.rs`).
+
+**Frontend.** Tests are Vitest with happy-dom, beside the code as
+`*.test.ts`. `test-helpers.ts` has `mockFetch`, fixtures,
+`tooltipText`/`withTooltip` for finding controls by their tooltip, and
+`dragEvent` for drag and drop. Component tests `vi.mock` the Web Awesome
+component modules, because happy-dom lacks form-associated custom element
+support. The store takes its `EventSource` and page reload as options so
+tests can replace them.
+
+## Continuous integration and the Docker image
+
+CI (`.github/workflows/ci.yml`) runs `mise run lint` and `mise run test` on
+every push and pull request. On pushes to `main` a third job builds the
+Docker image alongside them, and once all three pass the image is pushed as
+`ghcr.io/<owner>/<repo>:latest`.
+
+The `Dockerfile` builds the frontend, then the server, then copies both
+into a slim Debian image. The server's dependencies are built with
+cargo-chef (a pinned version) in a layer of their own, keyed on
+`Cargo.toml` and `Cargo.lock`, so changes to the code alone reuse it. It's
+deliberately an ordinary layer rather than a `target` cache mount, because
+CI's `type=gha` cache stores layers, not cache mounts.
+
+## How it's put together
+
+### Server (`server/src`)
+
+`main.rs` loads the configuration (`config.rs`), opens the database
+(`db.rs`, which runs the migrations) and starts a `Workspace` (`lib.rs`),
+which ties everything together: the database, the events channel, the
+registry of source types and the running sources.
+
+- **Sources.** A source type (`sources/`) describes its settings and builds
+  sources from them. `scheduler.rs` runs one polling task per configured
+  source, which calls `Source::fetch` for the complete list of its items,
+  on the active or idle interval (`activity.rs` tracks which from the
+  browser's pings) or when woken. After a fetch it resolves shortened links
+  (`short_links.rs`), looks up the Drive files items refer to (`drive.rs`),
+  gives items without a due date their default (`due.rs`) and stores them,
+  replacing the source's previous items (`db::replace_items`). A failed
+  fetch keeps the previous items and records the error.
+- **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
+  connect by OAuth (`google.rs`), the others are added with a token.
+  `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
+  deadlines.
+- **Groups.** Items carry references to what they're about
+  (`sources/references.rs`), and `groups.rs` groups items across all
+  sources that share one, or that were joined by hand. The API lists
+  groups, not items, and the user's state (snooze, date overrides, title)
+  belongs to the group. An item's URL identifies it, so items from several
+  sources with the same URL are one item.
+- **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
+  `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
+  `due_from` and snoozes are instants. A group's date is the earliest of
+  its items', unless the user set one that some item's source couldn't
+  store, which becomes an override on the group. `db::list_groups` works
+  out each group's dates and sorts the list.
+- **Summaries** (`summaries.rs`) asks the language model for group titles
+  and item text in the background, remembering results by a hash of the
+  request.
+- **Settings** (`settings.rs`) are the contexts and sources, stored in
+  SQLite and changed at runtime; `Workspace::run`/`stop` start and stop
+  sources as they change.
+- **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
+  (502 when a source's service failed). Changes are broadcast (`events.rs`)
+  and streamed to browsers over SSE at `/api/events` as `source-updated`,
+  `group-state-changed` and `settings-changed`. The routes are all listed
+  in `api/mod.rs`. In production the server also serves the built frontend
+  from `static_dir`, falling back to `index.html` for the app's URLs.
+
+There is no authentication and one user: `Workspace` is the seam where
+per-user state would go.
+
+### Frontend (`frontend/src`)
+
+A single page app of Lit components with no framework beyond that.
+
+- `api.ts` is the typed API client and `store.ts` the state: it loads the
+  current context's groups, subscribes to the event stream, pings activity
+  and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]` and
+  `/settings`.
+- `components/app-shell.ts` is the page: the header and kind filter, the
+  Today and Everything else sections of `item-row`s (one per group), the
+  `group-drawer`, and the dialogs. Rows and the drawer don't call the API;
+  they fire an `item-action` event that `app-shell` handles.
+- `components/settings-page.ts` manages contexts, accounts and sources.
+  `source-dialog` builds its form from the source type's fields, so a new
+  source type needs no frontend code.
+- Pure logic lives in modules of its own so it can be tested without
+  components: `format.ts` (dates and presets), `today.ts` (which groups are
+  today's), `groups.ts` (a group's title and references), `kinds.ts` (the
+  kind filter), `settings-form.ts`.
+- Icons are `symbol:<name>` for a Material Symbol or a URL throughout
+  (`icons.ts` `parseIcon`). `styles.css` sets the theme: Web Awesome's
+  colour scales overridden with the logo's browns, and the kind colours.
+
+## Adding a source type
+
+Sources implement the `Source` trait in `server/src/sources/mod.rs`. Only
+two methods are required:
+
+```rust
+#[async_trait]
+pub trait Source: Send + Sync {
+    /// URL, or `symbol:<name>` for a Material Symbol.
+    fn icon(&self) -> String;
+    /// The complete current list of items.
+    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError>;
+    // Optional: capabilities, google_account, perform, set_due,
+    // set_scheduled, rename, create.
+}
+```
+
+### Steps
+
+1. Add a module under `server/src/sources/` with a `Deserialize` config struct
+   and the `Source` implementation.
+2. Describe the type with a `SourceType`: an id, a display name, its settings
+   as a list of `Field`s (key, label, kind, required, placeholder, help, and
+   `shown_when` to show one only while another field has a given value), and
+   a function building the source from its JSON config. The settings page
+   builds its form from the fields, so no frontend changes are needed.
+   Required fields are checked before the build function is called. See
+   `github::source_type()`. Field kinds are:
+   - `text`, `url` and `secret` (write-only) inputs.
+   - `account`: a connected account of the field's `provider`. Optional ones
+     offer "No account". At fetch time get the account's token from the
+     `SourceContext`'s `accounts`: `access_token` for Google accounts
+     (declare the OAuth scopes the source needs with `with_scope`), `token`
+     for the others. When the service rejects a token, call
+     `accounts.mark_revoked` so the account shows as needing reconnecting.
+   - `select`: a dropdown whose options come from the function given to
+     `with_options`, which gets the rest of the config (e.g. the chosen
+     account). See `google_tasks::source_type()`.
+3. Give the type an icon for the "Add source" menu with
+   `SourceType::with_icon`, usually the same as its sources' `icon`.
+4. Register it in `Registry::builtin()`. (`SourceType::unlisted` keeps a
+   type out of the settings page, as the stub type used by tests and the
+   demo is.)
+5. Test it by intercepting its HTTP calls with wiremock (see
+   `server/tests/github.rs`). Give the source a configurable API base URL so
+   tests can point it at the mock server.
+
+Also remember:
+
+- The source type ids test (`lists_offered_source_types` in
+  `server/tests/settings.rs`) lists every registered type in registry order;
+  add the new one.
+- For a Google source, add its API URL to `GoogleConfig` in
+  `server/src/config.rs` (like `gmail_api_url`) and set it in
+  `server/tests/google.rs`'s test config. OAuth scopes are asked of every
+  account of the provider, so a new scope makes every existing Google
+  account show "Needs reconnecting" until it's connected again.
+- Document it: the source list in README.md, a section under "Sources" in
+  INSTALL.md, and the module in CLAUDE.md's server layout.
+- If it needs a new kind of account:
+  - Add a provider constant in `server/src/accounts.rs`.
+  - Add a `ProviderInfo` in `list_providers` in
+    `server/src/api/accounts_api.rs` (`token_hint` says how to get a token,
+    `api_url_placeholder` is the default API URL, and `workspace_id_hint`
+    asks for a workspace id).
+  - For token providers, add an add-account handler that validates the
+    token (usually through `save_token_account`) and route it in
+    `server/src/api/mod.rs` as `/accounts/<provider>`.
+  - Describe the account in INSTALL.md under "Accounts".
+  - The settings page's token dialog needs no changes: without an
+    `api_url_placeholder` it simply requires the API URL.
+
+### Fetching
+
+`fetch` returns every item the source currently has; items it no longer
+returns are dropped. When it makes a request per item, run them
+concurrently but at most `ITEM_REQUESTS` (8) at once, with
+`stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
+items, not references: borrowed ones fail to compile inside `async_trait`
+with "FnOnce is not general enough".
+
+`SourceContext` also gives sources the server's `timezone`, for services
+that print local times, and `wants_due_from` (see
+[Default due dates](#default-due-dates)).
+
+### Items
+
+Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
+`Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
+`description`, `due` (a `NaiveDate`), `scheduled` (the `NaiveDate` the user
+means to work on it), `icon` (used instead of the source's icon) and
+`actions`. An item's `id` should contain whatever `perform` and the other
+methods need, e.g. `list/task` for Google Tasks.
+
+An item's `url` identifies it, so it must be unique to that item: the
+dashboard shows items with the same URL from several sources once, and
+they are always in the same group. Use the item's canonical URL, so that
+every source finds the same item at the same URL. If an item has no URL of
+its own, make one unique to it, e.g. by adding a fragment with its id to a
+generic page's URL (as Google Tasks does). To link somewhere other than the
+`url`, set `link`: Google items link through Google's account chooser
+(`google::account_chooser`) so they open as the right account.
+
+### Quick actions
+
+Each quick action in `actions` has an `id` passed to `Source::perform`, a
+`label` and an `icon`; the dashboard refreshes the source after performing
+one. A quick action with a `url` is a link instead: the dashboard opens it
+in a new tab and `perform` isn't called.
+
+### Capabilities
+
+Declare what else a type's sources can do with
+`SourceType::with_capabilities`:
+
+- `EDIT_DUE`: `Source::set_due` changes due dates in the source, rather
+  than the dashboard overriding them. Dates passed to sources are always
+  plain dates.
+- `EDIT_SCHEDULED`: `Source::set_scheduled`, likewise for scheduled dates.
+  It returns false for an item that can't store one (e.g. an assigned
+  Google task), which then gets the override.
+- `CREATE`: `Source::create` makes an item, with an optional description,
+  due date and scheduled date.
+- `RENAME`: `Source::rename` changes an item's title, and its description
+  when given. Set `SourceItem::editable_description` to the text the user
+  edits, which `description` may show differently.
+
+A source can do less than its type, e.g. because of its settings, by
+returning its own from `Source::capabilities` (Slack sources showing saved
+messages can't change due dates, but those showing to-dos can).
+
+### Default due dates
+
+Default due dates can count from items' `created` and `modified` times
+(declare `SourceType::without_created` if items never have a `created`).
+To also offer a source specific time, describe it with
+`SourceType::with_requested` and set items' `due_from`;
+`SourceContext::wants_due_from` says whether a default due date counts from
+it, so costly lookups can be skipped otherwise.
+
+### Text for the model
+
+`title` and `description` are `SummarizableString`s. Plain text converts
+with `.into()`. When a source can't show useful text itself, use
+`SummarizableString::summarize(original, fallback)`: with
+[`[summaries]`](INSTALL.md#group-summaries) set, the model writes the text
+shown from `original` (e.g. a whole email, cut to 2000 characters), told
+the item's source type, kind and original title and description, and
+`fallback` is shown until then. The model's text is shown across fetches,
+and written again when any of that changes.
+
+Set `context` to a sentence saying why the item needs the user, naming it
+and what they have to do, e.g. `The user has to answer a needinfo request
+from alice on bug 123 "Crash on start".` It's what the model writing group
+summaries is told about the item; without it, the model gets only the
+item's kind, title and description. A group's summary is made again when
+what the model is told about its items changes, so leave out details that
+change often.
+
+### References
+
+An item's `references` name what it's about, starting with itself: every
+item's first reference is to itself, usually by the service's unique id
+for it, and rows never show it. Items sharing any reference are grouped,
+transitively, and each row lists its references. A reference is a `source`
+and an `id`, e.g. `bugzilla` and `263547`. `Reference::name`,
+`Reference::url` and `Reference::icon` turn known ones into a readable
+name, a link and their service's icon ("Bug 263547", its `show_bug.cgi`
+URL and Bugzilla's icon), shown as a badge; rows leave out references
+without a name.
+
+Use the helpers in `server/src/sources/references.rs`:
+
+- `bugzilla` (id `<id>`) and `phab` (id `D<id>`). These always name
+  Mozilla's Bugzilla and Phabricator, whichever instance the account is on.
+- `github_issue` and `github_pr` (id `<owner>/<repo>#<number>`).
+- `google_drive`: a Doc, Sheet, Slides or other Drive file, by its file
+  id. Drive files' names and icons are looked up after each fetch
+  (`server/src/drive.rs`), with the source's Google account first
+  (`Source::google_account`) and then any other.
+- `slack_message` (id `<channel>/<ts>`, linked through `app.slack.com`) and
+  `slack_channel` (id the channel's).
+- `gmail_thread`, `google_task` and `slack_todo`: ids the API's, without a
+  name, as nothing links to them. They're only for the items themselves.
+- `web`: any other web link, id the URL without its fragment, shown as its
+  hostname with the site's `/favicon.ico`, or a generic icon if that fails
+  to load. A published Google Form's is "Google Form" with the Forms icon.
+
+`references::in_text` finds them as links in free text, converting links to
+the same id whatever their form (`bugzil.la` links; a Slack message's on
+any workspace's host or the app's, with or without a reply's `thread_ts`),
+and `references::known_in_text` all but `web` ones, for text with too many
+links to show (emails). Links to link shorteners (bit.ly, mzl.la, forms.gle
+and others, `references::SHORTENERS`) are resolved after each fetch
+(`server/src/short_links.rs`) to where they lead, so they match other links
+there; `known_in_text` keeps them only if they lead to a known place.
+
+What the current sources reference:
+
+- Bugzilla bugs reference themselves.
+- Phabricator revisions reference themselves and their bug (Mozilla's bug
+  field, or a title starting "Bug N"). A leading "Bug N", and any
+  punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
+- GitHub issues and pull requests reference themselves; pull requests also
+  reference the issues they close ("Fixes #12").
+- Google tasks reference themselves and any links (Bugzilla, Phabricator,
+  GitHub, Drive, Slack or other web links) in their title or notes, and a
+  task assigned in a Doc references the Doc. Notes that are only links
+  (`references::only_links`) aren't shown as the description, since the
+  references show them.
+- Gmail conversations reference themselves and any links to known places
+  (not other web links: emails have too many, tracking, unsubscribe and so
+  on) in their subject or in any message's body.
+- Slack messages reference themselves and any links in their text. Slack
+  to-dos that aren't messages (reminders) reference themselves
+  (`slack_todo`) and any links in their title.

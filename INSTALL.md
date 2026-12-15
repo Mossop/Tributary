@@ -1,0 +1,420 @@
+# Installing and configuring Tributary
+
+- [Running with Docker](#running-with-docker)
+- [Configuration](#configuration)
+- [Group summaries](#group-summaries)
+- [Accounts](#accounts)
+- [Sources](#sources)
+- [Using the dashboard](#using-the-dashboard)
+
+## Running with Docker
+
+Every push to `main` that passes CI publishes an image as
+`ghcr.io/mossop/tributary:latest`:
+
+```sh
+docker run -d --name tributary \
+  -p 8080:8080 \
+  -v tributary-data:/data \
+  -v "$PWD/tributary.toml:/config/tributary.toml:ro" \
+  ghcr.io/mossop/tributary:latest
+```
+
+Then open `http://localhost:8080`. On first run there is a single "Default"
+context and no sources: add accounts and sources on the settings page (the
+gear button).
+
+- The database is kept in the `/data` volume. It holds everything set up in
+  the dashboard (contexts, accounts, sources and the state of your items),
+  so keep it.
+- The config file at `/config/tributary.toml` is optional; leave that mount
+  out to run with the defaults, or set values with `-e TRIBUTARY_…`
+  environment variables instead (see [Configuration](#configuration)). The
+  image already sets the database path and the frontend directory, so don't
+  set `database` or `static_dir`.
+- The server listens on port 8080 in the container.
+
+To build the image yourself, run `docker build -t tributary .` in a
+checkout. To run without Docker, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Tributary has no login.** Anyone who can reach it can see your items and
+act on them through your accounts, so only expose it on a network you
+trust, or put it behind a reverse proxy that authenticates. Account tokens
+and secret source settings are stored in the database in plain text. They
+are never sent back to the browser; leave a secret field blank when editing
+to keep the saved value.
+
+## Configuration
+
+Only server settings live in configuration; contexts, accounts and sources
+are stored in the database and managed on the settings page. The config
+file is optional. It's `tributary.toml` in the current directory unless
+`--config` (`-c`) names another, and
+[`tributary.example.toml`](tributary.example.toml) is a starting point. Any
+value can be set or overridden with an environment variable prefixed
+`TRIBUTARY_`, with `__` between nested keys, e.g.
+`TRIBUTARY_SERVER__LISTEN=127.0.0.1:9000`.
+
+```toml
+[server]                        # all optional
+listen = "0.0.0.0:8080"
+database = "data/tributary.sqlite"
+static_dir = "frontend/dist"        # empty to serve only the API
+public_url = "https://dash.example"  # where the dashboard is reached; see Google accounts
+timezone = "Europe/London"      # IANA time zone for dates; UTC when unset
+
+[polling]                       # all optional; applies to every source
+active = "5m"                   # while the dashboard is in use
+idle = "30m"                    # while it is idle
+active_timeout = "5m"           # idle after this long with no client activity
+
+[google]                        # needed to connect Google accounts
+client_id = "…apps.googleusercontent.com"
+client_secret = "…"             # or set TRIBUTARY_GOOGLE__CLIENT_SECRET
+
+[summaries]                     # optional; text written by an LLM
+url = "http://localhost:11434/v1"  # the base URL of an OpenAI-compatible API
+model = "llama3.2:3b"
+```
+
+Set `timezone` to your own time zone: it decides which day an item's
+[default due date](#default-due-dates) counts from, and how the times Slack
+prints for to-dos are read.
+
+The server logs to standard output at `info`; set `RUST_LOG` (e.g.
+`RUST_LOG=debug`) to change the level. Date changes are logged at `info`,
+which explains how a group came by its due or scheduled date.
+
+## Group summaries
+
+With `[summaries]` set, a group of several items is titled with a short
+summary of what they're about, written by a language model, instead of its
+lead's title. Each item is described to the model by why it needs you (e.g.
+a needinfo request on a bug, a revision ready to land). A title you give a
+group is shown instead.
+
+The model also writes item titles and descriptions where a source can't
+show a useful one itself: a Gmail conversation's description, from its
+latest message, and the title of a Slack message longer than its first line.
+
+Text is written in the background, so groups show their lead's title, and
+items the source's text, until it's ready. It's written again whenever
+anything the model is told changes (the items, the instructions or the
+model), with the previous text shown meanwhile. What the model wrote is
+kept for a day after it was last needed, so the same request isn't made
+twice.
+
+The model is served by any OpenAI-compatible chat completions API that
+needs no API key, such as [Ollama](https://ollama.com) or llama.cpp's
+`llama-server`; `url` is its base URL, to which `/chat/completions` is
+added. A small model running on the CPU is enough: Llama 3.2 3B (`ollama
+pull llama3.2:3b`) takes a few seconds a group; `gemma3:1b` or
+`qwen2.5:1.5b` are quicker.
+
+## Accounts
+
+Sources reach their services through accounts, added in the Accounts
+section of the settings page. One account can be shared by many sources,
+and an account that sources use can't be removed. If a service stops
+accepting an account's token or access, the account is marked as needing
+reconnecting and a dot appears on the settings button: use Reconnect to
+give it a new token or connect it again.
+
+### GitHub
+
+Add the account ("Add account" → GitHub) with a
+[personal access token](https://github.com/settings/tokens). For private
+repositories a classic token needs the `repo` scope, and `read:org` to see
+which teams were asked for reviews; for organisations that use SSO, also
+authorize the token for them ("Configure SSO" on the token); results from
+organisations it isn't authorized for are left out. For GitHub Enterprise,
+give its API URL, e.g. `https://github.example.com/api/v3`. The account is
+named after the token's GitHub login.
+
+GitHub uses tokens rather than an OAuth "connect" flow because OAuth apps
+can't read private repositories without write access to all of them either,
+need an app registered on every GitHub host, and are blocked by
+organisations that restrict third-party apps until an owner approves them.
+
+### Phabricator
+
+Add the account ("Add account" → Phabricator) with a Conduit API token: in
+Phabricator, open your settings, then Conduit API Tokens, and generate one.
+The account is named after your Phabricator username. It defaults to
+Mozilla's Phabricator; give an API URL (e.g.
+`https://phabricator.example.com/api`) for another instance.
+
+### Bugzilla
+
+Add the account ("Add account" → Bugzilla) with an API key: in Bugzilla,
+open Preferences, then API Keys, and generate one. The account is named
+after your Bugzilla login. It defaults to Mozilla's Bugzilla; give its URL
+(e.g. `https://bugzilla.example.com`) for another instance.
+
+### Slack
+
+Slack sources reach Slack through an MCP gateway offering Slack's MCP tools,
+such as Runlayer, rather than a Slack app, since workspaces may not allow
+adding one. Add the account ("Add account" → Slack) with a personal access
+token for the gateway and its Slack MCP server URL as the API URL; the
+server must offer Slack's search tool. The account is named after your
+Slack handle. Optionally give your workspace ID, the ID in your to-dos
+page's URL (`https://app.slack.com/client/<ID>/to-dos`): none of Slack's MCP
+tools give it, and reminders need it to link to that page. The gateway's
+tools are meant for agents, so check that polling them is allowed.
+
+### Google
+
+Google accounts are connected by signing in to Google, which needs an OAuth
+client of your own:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a
+   project and enable the APIs for the sources you'll use (the Google Tasks
+   API and the Google Tasks MCP API, which changes tasks' deadlines, and the
+   Gmail API), and the Google Drive API, which names the Docs and other
+   Drive files items link to. Changes to the project can take a while to
+   apply.
+2. Configure the OAuth consent screen. Choose the user type with the
+   7-day limit below in mind; while an External app is in testing, add
+   yourself as a test user.
+3. Create an OAuth client ID of type "Web application" with the authorised
+   redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
+   `http://localhost:8080/api/oauth/google/callback`. Google only allows
+   plain `http` for `localhost`; anywhere else needs `https`. Register
+   each address you reach the dashboard at. For Google Tasks, tick "Use
+   this client for an AI-powered agent", as Google's Tasks MCP server
+   setup asks.
+4. Put the client ID and secret in `[google]`.
+
+The redirect goes back to the address the browser was on when it started
+connecting, taken from the request's `Host` header, or from
+`X-Forwarded-Host` and `X-Forwarded-Proto` behind a reverse proxy (plain
+`http` is assumed without the latter). Set `public_url` in `[server]` to
+always use one address instead, e.g. if your proxy doesn't send those
+headers.
+
+Then use "Connect Google account" in the Accounts section of settings.
+
+Every account is asked for the access all of the Google source types need:
+read and write access to Google Tasks, `gmail.modify` for Gmail (which
+Google treats as a restricted scope) and `drive.metadata.readonly`, to name
+the Docs, Sheets and other Drive files that items link to. If an account's
+access is revoked or expires, or a later version of Tributary needs more
+access, the account is marked as needing reconnecting.
+
+#### Staying connected past 7 days
+
+Google expires the access it grants an External app in testing after 7
+days, so its accounts need reconnecting every week. To avoid that, either:
+
+- **Make the app Internal**, if your accounts belong to a Google Workspace
+  organisation and the Cloud project is in it. Internal apps need no
+  verification, don't expire after 7 days and show no warnings, but only
+  accounts in the organisation can connect. Your Workspace admin may need
+  to allow creating the OAuth client or the access it asks for.
+- **Publish the External app** ("Publish app" on the consent screen, moving
+  it to production). The Gmail and Drive metadata scopes are restricted and
+  the Tasks scope sensitive, so Google wants the app verified, but for
+  personal use you can skip that: connecting shows "Google hasn't verified
+  this app", which you get past with Advanced, then "Go to … (unsafe)".
+  Unverified apps are limited to 100 users.
+
+Either way, connect each account again afterwards: access granted while the
+app was in testing still expires after 7 days.
+
+## Sources
+
+Sources are added in the Sources section of the settings page. Every source
+has a name, the contexts it's shown in and, optionally, a
+[default due date](#default-due-dates). A source that fails to update shows
+its error on its entry (and a dot on the settings button), and keeps the
+items it had. Each source type adds its own settings:
+
+### GitHub search
+
+A GitHub account and a search query (e.g. `is:open is:pr author:@me`).
+Shows up to 100 results, most recently updated first unless the query has a
+`sort:` of its own. Issues are issues, your pull requests patches and other
+people's reviews.
+
+### Google Tasks
+
+A Google account and a task list, or all lists. Shows incomplete tasks;
+with all lists, each task's description starts with its list's name.
+
+- Tasks are due on their deadline and scheduled for their date. Setting or
+  clearing a task's due date on the dashboard changes its deadline, and its
+  scheduled date its date.
+- Tasks assigned from a Google Doc or Chat space are included too. They
+  can't have deadlines, so they're due on their date instead and aren't
+  scheduled (scheduling them on the dashboard is kept there), and they open
+  where they were assigned.
+- Tasks have "Mark complete" and "Delete" quick actions.
+- Tasks can be created from the dashboard (the `+` button), into the
+  source's list, or your default list when it shows every list, and renamed
+  there, description included.
+
+### Gmail
+
+A Google account and any Gmail search (e.g. `is:unread in:inbox`). Shows up
+to 100 matching conversations as tasks, titled by the first message's
+subject and described by the latest message (written by the model with
+[`[summaries]`](#group-summaries) set). Conversations with an unread
+message have a "Mark as read" quick action, those in the inbox an "Archive"
+one and starred ones an "Unstar" one, all applying to the whole
+conversation; a conversation that no longer matches the search after one
+(e.g. `is:unread` after marking it read) drops off the list.
+
+### Phabricator
+
+A Phabricator account and which patches to show:
+
+- **Patches to review**: revisions needing review where review is asked of
+  you, or of a group you're in. Revisions you've already accepted or
+  requested changes on are left out until they're updated. A group's request
+  is ignored when another member of that group is a reviewer themselves (and
+  hasn't resigned). Your own revisions are left out.
+- **Patches to work on**: your revisions that are drafts, need revision or
+  have changes planned.
+- **Patches ready to land**: your accepted revisions. On Mozilla's
+  Phabricator each has an "Open in Lando" quick action. Lando has no API to
+  tell whether a revision is already queued for landing, so queued revisions
+  stay listed until they land and Phabricator closes them.
+
+### Bugzilla
+
+A Bugzilla account and what to show:
+
+- **Bugs assigned to me**: your open bugs. Choosing a Phabricator account
+  under "Leave out bugs with my patches" leaves out bugs with a revision by
+  that account that isn't abandoned (who wrote it is checked in
+  Phabricator, since a Bugzilla attachment keeps its original creator).
+- **Requests: _flag_**: bugs with that flag (e.g. needinfo) requested of you,
+  whether on the bug or on one of its attachments (except obsolete ones),
+  including closed bugs. Each item says who asked and is dated by when you
+  were asked. The flags offered are needinfo plus any requested of you
+  recently. **Requests: any flag** lists every request of you.
+
+### Slack
+
+A Slack account and what to show:
+
+- **Saved messages**, from every channel and DM you can see, newest first
+  (up to 100). Each item is the message's first line (or with
+  [`[summaries]`](#group-summaries) set, a title the model writes from the
+  whole message when there's more), links to it in Slack, and is dated by
+  when it was sent.
+- **To-dos**: your pending and snoozed Slack to-dos, with their due dates.
+  Changing a to-do's due date on the dashboard changes it in Slack (due at
+  9am on that date in your Slack time zone), and "Mark complete" completes
+  it. A to-do for a message shows the message as saved messages do, and a
+  reminder you created shows its title and links to your to-dos page if the
+  account has a workspace ID; without one, reminders are left out.
+  Salesforce tasks are left out. Slack prints to-dos' times in your Slack
+  time zone, so set `[server] timezone` to the same zone for their creation
+  times to be read correctly.
+
+The gateway's results are text written for agents, which Tributary parses;
+results it can't parse are skipped and logged.
+
+### Default due dates
+
+Any source can give items without a due date one, a number of days
+(optionally business days, Monday to Friday) after the date of one of the
+item's times, chosen in the source's settings. The date is the one in
+`[server] timezone`, so items whose times fall on the same day there are due
+on the same day:
+
+- **Creation** or **last change**. Google Tasks doesn't say when tasks were
+  created, so it only offers last change.
+- **Request**, for some sources:
+  - GitHub: when your review of a pull request was last requested (or a
+    team's, if not yours).
+  - Phabricator: when review was last asked of you or your group (being
+    added, the author requesting review again, or a new diff after you
+    reviewed an older one) for patches to review; when the patch was
+    accepted for patches ready to land.
+  - Bugzilla: when the request was made, for requests.
+
+Items without the chosen time (e.g. GitHub issues when counting from
+review requests) get no default due date. Working out the requested time
+costs Phabricator a request per item and makes GitHub's search slower, so
+it's only done when counting from it. A due date you set on the dashboard
+replaces a default one as it does a source's (see
+[Dates](#dates)).
+
+## Using the dashboard
+
+### Contexts
+
+Each context has its own URL, `/c/<context>`, and a switcher in the header
+moves between them. Add `?switcher=hide` to the URL to show the context's
+name instead of the switcher, e.g. for a tab kept on one context. Contexts
+are added, renamed and removed on the settings page.
+
+### The list
+
+Items are sorted by the later of their due and scheduled dates (or the one
+they have), earliest first, so overdue ones come first (longest overdue
+first), then the rest of those with a date (soonest first), followed by
+those with neither, most recently changed first.
+
+**Today's items** are in a section above the rest: those scheduled for
+today or earlier, and those without a scheduled date that are due today or
+overdue (default due dates included). An item scheduled for a later day
+isn't one of today's, even if it's overdue. Each section's title shows how
+many items it holds and collapses or expands it; each context remembers
+which are collapsed, and when only one section has items it's never
+collapsed.
+
+The buttons above the list show or hide each kind of item (shift or middle
+click one to show only that kind); each context remembers its choice.
+
+### Dates
+
+Each row ends with a scheduled date badge and a due date badge, quiet with
+a dashed outline until the item has that date. Each opens a menu of dates
+(tomorrow, the weekend, next week or a picked date, and today for the
+scheduled date) and a way to clear the date. Dragging a row by its handle onto the Today section's title
+schedules it for today, and onto the Everything else title for tomorrow.
+
+### Groups
+
+Items that refer to the same thing (a bug, a revision, a pull request, a
+Google Doc, a Slack message, a web page…) are grouped into one row. It
+shows its lead, a task if the group has one, or else an issue, then a
+patch, then a review, with links to what its items have in common. Its "N
+items" badge opens a side drawer listing each item with its own dates and
+quick actions.
+
+Snoozing, due dates and scheduled dates apply to the whole group. It's due
+on the earliest of its items' due dates and scheduled for the earliest of
+their scheduled dates. Setting or clearing a group's date changes it in the
+sources that can store it (Google Tasks, and Slack to-dos for due dates).
+If any of its items can't, the group gets your date instead, and the dates
+its items had then are ignored: it's due (or scheduled) on your date, or on
+the date of an item that is earlier and has joined the group or changed
+since. After clearing a date, only items joining the group bring one back.
+
+Items that are related but don't refer to each other can be grouped by
+hand, by dragging one row's handle onto another row; the group keeps a
+scheduled date you gave the row dropped on. The drawer's "Remove from
+group" button takes such an item out again.
+
+A row can be renamed. An item on its own is renamed in its source if the
+source can (Google Tasks); otherwise, and for groups, the title is kept on
+the dashboard.
+
+### Snoozing
+
+Snoozed items are hidden until a date and time, or forever. The Snoozed
+view (`/c/<context>/snoozed`) lists them and lets you unsnooze them.
+Snoozing leaves the scheduled date alone.
+
+### Refreshing
+
+Sources are polled on the `[polling]` schedule. Opening a context refreshes
+those of its sources not fetched within half the active polling interval,
+as coming back to the dashboard after it was idle does for every source,
+and the refresh button refreshes all of the context's sources. A source is
+also refreshed after a quick action, or creating or renaming an item in it.
