@@ -1081,13 +1081,13 @@ export class ItemRow extends LitElement {
   }
 
   /** Whether the row opens the group's items in the drawer, rather than
-   * being the lead itself: when it has several, or has been renamed. */
+   * being the lead itself: when it has several. */
   private get showsDrawer() {
-    return this.group.items.length > 1 || this.group.title != null;
+    return this.group.items.length > 1;
   }
 
   /** A badge showing how many items the group has, with their kinds'
-   * icons, opening them all. Nothing for an unrenamed group of one. */
+   * icons, opening them all. Nothing for a group of one. */
   private renderMembers() {
     let { items } = this.group;
     if (!this.showsDrawer) {
@@ -1096,7 +1096,6 @@ export class ItemRow extends LitElement {
     let kinds = ITEM_KINDS.filter(({ kind }) =>
       items.some((item) => item.kind == kind),
     );
-    let one = items.length == 1;
     return html`<button
         id="members"
         class="members"
@@ -1111,7 +1110,7 @@ export class ItemRow extends LitElement {
                   style="color: var(--kind-${kind})"
                 ></wa-icon>`,
             )}
-            ${items.length} ${one ? "item" : "items"}
+            ${items.length} items
           </span>
         </wa-tag>
       </button>
@@ -1119,7 +1118,7 @@ export class ItemRow extends LitElement {
         trigger="hover"
         for="members"
         show-delay=${CONTROL_TOOLTIP_DELAY}
-        >${one ? "Show the item" : `Show all ${items.length} items`}</wa-tooltip
+        >Show all ${items.length} items</wa-tooltip
       >`;
   }
 
@@ -1187,7 +1186,7 @@ export class ItemRow extends LitElement {
             </div>
             ${
               // Only an item shown as itself has its description; a group's
-              // items, or a renamed one, show theirs in the drawer.
+              // items show theirs in the drawer.
               this.showsDrawer ? nothing : renderDescription(lead)
             }
           </div>

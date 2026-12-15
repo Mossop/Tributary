@@ -442,9 +442,8 @@ Remove what a change makes untrue as well as adding what's new.
   due date", shown when the group has a due date; the scheduled date menu
   works like it, with "Today" first ("Clear scheduled date"). The Snooze
   menu has presets, "Pick a date…" and "Forever". A group with several
-  items has an "N items" badge that opens `group-drawer` (a renamed group
-  of one has a "1 item" badge too, `showsDrawer`, but `app-shell` only
-  opens the drawer for two or more), a side drawer listing each
+  items has an "N items" badge that opens `group-drawer` (a group of one
+  is shown as its item even when renamed, with the new title), a side drawer listing each
   item with its own due and scheduled dates and quick actions (and "Remove from group" for items with
   `manually_grouped`); its date badges show the item's own dates, when
   set, and aren't controls. Rows have a drag handle (`draggable`, the row is its drag

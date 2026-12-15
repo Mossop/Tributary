@@ -308,15 +308,20 @@ describe("item-row", () => {
     expect(title(row)).toBe("Mine");
   });
 
-  it("shows a renamed item's original in the drawer, not its description", async () => {
-    let row = await render({ group: { title: "Renamed" } });
-    let actions = listen(row);
-    expect(row.shadowRoot!.querySelector(".description")).toBeNull();
-    let badge = row.shadowRoot!.querySelector<HTMLElement>("button.members")!;
-    expect(tooltipText(badge)).toBe("Show the item");
-    expect(badge.textContent!.trim()).toBe("1 item");
-    badge.click();
-    expect(actions).toEqual([{ action: "open-group", group: row.group }]);
+  it("shows a renamed item as itself, with its new title", async () => {
+    let row = await render({
+      item: makeItem({ description: "About it" }),
+      group: { title: "Renamed" },
+    });
+    let root = row.shadowRoot!;
+    expect(root.querySelector("a.title")!.textContent).toBe("Renamed");
+    expect(root.querySelector(".description")!.textContent).toContain(
+      "About it",
+    );
+    expect(root.querySelector("button.members")).toBeNull();
+    expect(root.querySelector("wa-icon.icon")!.getAttribute("name")).not.toBe(
+      "stacks",
+    );
   });
 
   it("fires rename from the title's button", async () => {
@@ -465,12 +470,6 @@ describe("item-row", () => {
     ).toBe("stacks");
     expect(row.shadowRoot!.querySelector("img")).toBeNull();
     expect(row.shadowRoot!.querySelector(".title-icon")).toBeNull();
-
-    // A renamed item is shown as a group too.
-    row = await render({ group: { title: "Renamed" } });
-    expect(
-      row.shadowRoot!.querySelector("wa-icon.icon")!.getAttribute("name"),
-    ).toBe("stacks");
   });
 
   it("marks groups overdue from the day after their due date", async () => {
