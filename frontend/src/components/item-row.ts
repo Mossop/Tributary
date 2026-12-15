@@ -18,6 +18,7 @@ import type {
 import {
   absoluteDate,
   absoluteTime,
+  daysBetween,
   isOverdue,
   linkify,
   localDate,
@@ -540,6 +541,63 @@ export class ItemRow extends LitElement {
         outline: var(--wa-focus-ring);
         outline-offset: var(--wa-focus-ring-offset);
       }
+
+      /* Due badges are faded yellow tomorrow and yellow today, then red
+         once overdue, getting redder each day until five days overdue.
+         The colours are Web Awesome's yellow and red palette steps for each
+         scheme, faded towards the neutral browns in oklab, so fading
+         doesn't shift the hue. */
+      wa-tag.due {
+        --muted: 0%;
+        --wa-color-fill-quiet: color-mix(
+          in oklab,
+          light-dark(var(--wa-color-yellow-95), var(--wa-color-yellow-10)),
+          var(--wa-color-neutral-fill-quiet) var(--muted)
+        );
+        --wa-color-border-normal: color-mix(
+          in oklab,
+          light-dark(var(--wa-color-yellow-80), var(--wa-color-yellow-30)),
+          var(--wa-color-neutral-border-normal) var(--muted)
+        );
+        --wa-color-on-quiet: color-mix(
+          in oklab,
+          light-dark(var(--wa-color-yellow-40), var(--wa-color-yellow-60)),
+          var(--wa-color-neutral-on-quiet) var(--muted)
+        );
+      }
+
+      /* Overdue badges go from a quiet red faded a little towards the
+         neutral browns (--heat 0%) to a loud red (100%). */
+      wa-tag.due.overdue {
+        --heat: 0%;
+        --wa-color-fill-quiet: color-mix(
+          in oklab,
+          color-mix(
+            in oklab,
+            light-dark(var(--wa-color-red-95), var(--wa-color-red-10)),
+            var(--wa-color-neutral-fill-quiet) 30%
+          ),
+          light-dark(var(--wa-color-red-80), var(--wa-color-red-20)) var(--heat)
+        );
+        --wa-color-border-normal: color-mix(
+          in oklab,
+          color-mix(
+            in oklab,
+            light-dark(var(--wa-color-red-80), var(--wa-color-red-30)),
+            var(--wa-color-neutral-border-normal) 30%
+          ),
+          light-dark(var(--wa-color-red-60), var(--wa-color-red-40)) var(--heat)
+        );
+        --wa-color-on-quiet: color-mix(
+          in oklab,
+          color-mix(
+            in oklab,
+            light-dark(var(--wa-color-red-40), var(--wa-color-red-60)),
+            var(--wa-color-neutral-on-quiet) 30%
+          ),
+          light-dark(var(--wa-color-red-30), var(--wa-color-red-80)) var(--heat)
+        );
+      }
     `,
   ];
 
@@ -650,6 +708,15 @@ export class ItemRow extends LitElement {
     }
     let today = localDate(this.now);
     let overdue = isOverdue(this.group, today);
+    // Groups due tomorrow or earlier get the colours of `wa-tag.due`:
+    // tomorrow's faded, and overdue ones redder each day for five days.
+    let days = daysBetween(today, due);
+    let style: string | typeof nothing = nothing;
+    if (overdue) {
+      style = `--heat: ${(Math.min(-days, 5) - 1) * 25}%`;
+    } else if (days <= 1) {
+      style = `--muted: ${days == 1 ? 60 : 0}%`;
+    }
     // Clicking the badge opens the due date menu.
     return this.renderDueMenu(
       html`<button
@@ -657,7 +724,12 @@ export class ItemRow extends LitElement {
         class="due-trigger"
         title="${absoluteDate(due)}. Change the due date"
       >
-        <wa-tag size="s" variant=${overdue ? "danger" : "neutral"}>
+        <wa-tag
+          size="s"
+          variant=${overdue ? "danger" : "neutral"}
+          class=${style == nothing ? nothing : overdue ? "due overdue" : "due"}
+          style=${style}
+        >
           <span class="tag-content">
             <wa-icon
               name=${this.group.due_override ? "edit_calendar" : "event"}

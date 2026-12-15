@@ -23,7 +23,7 @@ function startOfDate(date: string, days = 0): Date {
 }
 
 /** The number of days from the date `from` to the date `to`. */
-function daysBetween(from: string, to: string): number {
+export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 }
 
