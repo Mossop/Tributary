@@ -171,6 +171,21 @@ export class GroupDrawer extends LitElement {
               ),
             )}
             ${
+              source?.capabilities.includes("rename")
+                ? html`<wa-button
+                    class="edit"
+                    appearance="plain"
+                    title="Edit"
+                    @click=${() =>
+                      this.dispatchEvent(
+                        new ItemActionEvent({ action: "edit", item }),
+                      )}
+                  >
+                    <wa-icon name="edit" label="Edit"></wa-icon>
+                  </wa-button>`
+                : nothing
+            }
+            ${
               item.manually_grouped
                 ? html`<wa-button
                     class="ungroup"

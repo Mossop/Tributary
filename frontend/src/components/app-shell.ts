@@ -402,6 +402,30 @@ export class AppShell extends LitElement {
       case "join":
         await this.store.joinGroups(detail.group, detail.other);
         break;
+      case "edit": {
+        let { item } = detail;
+        // Null when the source can't change its description.
+        let description = item.editable_description;
+        let picked = await this.titleDialog.pick(
+          item.title,
+          item.title,
+          "Changes the item in its source.",
+          description,
+        );
+        if (picked == null) {
+          break;
+        }
+        let changed = description != null && picked.description != description;
+        let title = picked.title || item.title;
+        if (title != item.title || changed) {
+          await this.store.renameItem(
+            item,
+            title,
+            changed ? (picked.description ?? undefined) : undefined,
+          );
+        }
+        break;
+      }
       case "ungroup":
         await this.store.removeFromGroup(detail.item);
         break;

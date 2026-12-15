@@ -337,6 +337,16 @@ export function joinGroups(group: Group, other: Group) {
   });
 }
 
+/** Renames an item in its source, which must be able to, giving it
+ * `description` if there is one (empty removes it). Resolves once the
+ * source has been refreshed. */
+export function renameItem(item: Item, title: string, description?: string) {
+  return request<void>("PUT", `${itemPath(item)}/title`, {
+    title,
+    description,
+  });
+}
+
 /** Takes an item out of the group it was put in by hand. */
 export function removeFromGroup(item: Item) {
   return request<void>("DELETE", `${itemPath(item)}/group`);

@@ -324,6 +324,38 @@ pub async fn set_title(
     Ok(state_changed(&ws, group))
 }
 
+/// Renames an item in its source, along with its description if one is
+/// given, then refreshes the source.
+pub async fn rename_item(
+    State(ws): State<AppState>,
+    Path((source, item)): Path<(String, String)>,
+    Json(body): Json<TitleBody>,
+) -> ApiResult<StatusCode> {
+    let record = find_source(&ws, &source).await?;
+    if !ws.capabilities(&record).contains(Capabilities::RENAME) {
+        return Err(ApiError::BadRequest(
+            "this source can't rename items".to_string(),
+        ));
+    }
+    db::item_actions(&ws.pool, &source, &item)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item}`")))?;
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(ApiError::BadRequest("a title is required".to_string()));
+    }
+    let running = ws
+        .running(&source)
+        .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+    running
+        .source
+        .rename(&item, title, body.description.as_deref().map(str::trim))
+        .await
+        .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    running.handle.refresh().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Clears a group's title, so it shows its lead's again.
 pub async fn clear_title(
     State(ws): State<AppState>,

@@ -400,6 +400,11 @@ export class Store extends EventTarget {
     return this.mutate(api.joinGroups(group, other));
   }
 
+  /** Renames an item in its source (see `api.renameItem`). */
+  renameItem(item: Item, title: string, description?: string) {
+    return this.mutate(api.renameItem(item, title, description));
+  }
+
   removeFromGroup(item: Item) {
     return this.mutate(api.removeFromGroup(item));
   }

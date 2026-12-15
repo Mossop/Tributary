@@ -226,7 +226,10 @@ frontend in `frontend/`. See README.md for features and configuration.
   description if one is given (`SourceItem.editable_description`, the
   text to edit, e.g. a task's raw notes, which `description` may show
   differently; the rename dialog only asks for it then); other groups,
-  including any of several items, get the title instead.
+  including any of several items, get the title instead. Items in groups
+  of several are renamed in their source one at a time from
+  `group-drawer`'s edit button (`PUT /api/items/{source}/{item}/title`,
+  same body), which leaves the group's title alone.
   Items grouped by hand are pairs of URLs in `manual_links` (`a` < `b`),
   connected as if they shared a reference. `join` stores a pair for every
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)

@@ -50,6 +50,9 @@ export type ItemAction =
   | { action: "rename"; group: Group }
   /** Group `other`'s items with `group`'s by hand. */
   | { action: "join"; group: Group; other: Group }
+  /** Ask for an item's new title and description, to change in its
+   * source. */
+  | { action: "edit"; item: Item }
   /** Take an item out of the group it was put in by hand. */
   | { action: "ungroup"; item: Item }
   | { action: "quick"; item: Item; id: string };

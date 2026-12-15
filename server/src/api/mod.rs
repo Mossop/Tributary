@@ -84,6 +84,7 @@ pub fn router(workspace: AppState) -> Router {
             "/items/{source}/{item}/group",
             delete(items::remove_from_group),
         )
+        .route("/items/{source}/{item}/title", put(items::rename_item))
         .route(
             "/items/{source}/{item}/actions/{action}",
             post(items::perform_action),

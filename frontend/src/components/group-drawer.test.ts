@@ -193,6 +193,26 @@ describe("group-drawer", () => {
     expect(actions).toEqual([{ action: "ungroup", item: manual.items[0] }]);
   });
 
+  it("has an edit button on items whose source can rename them", async () => {
+    let task = makeItem({ id: "task", source_id: "tasks" });
+    let drawer = await render({
+      group: makeGroup({ items: [task, group.items[0]] }),
+      sources: new Map([
+        ["gh", makeSource()],
+        ["tasks", makeSource({ id: "tasks", capabilities: ["rename"] })],
+      ]),
+    });
+    let actions: ItemAction[] = [];
+    drawer.addEventListener("item-action", (e) => actions.push(e.detail));
+    let buttons = [
+      ...drawer.shadowRoot!.querySelectorAll<HTMLElement>("wa-button.edit"),
+    ];
+    // Only the task's.
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    expect(actions).toEqual([{ action: "edit", item: task }]);
+  });
+
   it("reports when it has closed", async () => {
     let drawer = await render({ group });
     let closed = vi.fn();
