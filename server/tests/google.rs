@@ -798,7 +798,7 @@ async fn sets_due_dates_on_tasks() {
         .unwrap();
     // Nothing else in the group needs an override, so the group shows the
     // task's due date as the source has it (the mock doesn't change it).
-    assert_eq!(task["due_override"], Value::Null);
+    assert_eq!(app.due_override(group).await, None);
     assert_eq!(task["due"], "2026-02-01");
 }
 

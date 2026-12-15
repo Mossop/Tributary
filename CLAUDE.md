@@ -192,8 +192,7 @@ frontend in `frontend/`. See README.md for features and configuration.
   listed members' due dates, or has none; it's scheduled the same way
   from its members' `scheduled`.
   `list_groups` works these out, so the API's `Group.due`/`scheduled` are
-  the group's dates (`scheduled_override` isn't sent; `due_override` is,
-  for the badge's icon). `replace_items` unmarks a member whose date
+  the group's dates (neither override is sent). `replace_items` unmarks a member whose date
   changed, unless the override for that date is `NO_DATE`; members new to
   a group (including items that left and came back, whose
   `group_members` rows regrouping deleted) are unmarked. Marks are per
@@ -346,17 +345,25 @@ frontend in `frontend/`. See README.md for features and configuration.
   (`inert`) so the height change animates (a grid row from `1fr` to
   `0fr`); the `chevron_right` icon rotates (`expand_more` isn't in the
   installed Material Symbols). There is one `item-row` per group,
-  showing its lead and the lead's quick actions; snooze, due and scheduled
-  dates act on the group. The due date menu offers dates (Tomorrow, the
+  showing its lead and the lead's quick actions, then Snooze; snooze, due
+  and scheduled dates act on the group. The row's bottom line always ends
+  with a scheduled date badge then a due date badge, the only controls for
+  those dates (in the Snoozed view only set dates show, they aren't
+  controls, and when the group is snoozed until is beside Unsnooze), each opening its menu (`bottom-end`). Unset, they're quiet
+  (`wa-tag.unset`: no fill, dashed border, quiet text): the scheduled one
+  is its `calendar_today` icon alone and the due one says "Set due date".
+  Set, the scheduled one shows the icon and `shortDate` ("Today",
+  "Tomorrow", a weekday, else day and month, past dates included) and the
+  due one is coloured by how soon it's due. The due date menu offers dates (Tomorrow, the
   weekend, Next week) and "Pick a date…", which asks for a date only
   (`date-dialog`'s `pickDate`; `pick` asks for a date and time, for
   snoozing). It has one clear item, "Clear
   due date", shown when the group has a due date; the scheduled date menu
-  works like it ("Clear scheduled date"), and a future scheduled date shows as a badge (`event_upcoming`
-  icon and a short date) opening it. A group with several items has an
+  works like it ("Clear scheduled date"). A group with several items has an
   "N items" badge that opens `group-drawer`, a side drawer listing each
   item with its own due and scheduled dates and quick actions (and "Remove from group" for items with
-  `manually_grouped`). Rows are `draggable` outside the Snoozed view:
+  `manually_grouped`); its date badges show the item's own dates, when
+  set, and aren't controls. Rows are `draggable` outside the Snoozed view:
   dropping one on another fires `join`. The dragged group is kept in a
   module variable, because drag data can't be read before the drop.
   `app-shell` keeps the open group's id and
@@ -369,6 +376,18 @@ frontend in `frontend/`. See README.md for features and configuration.
   source type's fields), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token
   entry).
+- Tooltips are `wa-tooltip`s, not `title` attributes, shown on hover only
+  (`trigger="hover"`: with the default they also show on focus, so one
+  whose button opened a drawer or dialog showed again, and stayed, when
+  closing it gave the button focus back), `for` an id unique
+  in their shadow root (`group-drawer` and settings rows prefix theirs with
+  the item's or row's index; `renderQuickAction` and `renderReferences`
+  take the id or prefix). `tooltips.ts` has their show delays: Web
+  Awesome's default for controls, a second for text that may be cut off
+  (titles, reference names). A dropdown trigger's tooltip is disabled while
+  its menu is open (`toggleTriggerTooltip` on the dropdown's `wa-show` and
+  `wa-hide`), as it would otherwise show again beside the menu and take
+  its Escape.
 - `icons.ts` registers Material Symbols as Web Awesome's default icon library
   (served from node_modules in dev, copied to `dist/material-symbols` on build).
 - `frontend/public/` holds the logo (`tributary.svg`, a cleaned copy of
@@ -391,8 +410,8 @@ frontend in `frontend/`. See README.md for features and configuration.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
   January 2026; `common::start_with` takes TOML, e.g. a `[server]
   timezone`.
-- Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch` and
-  fixtures. Component tests `vi.mock` the Web Awesome component modules
+- Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch`,
+  fixtures, and `tooltipText`/`withTooltip` for finding controls by tooltip. Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.
 
 ## Scope notes

@@ -654,7 +654,7 @@ async fn overrides_beat_default_due_dates() {
     // The item keeps its default, but the group is due on the user's date.
     assert_eq!(groups[0]["items"][0]["due"], "2026-01-08");
     assert_eq!(groups[0]["due"], "2026-02-01");
-    assert_eq!(groups[0]["due_override"], "2026-02-01");
+    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-02-01"));
 }
 
 #[tokio::test]

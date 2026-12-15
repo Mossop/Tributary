@@ -347,6 +347,15 @@ impl TestApp {
         .unwrap()
     }
 
+    /// The due date the user gave a group, as it's stored.
+    pub async fn due_override(&self, group: i64) -> Option<String> {
+        sqlx::query_scalar("SELECT due_override FROM groups WHERE id = ?1")
+            .bind(group)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
     /// The stored context of an item, from any source.
     pub async fn context(&self, item_id: &str) -> Option<String> {
         sqlx::query_scalar("SELECT context FROM items WHERE item_id = ?1")

@@ -297,14 +297,7 @@ async fn lists_saved_messages() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let groups = app.get("/api/contexts/default/items").await;
-    let group = groups
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["id"] == group)
-        .unwrap();
-    assert_eq!(group["due_override"], "2026-12-12");
+    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-12-12"));
 }
 
 /// Mocks a to-do list across two pages: a message the search also finds, a
@@ -511,15 +504,8 @@ async fn completes_and_reschedules_to_dos() {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
-    let groups = app.get("/api/contexts/default/items").await;
-    let state = groups
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["id"] == group)
-        .unwrap();
     // Changed in Slack, not overridden.
-    assert_eq!(state["due_override"], Value::Null);
+    assert_eq!(app.due_override(group).await, None);
 
     let (status, body) = app
         .request(

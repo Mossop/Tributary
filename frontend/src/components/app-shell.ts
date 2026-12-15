@@ -8,6 +8,7 @@ import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
 import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
+import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import type { Group, Section, Source } from "../api.ts";
 import {
@@ -21,6 +22,7 @@ import { localDate } from "../format.ts";
 import { defaultTitle } from "../groups.ts";
 import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
+import { CONTROL_TOOLTIP_DELAY, toggleTriggerTooltip } from "../tooltips.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
 import type { CreateItemDialog } from "./create-item-dialog.ts";
@@ -30,7 +32,11 @@ import "./date-dialog.ts";
 import type { TitleDialog } from "./title-dialog.ts";
 import "./title-dialog.ts";
 import "./group-drawer.ts";
-import { type ItemActionEvent, draggedGroup } from "./item-row.ts";
+import {
+  type ItemActionEvent,
+  SCHEDULED_ICON,
+  draggedGroup,
+} from "./item-row.ts";
 import "./settings-page.ts";
 
 @customElement("app-shell")
@@ -127,6 +133,14 @@ export class AppShell extends LitElement {
       justify-content: center;
     }
 
+    /* Centred on the label's capitals a count looks high, as most of the
+       label is lower case: this centres it nearer the lower case
+       letters. */
+    .snoozed-count,
+    .card > h3 .count {
+      translate: 0 1px;
+    }
+
     /* Trimmed to the digits' height, so they're centred in the circle
        rather than sitting high, as digits have no descenders. */
     .snoozed-count span,
@@ -218,12 +232,12 @@ export class AppShell extends LitElement {
 
     /* The chevron points right when collapsed and turns to point down
        when expanded. */
-    .card > h3 > button.title wa-icon {
+    .card > h3 > button.title .chevron {
       transition: transform var(--wa-transition-normal)
         var(--wa-transition-easing);
     }
 
-    .card > h3 > button.title[aria-expanded="true"] wa-icon {
+    .card > h3 > button.title[aria-expanded="true"] .chevron {
       transform: rotate(90deg);
     }
 
@@ -252,7 +266,7 @@ export class AppShell extends LitElement {
 
     @media (prefers-reduced-motion: reduce) {
       .items,
-      .card > h3 > button.title wa-icon {
+      .card > h3 > button.title .chevron {
         transition: none;
       }
     }
@@ -517,13 +531,19 @@ export class AppShell extends LitElement {
     if (route.view == "settings") {
       return html`<header>
         <wa-button
+          id="back"
           appearance="filled"
           variant="neutral"
-          title="Back"
           @click=${() => this.go(this.store.homeRoute())}
         >
           <wa-icon name="arrow_back" label="Back"></wa-icon>
         </wa-button>
+        <wa-tooltip
+          trigger="hover"
+          for="back"
+          show-delay=${CONTROL_TOOLTIP_DELAY}
+          >Back</wa-tooltip
+        >
         <h1>Settings</h1>
       </header>`;
     }
@@ -562,14 +582,20 @@ export class AppShell extends LitElement {
             </wa-button>`
       }
       <wa-button
+        id="refresh"
         appearance="filled"
         variant="neutral"
-        title="Refresh"
         ?loading=${refreshing}
         @click=${() => this.store.refresh()}
       >
         <wa-icon name="refresh" label="Refresh"></wa-icon>
       </wa-button>
+      <wa-tooltip
+        trigger="hover"
+        for="refresh"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Refresh</wa-tooltip
+      >
       ${this.renderSettingsButton()}
     </header>`;
   }
@@ -579,13 +605,19 @@ export class AppShell extends LitElement {
     let label = attention ? `Settings: ${attention}` : "Settings";
     return html`<span class="settings">
       <wa-button
+        id="settings"
         appearance="filled"
         variant="neutral"
-        title=${label}
         @click=${() => this.go({ view: "settings", context: null })}
       >
         <wa-icon name="settings" label=${label}></wa-icon>
       </wa-button>
+      <wa-tooltip
+        trigger="hover"
+        for="settings"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${label}</wa-tooltip
+      >
       ${attention ? html`<span class="dot"></span>` : nothing}
     </span>`;
   }
@@ -610,28 +642,34 @@ export class AppShell extends LitElement {
         let shown = !hidden.includes(kind);
         let title = `${shown ? "Hide" : "Show"} ${label.toLowerCase()}`;
         return html`<wa-button
-          appearance="plain"
-          size="small"
-          title=${title}
-          aria-pressed=${shown ? "true" : "false"}
-          data-kind=${kind}
-          @click=${(event: MouseEvent) =>
-            event.shiftKey
-              ? this.store.showOnlyKind(kind)
-              : this.store.toggleKind(kind)}
-          @auxclick=${(event: MouseEvent) => {
-            if (event.button == 1) {
-              event.preventDefault();
-              this.store.showOnlyKind(kind);
-            }
-          }}
-        >
-          <wa-icon
-            name=${icon}
-            label=${title}
-            style=${shown ? `color: var(--kind-${kind})` : ""}
-          ></wa-icon>
-        </wa-button>`;
+            id="kind-${kind}"
+            appearance="plain"
+            size="small"
+            aria-pressed=${shown ? "true" : "false"}
+            data-kind=${kind}
+            @click=${(event: MouseEvent) =>
+              event.shiftKey
+                ? this.store.showOnlyKind(kind)
+                : this.store.toggleKind(kind)}
+            @auxclick=${(event: MouseEvent) => {
+              if (event.button == 1) {
+                event.preventDefault();
+                this.store.showOnlyKind(kind);
+              }
+            }}
+          >
+            <wa-icon
+              name=${icon}
+              label=${title}
+              style=${shown ? `color: var(--kind-${kind})` : ""}
+            ></wa-icon>
+          </wa-button>
+          <wa-tooltip
+            trigger="hover"
+            for="kind-${kind}"
+            show-delay=${CONTROL_TOOLTIP_DELAY}
+            >${title}</wa-tooltip
+          >`;
       })}
       <span class="spacer"></span>
       ${this.renderCreate()}
@@ -651,14 +689,20 @@ export class AppShell extends LitElement {
       );
     if (sources.length == 1) {
       return html`<wa-button
-        class="create"
-        appearance="plain"
-        size="small"
-        title="New item"
-        @click=${() => create(sources[0])}
-      >
-        <wa-icon name="add" label="New item"></wa-icon>
-      </wa-button>`;
+          id="create"
+          class="create"
+          appearance="plain"
+          size="small"
+          @click=${() => create(sources[0])}
+        >
+          <wa-icon name="add" label="New item"></wa-icon>
+        </wa-button>
+        <wa-tooltip
+          trigger="hover"
+          for="create"
+          show-delay=${CONTROL_TOOLTIP_DELAY}
+          >New item</wa-tooltip
+        >`;
     }
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let source = sources.find((s) => s.id == event.detail.item.value);
@@ -666,34 +710,40 @@ export class AppShell extends LitElement {
         create(source);
       }
     };
-    return html`<wa-dropdown class="create" @wa-select=${onSelect}>
-      <wa-button
-        slot="trigger"
-        appearance="plain"
-        size="small"
-        title="New item"
+    return html`<wa-dropdown
+        class="create"
+        @wa-select=${onSelect}
+        @wa-show=${toggleTriggerTooltip}
+        @wa-hide=${toggleTriggerTooltip}
       >
-        <wa-icon name="add" label="New item"></wa-icon>
-      </wa-button>
-      ${sources.map((source) => {
-        let icon = source.icon ? parseIcon(source.icon) : null;
-        return html`<wa-dropdown-item value=${source.id}>
-          ${
-            icon == null
-              ? nothing
-              : "symbol" in icon
-                ? html`<wa-icon slot="icon" name=${icon.symbol}></wa-icon>`
-                : html`<img
-                    slot="icon"
-                    class="source-icon"
-                    src=${icon.url}
-                    alt=""
-                  />`
-          }
-          ${source.name}
-        </wa-dropdown-item>`;
-      })}
-    </wa-dropdown>`;
+        <wa-button id="create" slot="trigger" appearance="plain" size="small">
+          <wa-icon name="add" label="New item"></wa-icon>
+        </wa-button>
+        ${sources.map((source) => {
+          let icon = source.icon ? parseIcon(source.icon) : null;
+          return html`<wa-dropdown-item value=${source.id}>
+            ${
+              icon == null
+                ? nothing
+                : "symbol" in icon
+                  ? html`<wa-icon slot="icon" name=${icon.symbol}></wa-icon>`
+                  : html`<img
+                      slot="icon"
+                      class="source-icon"
+                      src=${icon.url}
+                      alt=""
+                    />`
+            }
+            ${source.name}
+          </wa-dropdown-item>`;
+        })}
+      </wa-dropdown>
+      <wa-tooltip
+        trigger="hover"
+        for="create"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >New item</wa-tooltip
+      >`;
   }
 
   private renderItems() {
@@ -761,7 +811,14 @@ export class AppShell extends LitElement {
       section: Section,
       only = false,
     ) => {
-      let label = html`${title}
+      // Today's title has the icon of the scheduled dates that put groups
+      // in it.
+      let label = html`${
+          section == "today"
+            ? html`<wa-icon name=${SCHEDULED_ICON}></wa-icon>`
+            : nothing
+        }
+        ${title}
         <wa-badge class="count" pill variant="neutral"
           ><span>${items.length}</span></wa-badge
         >`;
@@ -790,7 +847,7 @@ export class AppShell extends LitElement {
             aria-expanded=${isCollapsed ? "false" : "true"}
             @click=${() => this.store.toggleSection(section)}
           >
-            <wa-icon name="chevron_right"></wa-icon>
+            <wa-icon class="chevron" name="chevron_right"></wa-icon>
             ${label}
           </button>`,
         )}

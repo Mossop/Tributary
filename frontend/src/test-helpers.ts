@@ -9,7 +9,6 @@ export function makeGroup(fields: Partial<Group> = {}): Group {
     items: [makeItem()],
     due: null,
     due_is_default: false,
-    due_override: null,
     scheduled: null,
     title: null,
     summary: null,
@@ -55,6 +54,37 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     capabilities: [],
     ...fields,
   };
+}
+
+/** The text of `element`'s `wa-tooltip`, from its shadow root. */
+export function tooltipText(element: Element): string | undefined {
+  let root = element.getRootNode() as ParentNode;
+  return root
+    .querySelector(`wa-tooltip[for="${element.id}"]`)
+    ?.textContent!.trim();
+}
+
+/** The element in `root` (which may be inside it) whose `wa-tooltip` says
+ * `text`, if any. */
+export function withTooltip<E extends HTMLElement = HTMLElement>(
+  root: ParentNode,
+  text: string,
+): E | null {
+  let rootNode = (
+    root instanceof Node ? root.getRootNode() : root
+  ) as ParentNode;
+  for (let tooltip of rootNode.querySelectorAll("wa-tooltip")) {
+    if (tooltip.textContent!.trim() != text) {
+      continue;
+    }
+    let element = root.querySelector<E>(
+      `[id="${tooltip.getAttribute("for")}"]`,
+    );
+    if (element) {
+      return element;
+    }
+  }
+  return null;
 }
 
 /** A drag event of `type` carrying `data`, as happy-dom's lack a

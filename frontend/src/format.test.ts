@@ -22,7 +22,6 @@ function group(fields: Partial<Group> = {}): Group {
     items: [],
     due: null,
     due_is_default: false,
-    due_override: null,
     scheduled: null,
     title: null,
     summary: null,
@@ -50,14 +49,26 @@ describe("dates", () => {
     // A Wednesday.
     let today = "2026-01-14";
     let on = (date: string) => shortDate(date, today, "en-US");
+    expect(on("2026-01-14")).toBe("Today");
     expect(on("2026-01-15")).toBe("Tomorrow");
     expect(on("2026-01-16")).toBe("Fri");
     expect(on("2026-01-20")).toBe("Tue");
     expect(on("2026-01-21")).toBe("Jan 21");
+    // Past dates are the day and month.
+    expect(on("2026-01-13")).toBe("Jan 13");
+    expect(on("2026-01-09")).toBe("Jan 9");
   });
 
   it("are formatted in full without a time", () => {
-    expect(absoluteDate("2026-01-05", "en-US")).toBe("Monday, January 5, 2026");
+    expect(absoluteDate("2026-01-05", "2026-12-15", "en-US")).toBe(
+      "Monday, January 5",
+    );
+  });
+
+  it("have their year in other years", () => {
+    expect(absoluteDate("2027-01-05", "2026-12-15", "en-US")).toBe(
+      "Tuesday, January 5, 2027",
+    );
   });
 });
 

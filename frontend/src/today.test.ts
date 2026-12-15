@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isScheduledLater, isToday, splitToday } from "./today.ts";
+import { isToday, splitToday } from "./today.ts";
 import { makeGroup } from "./test-helpers.ts";
 
 /** The date `date` November 2026, as due and scheduled dates are. */
@@ -17,10 +17,7 @@ describe("today", () => {
     // Scheduled for a day that has passed: still today's.
     expect(isToday(scheduled(day(20)), now)).toBe(true);
     expect(isToday(scheduled(day(27)), now)).toBe(false);
-    expect(isScheduledLater(scheduled(day(27)), now)).toBe(true);
-    expect(isScheduledLater(scheduled(day(26)), now)).toBe(false);
     expect(isToday(scheduled(null), now)).toBe(false);
-    expect(isScheduledLater(scheduled(null), now)).toBe(false);
   });
 
   it("keeps groups due today or earlier in today", () => {
@@ -66,7 +63,6 @@ describe("today", () => {
     // Without a scheduled date, the due date counts.
     expect(isToday(makeGroup({ due: overdue }), now)).toBe(true);
     expect(isToday(makeGroup(), now)).toBe(false);
-    expect(isScheduledLater(makeGroup(), now)).toBe(false);
   });
 
   it("splits today's groups from the rest", () => {

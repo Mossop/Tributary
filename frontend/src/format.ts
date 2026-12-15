@@ -27,14 +27,17 @@ export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 }
 
-/** Formats a scheduled date briefly: "Tomorrow", the weekday within a
- * week, else the day and month, e.g. "Dec 24". */
+/** Formats a scheduled date briefly: "Today", "Tomorrow", the weekday
+ * within a week, else the day and month, e.g. "Dec 24". */
 export function shortDate(
   date: string,
   today: string,
   locale?: string,
 ): string {
   let days = daysBetween(today, date);
+  if (days == 0) {
+    return "Today";
+  }
   if (days == 1) {
     return "Tomorrow";
   }
@@ -45,9 +48,19 @@ export function shortDate(
   return day.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
-/** Formats a date "YYYY-MM-DD" in full for tooltips and labels. */
-export function absoluteDate(date: string, locale?: string): string {
-  return startOfDate(date).toLocaleDateString(locale, { dateStyle: "full" });
+/** Formats a date "YYYY-MM-DD" in full for tooltips, e.g. "Monday,
+ * January 5", with its year unless it's `today`'s. */
+export function absoluteDate(
+  date: string,
+  today: string,
+  locale?: string,
+): string {
+  return startOfDate(date).toLocaleDateString(locale, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: date.slice(0, 4) == today.slice(0, 4) ? undefined : "numeric",
+  });
 }
 
 /** Formats a date "YYYY-MM-DD" briefly, e.g. "Jan 5, 2026". */

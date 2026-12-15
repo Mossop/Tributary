@@ -17,10 +17,21 @@ vi.mock(
 );
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
+  () => ({}),
+);
 
 import type { Group, Item, Reference, Source } from "../api.ts";
 import { absoluteDate } from "../format.ts";
-import { dragEvent, makeGroup, makeItem, makeSource } from "../test-helpers.ts";
+import {
+  dragEvent,
+  makeGroup,
+  makeItem,
+  makeSource,
+  tooltipText,
+  withTooltip,
+} from "../test-helpers.ts";
 import type { ItemAction, ItemRow } from "./item-row.ts";
 import "./item-row.ts";
 
@@ -84,20 +95,34 @@ function tags(row: ItemRow): string[] {
   );
 }
 
-/** The menu opened by the button titled `title`. */
-function menu(row: ItemRow, title: string): Element {
-  return row.shadowRoot!.querySelector(`wa-button[title='${title}']`)!
-    .parentElement!;
+/** The menu opened by the button whose tooltip says `tooltip`. */
+function menu(row: ItemRow, tooltip: string): Element {
+  return withTooltip(row.shadowRoot!, tooltip)!.parentElement!;
 }
 
-/** The due date menu opened by the calendar button. */
+/** The due date badge, a button opening the due date menu. */
+function dueBadge(row: ItemRow): HTMLElement {
+  return row.shadowRoot!.querySelector<HTMLElement>(".meta #due")!;
+}
+
+/** The scheduled date badge, a button opening the scheduled date menu. */
+function scheduledBadge(row: ItemRow): HTMLElement {
+  return row.shadowRoot!.querySelector<HTMLElement>(".meta #scheduled")!;
+}
+
+/** The due date menu. */
 function dueMenu(row: ItemRow): Element {
-  return menu(row, "Due date");
+  return dueBadge(row).parentElement!;
 }
 
 /** The scheduled date menu. */
 function scheduledMenu(row: ItemRow): Element {
-  return menu(row, "Scheduled date");
+  return scheduledBadge(row).parentElement!;
+}
+
+/** The elements in `parent` other than tooltips. */
+function withoutTooltips(parent: Element): Element[] {
+  return [...parent.children].filter((c) => c.localName != "wa-tooltip");
 }
 
 function select(menu: Element, value: string) {
@@ -118,17 +143,15 @@ describe("item-row", () => {
     let link = root.querySelector<HTMLAnchorElement>("a.title")!;
     expect(link.textContent).toBe("Fix the thing");
     // Long titles are cut off, so hovering shows the whole of it.
-    expect(link.title).toBe("Fix the thing");
+    expect(tooltipText(link)).toBe("Fix the thing");
     expect(link.href).toBe("https://github.com/owner/repo/pull/1");
     expect(link.target).toBe("_blank");
 
     expect(root.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );
-    expect(root.querySelector("wa-tag")).toBeNull();
-    // No references, due or scheduled date, and when it was updated isn't
-    // shown, so there's no bottom row.
-    expect(root.querySelector(".bottom")).toBeNull();
+    // No references, and when it was updated isn't shown.
+    expect(tags(row)).toEqual([]);
     expect(root.querySelector(".main")!.textContent).not.toContain("Updated");
   });
 
@@ -198,13 +221,22 @@ describe("item-row", () => {
     });
     let references = row.shadowRoot!.querySelector(".references")!;
     expect(
-      [...references.children].map((c) => [c.localName, c.textContent!.trim()]),
+      withoutTooltips(references).map((c) => [
+        c.localName,
+        c.textContent!.trim(),
+      ]),
     ).toEqual([
       ["a", "D1"],
       ["wa-tag", "Local"],
       ["wa-tag", "Plain"],
     ]);
     let [linked, symbol, plain] = references.querySelectorAll("wa-tag");
+    // Long names are cut off, so hovering shows the whole of them.
+    expect([linked, symbol, plain].map(tooltipText)).toEqual([
+      "D1",
+      "Local",
+      "Plain",
+    ]);
     expect(linked.querySelector("img")!.getAttribute("src")).toBe(
       "https://example.com/phab.ico",
     );
@@ -263,7 +295,7 @@ describe("item-row", () => {
     let row = await render({ group: { title: "Renamed" } });
     let link = row.shadowRoot!.querySelector<HTMLAnchorElement>("a.title")!;
     expect(link.textContent).toBe("Renamed");
-    expect(link.title).toBe("Renamed");
+    expect(tooltipText(link)).toBe("Renamed");
   });
 
   it("shows a group's summary unless it has a title", async () => {
@@ -281,7 +313,7 @@ describe("item-row", () => {
     let actions = listen(row);
     expect(row.shadowRoot!.querySelector(".description")).toBeNull();
     let badge = row.shadowRoot!.querySelector<HTMLElement>("button.members")!;
-    expect(badge.title).toBe("Show the item");
+    expect(tooltipText(badge)).toBe("Show the item");
     expect(badge.textContent!.trim()).toBe("1 item");
     badge.click();
     expect(actions).toEqual([{ action: "open-group", group: row.group }]);
@@ -290,9 +322,7 @@ describe("item-row", () => {
   it("fires rename from the title's button", async () => {
     let row = await render({ item: makeItem() });
     let actions = listen(row);
-    row
-      .shadowRoot!.querySelector<HTMLElement>("wa-button[title='Rename']")!
-      .click();
+    withTooltip(row.shadowRoot!, "Rename")!.click();
     expect(actions).toEqual([{ action: "rename", group: row.group }]);
   });
 
@@ -305,7 +335,7 @@ describe("item-row", () => {
     let row = await render({ items });
     let actions = listen(row);
     let badge = row.shadowRoot!.querySelector<HTMLElement>("button.members")!;
-    expect(badge.title).toBe("Show all 3 items");
+    expect(tooltipText(badge)).toBe("Show all 3 items");
     expect(
       [...badge.querySelectorAll("wa-icon")].map((i) => i.getAttribute("name")),
     ).toEqual(["bug_report", "difference"]);
@@ -345,9 +375,10 @@ describe("item-row", () => {
       }),
     });
     let root = references(row);
-    expect(root.children).toHaveLength(1);
+    expect(withoutTooltips(root)).toHaveLength(1);
     let trigger = root.querySelector("wa-dropdown > [slot=trigger]")!;
     expect(trigger.textContent!.trim()).toBe("Links");
+    expect(tooltipText(trigger)).toBe("Links");
     expect(
       [...trigger.querySelectorAll("wa-icon")].map((i) =>
         i.getAttribute("name"),
@@ -356,6 +387,13 @@ describe("item-row", () => {
 
     let items = [...root.querySelectorAll("wa-dropdown-item")];
     expect(items.map((i) => i.textContent!.trim())).toEqual([
+      "Bug 1",
+      "Bug 2",
+      "Bug 3",
+      "Bug 4",
+      "Bug 5",
+    ]);
+    expect(items.map(tooltipText)).toEqual([
       "Bug 1",
       "Bug 2",
       "Bug 3",
@@ -437,13 +475,13 @@ describe("item-row", () => {
 
   it("marks groups overdue from the day after their due date", async () => {
     let row = await render({ group: { due: "2026-01-09" } });
-    let tag = row.shadowRoot!.querySelector("wa-tag")!;
+    let tag = dueBadge(row).querySelector("wa-tag")!;
     expect(tag.getAttribute("variant")).toBe("danger");
     expect(tag.textContent).toContain("Due yesterday");
 
     // Due today isn't overdue.
     row = await render({ group: { due: "2026-01-10" } });
-    tag = row.shadowRoot!.querySelector("wa-tag")!;
+    tag = dueBadge(row).querySelector("wa-tag")!;
     expect(tag.getAttribute("variant")).toBe("neutral");
     expect(tag.textContent).toContain("Due today");
   });
@@ -451,7 +489,7 @@ describe("item-row", () => {
   it("colours due badges yellow, then redder each day overdue", async () => {
     let badge = async (due: string) => {
       let row = await render({ group: { due } });
-      let tag = row.shadowRoot!.querySelector("wa-tag")!;
+      let tag = dueBadge(row).querySelector("wa-tag")!;
       return tag.classList.contains("due")
         ? `${tag.className} ${tag.getAttribute("style") ?? ""}`.trim()
         : null;
@@ -468,15 +506,13 @@ describe("item-row", () => {
 
   it("shows upcoming due dates as neutral, in days", async () => {
     let row = await render({ group: { due: "2026-01-15" } });
-    let tag = row.shadowRoot!.querySelector("wa-tag")!;
+    let tag = dueBadge(row).querySelector("wa-tag")!;
     expect(tag.getAttribute("variant")).toBe("neutral");
     expect(tag.textContent).toContain("Due in 5 days");
     // The date, without a time.
-    expect(
-      row
-        .shadowRoot!.querySelector("button.due-trigger")!
-        .getAttribute("title"),
-    ).toBe(`${absoluteDate("2026-01-15")}. Change the due date`);
+    expect(tooltipText(dueBadge(row))).toBe(
+      "Due " + absoluteDate("2026-01-15", "2026-01-10"),
+    );
   });
 
   it("fires unsnooze in the snoozed view", async () => {
@@ -555,22 +591,16 @@ describe("item-row", () => {
     expect(items(await render({}))).toEqual([]);
   });
 
-  it("shows scheduled dates after today", async () => {
-    // Today's and earlier aren't shown: they're under Today.
-    for (let scheduled of ["2026-01-10", "2026-01-05"]) {
-      let row = await render({ group: { scheduled } });
-      expect(row.shadowRoot!.querySelector("button.scheduled")).toBeNull();
-    }
-
+  it("shows scheduled dates", async () => {
     let row = await render({ group: { scheduled: "2026-01-13" } });
     let actions = listen(row);
-    let trigger = row.shadowRoot!.querySelector("button.scheduled")!;
-    expect(trigger.getAttribute("title")).toContain(
-      `Scheduled for ${new Date(2026, 0, 13).toLocaleDateString(undefined, { dateStyle: "full" })}`,
+    let trigger = scheduledBadge(row);
+    expect(tooltipText(trigger)).toBe(
+      `Scheduled for ${absoluteDate("2026-01-13", "2026-01-10")}`,
     );
     let tag = trigger.querySelector("wa-tag")!;
     expect(tag.querySelector("wa-icon")!.getAttribute("name")).toBe(
-      "event_upcoming",
+      "calendar_today",
     );
     // The bare date: a Tuesday.
     expect(tag.textContent!.trim()).toBe(
@@ -583,13 +613,107 @@ describe("item-row", () => {
     expect(badgeMenu.localName).toBe("wa-dropdown");
     select(badgeMenu, "custom");
     expect(actions).toEqual([{ action: "scheduled-custom", group: row.group }]);
+  });
 
-    // In the snoozed view too.
+  it("shows scheduled dates of today and earlier", async () => {
+    let shown = async (scheduled: string) => {
+      let row = await render({ group: { scheduled } });
+      return scheduledBadge(row).querySelector("wa-tag")!.textContent!.trim();
+    };
+    expect(await shown("2026-01-10")).toBe("Today");
+    expect(await shown("2026-01-05")).toBe(
+      new Date(2026, 0, 5).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      }),
+    );
+  });
+
+  it("always shows the scheduled and due date badges, quiet when unset", async () => {
+    let row = await render({});
+    let meta = row.shadowRoot!.querySelector(".meta")!;
+    // Scheduled, then due.
+    expect(withoutTooltips(meta).map((c) => c.localName)).toEqual([
+      "wa-dropdown",
+      "wa-dropdown",
+    ]);
+    expect(meta.querySelector("#scheduled")).toBe(scheduledBadge(row));
+
+    let scheduled = scheduledBadge(row).querySelector("wa-tag")!;
+    expect(scheduled.classList.contains("unset")).toBe(true);
+    // The icon alone.
+    expect(scheduled.textContent!.trim()).toBe("");
+    expect(scheduled.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "calendar_today",
+    );
+    expect(tooltipText(scheduledBadge(row))).toBe("Schedule");
+
+    let due = dueBadge(row).querySelector("wa-tag")!;
+    expect(due.classList.contains("unset")).toBe(true);
+    expect(due.textContent!.trim()).toBe("Set due date");
+    expect(due.querySelector("wa-icon")!.getAttribute("name")).toBe("target");
+    expect(tooltipText(dueBadge(row))).toBe("Set a due date");
+
+    // Set dates aren't quiet.
     row = await render({
-      group: { scheduled: "2026-01-13", snoozed_forever: true },
+      group: { scheduled: "2026-01-13", due: "2026-01-20" },
+    });
+    expect(
+      scheduledBadge(row).querySelector("wa-tag")!.classList.contains("unset"),
+    ).toBe(false);
+    expect(
+      dueBadge(row).querySelector("wa-tag")!.classList.contains("unset"),
+    ).toBe(false);
+
+    // The snoozed view shows only set dates, which aren't controls, and
+    // when the group is snoozed until is beside the Unsnooze button.
+    row = await render({
+      group: {
+        scheduled: "2026-01-13",
+        due: "2026-01-20",
+        snoozed_forever: true,
+      },
       snoozed: true,
     });
-    expect(row.shadowRoot!.querySelector("button.scheduled")).not.toBeNull();
+    expect(row.shadowRoot!.querySelector(".meta wa-dropdown")).toBeNull();
+    expect(scheduledBadge(row).localName).toBe("span");
+    expect(dueBadge(row).textContent).toContain("Due in 10 days");
+    expect(tooltipText(dueBadge(row))).toBe(
+      "Due " + absoluteDate("2026-01-20", "2026-01-10"),
+    );
+    expect(
+      row.shadowRoot!.querySelector(".actions .snoozed-until")!.textContent,
+    ).toBe("Snoozed forever");
+
+    // Without dates or references it has no bottom line.
+    row = await render({ group: { snoozed_forever: true }, snoozed: true });
+    expect(row.shadowRoot!.querySelector(".bottom")).toBeNull();
+  });
+
+  it("disables a menu's tooltip while the menu is open", async () => {
+    let row = await render({});
+    for (let tooltip of ["Snooze", "Schedule", "Set a due date"]) {
+      let trigger = withTooltip(row.shadowRoot!, tooltip)!;
+      let dropdown = trigger.parentElement!;
+      let element = row.shadowRoot!.querySelector(
+        `wa-tooltip[for="${trigger.id}"]`,
+      )!;
+      dropdown.dispatchEvent(new Event("wa-show"));
+      expect(element.hasAttribute("disabled")).toBe(true);
+      // Not for events from inside the menu.
+      dropdown.firstElementChild!.dispatchEvent(
+        new Event("wa-hide", { bubbles: true }),
+      );
+      expect(element.hasAttribute("disabled")).toBe(true);
+      dropdown.dispatchEvent(new Event("wa-hide"));
+      expect(element.hasAttribute("disabled")).toBe(false);
+    }
+  });
+
+  it("only has Snooze besides the lead's quick actions", async () => {
+    let row = await render({});
+    let buttons = [...row.shadowRoot!.querySelectorAll(".actions wa-button")];
+    expect(buttons.map(tooltipText)).toEqual(["Snooze"]);
   });
 
   it("offers snoozing until before the due date", async () => {
@@ -645,19 +769,16 @@ describe("item-row", () => {
     let row = await render({ group: { due: "2026-01-20" } });
     let actions = listen(row);
 
-    let trigger = row.shadowRoot!.querySelector("button.due-trigger")!;
+    let trigger = dueBadge(row);
     expect(trigger.getAttribute("slot")).toBe("trigger");
     expect(trigger.querySelector("wa-tag")!.textContent).toContain("Due");
     let badgeMenu = trigger.parentElement!;
     expect(badgeMenu.localName).toBe("wa-dropdown");
-    let values = [...badgeMenu.querySelectorAll("wa-dropdown-item")].map((i) =>
-      i.getAttribute("value"),
-    );
-    expect(values).toEqual(
-      [...dueMenu(row).querySelectorAll("wa-dropdown-item")].map((i) =>
+    expect(
+      [...badgeMenu.querySelectorAll("wa-dropdown-item")].map((i) =>
         i.getAttribute("value"),
       ),
-    );
+    ).toEqual(["0", "1", "2", "custom", "remove"]);
     select(badgeMenu, "custom");
     expect(actions).toEqual([{ action: "due-custom", group: row.group }]);
   });
@@ -669,25 +790,19 @@ describe("item-row", () => {
         item.textContent!.includes("Clear"),
       );
 
-    // One item, whether or not the user gave the group its date.
-    for (let group of [{ due }, { due, due_override: due }]) {
-      let row = await render({ group });
-      let actions = listen(row);
-      expect(items(row).map((item) => item.getAttribute("value"))).toEqual([
-        "remove",
-      ]);
-      expect(items(row)[0].textContent).toContain("Clear due date");
-      select(dueMenu(row), "remove");
-      expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
-    }
+    let row = await render({ group: { due } });
+    let actions = listen(row);
+    expect(items(row).map((item) => item.getAttribute("value"))).toEqual([
+      "remove",
+    ]);
+    expect(items(row)[0].textContent).toContain("Clear due date");
+    select(dueMenu(row), "remove");
+    expect(actions).toEqual([{ action: "due", group: row.group, due: null }]);
 
-    // Not without a due date, even when the user cleared it.
-    expect(items(await render({}))).toEqual([]);
-    let row = await render({
-      group: { due_override: "1970-01-01" },
-    });
+    // Not without a due date.
+    row = await render({});
     expect(items(row)).toEqual([]);
-    expect(row.shadowRoot!.querySelector(".due-trigger")).toBeNull();
+    expect(dueBadge(row).textContent!.trim()).toBe("Set due date");
   });
 
   it("fires the lead's quick actions", async () => {
@@ -699,8 +814,9 @@ describe("item-row", () => {
     let row = await render({ items: [item, makeItem({ id: "other" })] });
     let actions = listen(row);
 
-    let button = row.shadowRoot!.querySelector<HTMLElement>(
-      ".actions wa-button[title='Mark complete']",
+    let button = withTooltip(
+      row.shadowRoot!.querySelector(".actions")!,
+      "Mark complete",
     )!;
     expect(button.querySelector("wa-icon")!.getAttribute("name")).toBe(
       "check_circle",
@@ -723,9 +839,7 @@ describe("item-row", () => {
     let row = await render({ item });
     let actions = listen(row);
 
-    let button = row.shadowRoot!.querySelector<HTMLElement>(
-      "wa-button[title='Open in Lando']",
-    )!;
+    let button = withTooltip(row.shadowRoot!, "Open in Lando")!;
     expect(button.getAttribute("href")).toBe("https://lando.moz.tools/D1/");
     expect(button.getAttribute("target")).toBe("_blank");
     expect(button.getAttribute("rel")).toBe("noopener noreferrer");
@@ -740,9 +854,7 @@ describe("item-row", () => {
       ],
     });
     let row = await render({ item, busy: true });
-    let button = row.shadowRoot!.querySelector(
-      "wa-button[title='Mark complete']",
-    )!;
+    let button = withTooltip(row.shadowRoot!, "Mark complete")!;
     expect(button.hasAttribute("loading")).toBe(true);
     expect(button.hasAttribute("disabled")).toBe(true);
   });
@@ -758,9 +870,7 @@ describe("item-row", () => {
       group: { snoozed_forever: true },
       snoozed: true,
     });
-    expect(
-      row.shadowRoot!.querySelector("wa-button[title='Mark complete']"),
-    ).toBeNull();
+    expect(withTooltip(row.shadowRoot!, "Mark complete")).toBeNull();
   });
 
   describe("dragging", () => {

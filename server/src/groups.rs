@@ -37,6 +37,8 @@ pub struct GroupState {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
     /// The due date the user gave the group, or [`NO_DATE`] for none.
+    /// Not sent to the dashboard, which is sent the group's due date.
+    #[serde(skip_serializing)]
     pub due_override: Option<NaiveDate>,
     /// The date the user scheduled the group for, or [`NO_DATE`] for none.
     /// Not sent to the dashboard, which is sent the group's scheduled date.

@@ -24,10 +24,14 @@ vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/input/input.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/option/option.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/select/select.js", () => ({}));
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
+  () => ({}),
+);
 
 import type { Account, SourceType } from "../api.ts";
 import type { Store } from "../store.ts";
-import { makeSource, mockFetch } from "../test-helpers.ts";
+import { makeSource, mockFetch, withTooltip } from "../test-helpers.ts";
 import type { SettingsPage } from "./settings-page.ts";
 import "./settings-page.ts";
 
@@ -111,12 +115,13 @@ async function render(sources = [makeSource()]) {
   return { page, store };
 }
 
-/** Clicks the button with `title` in the row containing `text`. */
-function clickInRow(page: SettingsPage, text: string, title: string) {
+/** Clicks the button with the tooltip `tooltip` in the row containing
+ * `text`. */
+function clickInRow(page: SettingsPage, text: string, tooltip: string) {
   let row = [...page.shadowRoot!.querySelectorAll(".row")].find((r) =>
     r.textContent!.includes(text),
   )!;
-  row.querySelector<HTMLElement>(`wa-button[title='${title}']`)!.click();
+  withTooltip(row, tooltip)!.click();
 }
 
 async function confirmDialog(page: SettingsPage) {

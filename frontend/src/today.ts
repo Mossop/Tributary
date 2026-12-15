@@ -12,11 +12,6 @@ export function isToday(group: Group, now: Date): boolean {
   return group.due != null && group.due <= today;
 }
 
-/** Whether a group is scheduled for a day after today. */
-export function isScheduledLater(group: Group, now: Date): boolean {
-  return group.scheduled != null && group.scheduled > localDate(now);
-}
-
 /** Splits groups into today's and the rest, keeping their order. */
 export function splitToday(groups: Group[], now: Date): [Group[], Group[]] {
   let today: Group[] = [];

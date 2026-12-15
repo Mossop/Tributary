@@ -6,6 +6,7 @@ import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/divider/divider.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tag/tag.js";
+import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import type {
   Group,
@@ -31,7 +32,11 @@ import {
 import { defaultTitle, groupReferences } from "../groups.ts";
 import { parseIcon } from "../icons.ts";
 import { ITEM_KINDS } from "../kinds.ts";
-import { isScheduledLater } from "../today.ts";
+import {
+  CONTROL_TOOLTIP_DELAY,
+  TEXT_TOOLTIP_DELAY,
+  toggleTriggerTooltip,
+} from "../tooltips.ts";
 
 export type ItemAction =
   | { action: "snooze"; group: Group; until: Date | null }
@@ -76,8 +81,12 @@ const MAX_REFERENCES = 3;
  * without a `/favicon.ico`. */
 const FALLBACK_REFERENCE_ICON = "language";
 
-/** The icon of a scheduled date, beside it. */
-const SCHEDULED_ICON = "event_upcoming";
+/** The icon of a scheduled date, beside it, and of Today's title. */
+export const SCHEDULED_ICON = "calendar_today";
+
+/** The icon of a due date, beside it: the one Google Tasks uses for
+ * deadlines, and not a calendar, as scheduled dates have. */
+export const DUE_ICON = "target";
 
 /** An item's or group's scheduled date: the icon and a brief date, for
  * inside a tag. */
@@ -121,37 +130,45 @@ export function renderKindIcon(kind: ItemKind, className: string) {
   ></wa-icon>`;
 }
 
-/** A button for a quick action: a link, or one that fires `onPerform`. */
+/** A button for a quick action: a link, or one that fires `onPerform`.
+ * `id` is unique in its shadow root, for its tooltip. */
 export function renderQuickAction(
   action: QuickAction,
   busy: boolean,
   onPerform: () => void,
+  id: string,
 ) {
   let icon = parseIcon(action.icon);
   let content =
     "symbol" in icon
       ? html`<wa-icon name=${icon.symbol} label=${action.label}></wa-icon>`
       : html`<img class="icon" src=${icon.url} alt=${action.label} />`;
+  let tooltip = html`<wa-tooltip
+    trigger="hover"
+    for=${id}
+    show-delay=${CONTROL_TOOLTIP_DELAY}
+    >${action.label}</wa-tooltip
+  >`;
   if (action.url) {
     // A link: opened by the browser, nothing for the server to do.
     return html`<wa-button
-      appearance="plain"
-      title=${action.label}
-      href=${action.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      >${content}</wa-button
-    >`;
+        id=${id}
+        appearance="plain"
+        href=${action.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        >${content}</wa-button
+      >${tooltip}`;
   }
   return html`<wa-button
-    appearance="plain"
-    title=${action.label}
-    ?loading=${busy}
-    ?disabled=${busy}
-    @click=${onPerform}
-  >
-    ${content}
-  </wa-button>`;
+      id=${id}
+      appearance="plain"
+      ?loading=${busy}
+      ?disabled=${busy}
+      @click=${onPerform}
+    >
+      ${content} </wa-button
+    >${tooltip}`;
 }
 
 /** An item's description, with its links linked. */
@@ -203,61 +220,91 @@ function renderReferenceIcon(
   />`;
 }
 
+/** A tooltip showing a reference's whole name, for `id`. */
+function renderReferenceTooltip(reference: Reference, id: string) {
+  return html`<wa-tooltip
+    trigger="hover"
+    for=${id}
+    show-delay=${TEXT_TOOLTIP_DELAY}
+    >${reference.name}</wa-tooltip
+  >`;
+}
+
 /** Badges for references, with their service's icon, linked when they
  * have a URL; or, when there are more than `MAX_REFERENCES`, a "Links" badge
  * opening a menu of them. `onFailed` is called if an icon fails to load, to
- * render them again with the fallback. Styled by `referenceStyles`, in an
- * element with the `references` class. */
+ * render them again with the fallback. Ids for their tooltips start with
+ * `idPrefix`, which is unique in their shadow root. Styled by
+ * `referenceStyles`, in an element with the `references` class. */
 export function renderReferences(
   references: Reference[],
   onFailed: () => void,
+  idPrefix: string,
 ): TemplateResult[] {
   if (references.length > MAX_REFERENCES) {
-    return [renderReferencesMenu(references, onFailed)];
+    return [renderReferencesMenu(references, onFailed, idPrefix)];
   }
-  return references.map((reference) => {
-    let badge = html`<wa-tag size="s" variant="neutral" title=${reference.name}>
+  return references.map((reference, index) => {
+    let id = `${idPrefix}-${index}`;
+    let badge = html`<wa-tag id=${id} size="s" variant="neutral">
       <span class="tag-content">
         ${renderReferenceIcon(reference, onFailed)}
         <span class="reference-name">${reference.name}</span>
       </span>
     </wa-tag>`;
+    let tooltip = renderReferenceTooltip(reference, id);
     return reference.url
       ? html`<a href=${reference.url} target="_blank" rel="noopener noreferrer"
-          >${badge}</a
-        >`
-      : badge;
+            >${badge}</a
+          >${tooltip}`
+      : html`${badge}${tooltip}`;
   });
 }
 
-function renderReferencesMenu(references: Reference[], onFailed: () => void) {
+function renderReferencesMenu(
+  references: Reference[],
+  onFailed: () => void,
+  idPrefix: string,
+) {
   let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
     let url = references[Number(event.detail.item.value)].url;
     if (url) {
       window.open(url, "_blank", "noopener,noreferrer");
     }
   };
-  return html`<wa-dropdown placement="bottom-start" @wa-select=${onSelect}>
-    <button slot="trigger" class="links" title="Links">
-      <wa-tag size="s" variant="neutral">
-        <span class="tag-content">
-          <wa-icon name="link"></wa-icon> Links
-          <wa-icon name="arrow_drop_down"></wa-icon>
-        </span>
-      </wa-tag>
-    </button>
-    ${references.map(
-      (reference, index) =>
-        html`<wa-dropdown-item
-          value=${String(index)}
-          ?disabled=${!reference.url}
-          title=${reference.name}
-        >
-          ${renderReferenceIcon(reference, onFailed, "icon")}
-          <span class="reference-name">${reference.name}</span>
-        </wa-dropdown-item>`,
-    )}
-  </wa-dropdown>`;
+  let id = `${idPrefix}-links`;
+  return html`<wa-dropdown
+      placement="bottom-start"
+      @wa-select=${onSelect}
+      @wa-show=${toggleTriggerTooltip}
+      @wa-hide=${toggleTriggerTooltip}
+    >
+      <button id=${id} slot="trigger" class="links">
+        <wa-tag size="s" variant="neutral">
+          <span class="tag-content">
+            <wa-icon name="link"></wa-icon> Links
+            <wa-icon name="arrow_drop_down"></wa-icon>
+          </span>
+        </wa-tag>
+      </button>
+      ${references.map(
+        (reference, index) =>
+          html`<wa-dropdown-item
+            id=${`${idPrefix}-${index}`}
+            value=${String(index)}
+            ?disabled=${!reference.url}
+          >
+            ${renderReferenceIcon(reference, onFailed, "icon")}
+            <span class="reference-name">${reference.name}</span>
+          </wa-dropdown-item>`,
+      )}
+    </wa-dropdown>
+    <wa-tooltip trigger="hover" for=${id} show-delay=${CONTROL_TOOLTIP_DELAY}
+      >Links</wa-tooltip
+    >
+    ${references.map((reference, index) =>
+      renderReferenceTooltip(reference, `${idPrefix}-${index}`),
+    )}`;
 }
 
 /** Styles for `renderReferences`' badges and menu, and tags' content. */
@@ -534,15 +581,38 @@ export class ItemRow extends LitElement {
 
       /* The due and scheduled date badges are buttons opening their
          menus. */
-      .due-trigger {
+      .date-trigger {
         all: unset;
         cursor: pointer;
         border-radius: var(--wa-border-radius-m);
       }
 
-      .due-trigger:focus-visible {
+      .date-trigger:focus-visible {
         outline: var(--wa-focus-ring);
         outline-offset: var(--wa-focus-ring-offset);
+      }
+
+      /* Badges for a date the group doesn't have are quiet, with a dashed
+         outline, so the dates it has stand out. */
+      /* The buttons make the top line taller than the title, leaving space
+         above it. The badges fill the bottom line, so this matches it. */
+      .bottom {
+        margin-bottom: var(--wa-space-xs);
+      }
+
+      /* When a snoozed group comes back, before the button unsnoozing
+         it. */
+      .snoozed-until {
+        align-self: center;
+        margin-inline-end: var(--wa-space-s);
+        color: var(--wa-color-text-quiet);
+        font-size: var(--wa-font-size-s);
+      }
+
+      wa-tag.unset {
+        background-color: transparent;
+        border-style: dashed;
+        color: var(--wa-color-text-quiet);
       }
 
       /* Due badges are yellow tomorrow and a brighter yellow today, then
@@ -701,13 +771,19 @@ export class ItemRow extends LitElement {
       return nothing;
     }
     return html`<span
-      class="handle"
-      draggable="true"
-      title="Drag onto another item to group them"
-      @dragstart=${this.onDragStart}
-    >
-      <wa-icon name="drag_indicator" label="Drag to group"></wa-icon>
-    </span>`;
+        id="handle"
+        class="handle"
+        draggable="true"
+        @dragstart=${this.onDragStart}
+      >
+        <wa-icon name="drag_indicator" label="Drag to group"></wa-icon>
+      </span>
+      <wa-tooltip
+        trigger="hover"
+        for="handle"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Drag onto another item to group them</wa-tooltip
+      >`;
   }
 
   /** The item leading the group. */
@@ -715,10 +791,24 @@ export class ItemRow extends LitElement {
     return this.group.items[0];
   }
 
+  /** The group's due date, or "Set due date" when it has none, as a badge
+   * opening the due date menu. In the snoozed view it's only shown when
+   * set, and isn't a control. */
   private renderDue() {
     let due = this.group.due;
     if (!due) {
-      return nothing;
+      if (this.snoozed) {
+        return nothing;
+      }
+      return this.renderDueMenu(
+        html`<wa-tag size="s" variant="neutral" class="unset">
+          <span class="tag-content">
+            <wa-icon name=${DUE_ICON}></wa-icon>
+            Set due date
+          </span>
+        </wa-tag>`,
+        "Set a due date",
+      );
     }
     let today = localDate(this.now);
     let overdue = isOverdue(this.group, today);
@@ -736,33 +826,35 @@ export class ItemRow extends LitElement {
     } else if (days == 1) {
       colours = "due";
     }
-    // Clicking the badge opens the due date menu.
-    return this.renderDueMenu(
-      html`<button
-        slot="trigger"
-        class="due-trigger"
-        title="${absoluteDate(due)}. Change the due date"
-      >
-        <wa-tag
-          size="s"
-          variant=${overdue ? "danger" : "neutral"}
-          class=${colours}
-          style=${style}
-        >
-          <span class="tag-content">
-            <wa-icon
-              name=${this.group.due_override ? "edit_calendar" : "event"}
-            ></wa-icon>
-            Due ${relativeDay(due, today)}
-          </span>
-        </wa-tag>
-      </button>`,
-      "bottom-start",
-    );
+    let badge = html`<wa-tag
+      size="s"
+      variant=${overdue ? "danger" : "neutral"}
+      class=${colours}
+      style=${style}
+    >
+      <span class="tag-content">
+        <wa-icon name=${DUE_ICON}></wa-icon>
+        Due ${relativeDay(due, today)}
+      </span>
+    </wa-tag>`;
+    let tooltip = `Due ${absoluteDate(due, today)}`;
+    return this.snoozed
+      ? this.renderDate("due", badge, tooltip)
+      : this.renderDueMenu(badge, tooltip);
   }
 
-  /** The due date menu, opened by `trigger` (which has `slot="trigger"`). */
-  private renderDueMenu(trigger: TemplateResult, placement: string) {
+  /** A date `badge` that isn't a control, as in the snoozed view, whose
+   * tooltip says `tooltip`. */
+  private renderDate(id: string, badge: TemplateResult, tooltip: string) {
+    return html`<span id=${id}>${badge}</span>
+      <wa-tooltip trigger="hover" for=${id} show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${tooltip}</wa-tooltip
+      >`;
+  }
+
+  /** The due date menu, opened by a button showing `badge`, whose tooltip
+   * says `tooltip`. */
+  private renderDueMenu(badge: TemplateResult, tooltip: string) {
     let presets = duePresets(this.now);
     let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
@@ -778,18 +870,26 @@ export class ItemRow extends LitElement {
         });
       }
     };
-    return html`<wa-dropdown placement=${placement} @wa-select=${onSelect}>
-      ${trigger}
-      ${presets.map(
-        (preset, index) =>
-          html`<wa-dropdown-item value=${String(index)}>
-            ${preset.label}
-            <span slot="details">${mediumDate(preset.date)}</span>
-          </wa-dropdown-item>`,
-      )}
-      <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
-      ${this.renderClearDue()}
-    </wa-dropdown>`;
+    return html`<wa-dropdown
+        placement="bottom-end"
+        @wa-select=${onSelect}
+        @wa-show=${toggleTriggerTooltip}
+        @wa-hide=${toggleTriggerTooltip}
+      >
+        <button id="due" slot="trigger" class="date-trigger">${badge}</button>
+        ${presets.map(
+          (preset, index) =>
+            html`<wa-dropdown-item value=${String(index)}>
+              ${preset.label}
+              <span slot="details">${mediumDate(preset.date)}</span>
+            </wa-dropdown-item>`,
+        )}
+        <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
+        ${this.renderClearDue()}
+      </wa-dropdown>
+      <wa-tooltip trigger="hover" for="due" show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${tooltip}</wa-tooltip
+      >`;
   }
 
   /** Removes the group's due date, if it has one. */
@@ -803,42 +903,53 @@ export class ItemRow extends LitElement {
 
   private renderSnoozedUntil() {
     if (this.group.snoozed_forever) {
-      return html`<span>Snoozed forever</span>`;
+      return html`<span class="snoozed-until">Snoozed forever</span>`;
     }
     if (this.group.snoozed_until) {
       let until = new Date(this.group.snoozed_until);
-      return html`<span title=${absoluteTime(until)}
-        >Snoozed until ${absoluteTime(until)}</span
-      >`;
+      return html`<span id="snoozed-until" class="snoozed-until"
+          >Snoozed until ${absoluteTime(until)}</span
+        >
+        <wa-tooltip
+          trigger="hover"
+          for="snoozed-until"
+          show-delay=${TEXT_TOOLTIP_DELAY}
+          >${absoluteTime(until)}</wa-tooltip
+        >`;
     }
     return nothing;
   }
 
-  /** The group's scheduled date, if it's after today: today's (and
-   * earlier) groups are under Today. */
+  /** The group's scheduled date, or its icon alone when it has none, as a
+   * badge opening the scheduled date menu. In the snoozed view it's only
+   * shown when set, and isn't a control. */
   private renderScheduled() {
     let scheduled = this.group.scheduled;
-    if (!scheduled || !isScheduledLater(this.group, this.now)) {
-      return nothing;
+    if (!scheduled) {
+      if (this.snoozed) {
+        return nothing;
+      }
+      return this.renderScheduledMenu(
+        html`<wa-tag size="s" variant="neutral" class="unset">
+          <span class="tag-content">
+            <wa-icon name=${SCHEDULED_ICON} label="Schedule"></wa-icon>
+          </span>
+        </wa-tag>`,
+        "Schedule",
+      );
     }
-    // Clicking the badge opens the scheduled date menu.
-    return this.renderScheduledMenu(
-      html`<button
-        slot="trigger"
-        class="due-trigger scheduled"
-        title="Scheduled for ${absoluteDate(scheduled)}. Change the scheduled date"
-      >
-        <wa-tag size="s" variant="neutral">
-          ${renderScheduledDate(scheduled, this.now)}
-        </wa-tag>
-      </button>`,
-      "bottom-start",
-    );
+    let badge = html`<wa-tag size="s" variant="neutral">
+      ${renderScheduledDate(scheduled, this.now)}
+    </wa-tag>`;
+    let tooltip = `Scheduled for ${absoluteDate(scheduled, localDate(this.now))}`;
+    return this.snoozed
+      ? this.renderDate("scheduled", badge, tooltip)
+      : this.renderScheduledMenu(badge, tooltip);
   }
 
-  /** The scheduled date menu, opened by `trigger` (which has
-   * `slot="trigger"`). */
-  private renderScheduledMenu(trigger: TemplateResult, placement: string) {
+  /** The scheduled date menu, opened by a button showing `badge`, whose
+   * tooltip says `tooltip`. */
+  private renderScheduledMenu(badge: TemplateResult, tooltip: string) {
     let presets = [
       { label: "Today", date: localDate(this.now) },
       ...duePresets(this.now),
@@ -857,18 +968,31 @@ export class ItemRow extends LitElement {
         });
       }
     };
-    return html`<wa-dropdown placement=${placement} @wa-select=${onSelect}>
-      ${trigger}
-      ${presets.map(
-        (preset, index) =>
-          html`<wa-dropdown-item value=${String(index)}>
-            ${preset.label}
-            <span slot="details">${mediumDate(preset.date)}</span>
-          </wa-dropdown-item>`,
-      )}
-      <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
-      ${this.renderClearScheduled()}
-    </wa-dropdown>`;
+    return html`<wa-dropdown
+        placement="bottom-end"
+        @wa-select=${onSelect}
+        @wa-show=${toggleTriggerTooltip}
+        @wa-hide=${toggleTriggerTooltip}
+      >
+        <button id="scheduled" slot="trigger" class="date-trigger">
+          ${badge}
+        </button>
+        ${presets.map(
+          (preset, index) =>
+            html`<wa-dropdown-item value=${String(index)}>
+              ${preset.label}
+              <span slot="details">${mediumDate(preset.date)}</span>
+            </wa-dropdown-item>`,
+        )}
+        <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
+        ${this.renderClearScheduled()}
+      </wa-dropdown>
+      <wa-tooltip
+        trigger="hover"
+        for="scheduled"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${tooltip}</wa-tooltip
+      >`;
   }
 
   /** Removes the group's scheduled date, if it has one. */
@@ -882,13 +1006,15 @@ export class ItemRow extends LitElement {
 
   private renderActions() {
     if (this.snoozed) {
-      return html`<wa-button
-        appearance="plain"
-        @click=${() => this.fire({ action: "unsnooze", group: this.group })}
-      >
-        <wa-icon slot="start" name="notifications_active"></wa-icon>
-        Unsnooze
-      </wa-button>`;
+      return html`${this.renderSnoozedUntil()}
+        <wa-button
+          appearance="plain"
+          size="small"
+          @click=${() => this.fire({ action: "unsnooze", group: this.group })}
+        >
+          <wa-icon slot="start" name="notifications_active"></wa-icon>
+          Unsnooze
+        </wa-button>`;
     }
 
     let presets = snoozePresets(this.now, this.group.due);
@@ -910,22 +1036,20 @@ export class ItemRow extends LitElement {
     let lead = this.lead;
     return html`
       ${lead.actions.map((action) =>
-        renderQuickAction(action, this.busy, () =>
-          this.fire({ action: "quick", item: lead, id: action.id }),
+        renderQuickAction(
+          action,
+          this.busy,
+          () => this.fire({ action: "quick", item: lead, id: action.id }),
+          `action-${action.id}`,
         ),
       )}
-      ${this.renderScheduledMenu(
-        html`<wa-button
-          slot="trigger"
-          appearance="plain"
-          title="Scheduled date"
-        >
-          <wa-icon name="today" label="Scheduled date"></wa-icon>
-        </wa-button>`,
-        "bottom-end",
-      )}
-      <wa-dropdown placement="bottom-end" @wa-select=${onSnooze}>
-        <wa-button slot="trigger" appearance="plain" title="Snooze">
+      <wa-dropdown
+        placement="bottom-end"
+        @wa-select=${onSnooze}
+        @wa-show=${toggleTriggerTooltip}
+        @wa-hide=${toggleTriggerTooltip}
+      >
+        <wa-button id="snooze" slot="trigger" appearance="plain">
           <wa-icon name="snooze" label="Snooze"></wa-icon>
         </wa-button>
         ${presets.map(
@@ -939,12 +1063,12 @@ export class ItemRow extends LitElement {
         <wa-divider></wa-divider>
         <wa-dropdown-item value="forever">Forever</wa-dropdown-item>
       </wa-dropdown>
-      ${this.renderDueMenu(
-        html`<wa-button slot="trigger" appearance="plain" title="Due date">
-          <wa-icon name="edit_calendar" label="Due date"></wa-icon>
-        </wa-button>`,
-        "bottom-end",
-      )}
+      <wa-tooltip
+        trigger="hover"
+        for="snooze"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Snooze</wa-tooltip
+      >
     `;
   }
 
@@ -974,23 +1098,29 @@ export class ItemRow extends LitElement {
     );
     let one = items.length == 1;
     return html`<button
-      class="members"
-      title=${one ? "Show the item" : `Show all ${items.length} items`}
-      @click=${() => this.fire({ action: "open-group", group: this.group })}
-    >
-      <wa-tag size="s" variant="neutral">
-        <span class="tag-content">
-          ${kinds.map(
-            ({ kind, icon }) =>
-              html`<wa-icon
-                name=${icon}
-                style="color: var(--kind-${kind})"
-              ></wa-icon>`,
-          )}
-          ${items.length} ${one ? "item" : "items"}
-        </span>
-      </wa-tag>
-    </button>`;
+        id="members"
+        class="members"
+        @click=${() => this.fire({ action: "open-group", group: this.group })}
+      >
+        <wa-tag size="s" variant="neutral">
+          <span class="tag-content">
+            ${kinds.map(
+              ({ kind, icon }) =>
+                html`<wa-icon
+                  name=${icon}
+                  style="color: var(--kind-${kind})"
+                ></wa-icon>`,
+            )}
+            ${items.length} ${one ? "item" : "items"}
+          </span>
+        </wa-tag>
+      </button>
+      <wa-tooltip
+        trigger="hover"
+        for="members"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${one ? "Show the item" : `Show all ${items.length} items`}</wa-tooltip
+      >`;
   }
 
   /** Renders the references again once an icon failed, with the fallback. */
@@ -1026,22 +1156,34 @@ export class ItemRow extends LitElement {
                   : nothing
               }
               <a
+                id="title"
                 class="title"
-                title=${title}
                 href=${lead.link ?? lead.url}
                 target="_blank"
                 rel="noopener noreferrer"
                 >${title}</a
               >
+              <wa-tooltip
+                trigger="hover"
+                for="title"
+                show-delay=${TEXT_TOOLTIP_DELAY}
+                >${title}</wa-tooltip
+              >
               <wa-button
+                id="rename"
                 class="rename"
                 appearance="plain"
                 size="small"
-                title="Rename"
                 @click=${() => this.fire({ action: "rename", group: this.group })}
               >
                 <wa-icon name="edit" label="Rename"></wa-icon>
               </wa-button>
+              <wa-tooltip
+                trigger="hover"
+                for="rename"
+                show-delay=${CONTROL_TOOLTIP_DELAY}
+                >Rename</wa-tooltip
+              >
             </div>
             ${
               // Only an item shown as itself has its description; a group's
@@ -1056,24 +1198,25 @@ export class ItemRow extends LitElement {
     `;
   }
 
-  /** The group's items and references beside its scheduled and due dates
-   * and snooze state, if there are any. */
+  /** The group's items and references beside its scheduled and due
+   * dates. */
   private renderBottom() {
-    let references = [
-      this.renderMembers(),
-      ...renderReferences(this.shownReferences(), this.iconFailed),
-    ].filter((part) => part != nothing);
-    let meta = [
-      this.renderScheduled(),
-      this.renderDue(),
-      this.snoozed ? this.renderSnoozedUntil() : nothing,
-    ].filter((part) => part != nothing);
-    if (references.length == 0 && meta.length == 0) {
+    // Only a snoozed group can have none of them.
+    if (
+      this.snoozed &&
+      !this.showsDrawer &&
+      this.shownReferences().length == 0 &&
+      !this.group.scheduled &&
+      !this.group.due
+    ) {
       return nothing;
     }
     return html`<div class="bottom">
-      <div class="references">${references}</div>
-      <div class="meta">${meta}</div>
+      <div class="references">
+        ${this.renderMembers()}
+        ${renderReferences(this.shownReferences(), this.iconFailed, "reference")}
+      </div>
+      <div class="meta">${this.renderScheduled()} ${this.renderDue()}</div>
     </div>`;
   }
 }

@@ -184,9 +184,6 @@ export interface Group {
   due: string | null;
   /** Whether its earliest due item's date is a source's default. */
   due_is_default: boolean;
-  /** The due date the user gave it, "1970-01-01" for none, or null when it
-   * tracks its items. */
-  due_override: string | null;
   /** The date it's scheduled for, "YYYY-MM-DD", worked out like `due`. */
   scheduled: string | null;
   /** The title the user gave the group, shown instead of its lead's. */

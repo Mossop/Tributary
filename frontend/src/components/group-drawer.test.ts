@@ -18,9 +18,19 @@ vi.mock(
 );
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
+  () => ({}),
+);
 
 import { absoluteDate } from "../format.ts";
-import { makeGroup, makeItem, makeSource } from "../test-helpers.ts";
+import {
+  makeGroup,
+  makeItem,
+  makeSource,
+  tooltipText,
+  withTooltip,
+} from "../test-helpers.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
 import "./group-drawer.ts";
 import type { ItemAction } from "./item-row.ts";
@@ -99,14 +109,16 @@ describe("group-drawer", () => {
     // Its own scheduled and due dates, from its source.
     let [scheduled, due] = patch.querySelectorAll(".meta wa-tag");
     expect(scheduled.querySelector("wa-icon")!.getAttribute("name")).toBe(
-      "event_upcoming",
+      "calendar_today",
     );
-    expect(scheduled.getAttribute("title")).toContain("Scheduled for");
+    expect(tooltipText(scheduled)).toContain("Scheduled for");
     expect(scheduled.textContent).not.toContain("Scheduled");
     // Overdue from the day after its due date, in days.
     expect(due.getAttribute("variant")).toBe("danger");
     expect(due.textContent).toContain("Due yesterday");
-    expect(due.getAttribute("title")).toBe(absoluteDate("2026-01-09"));
+    expect(tooltipText(due)).toBe(
+      "Due " + absoluteDate("2026-01-09", "2026-01-10"),
+    );
     expect(patch.querySelector(".description")!.textContent).toContain(
       "owner/repo #1 · PR by alice",
     );
@@ -161,9 +173,7 @@ describe("group-drawer", () => {
     let drawer = await render({ group, busy: [] });
     let actions: ItemAction[] = [];
     drawer.addEventListener("item-action", (e) => actions.push(e.detail));
-    let button = drawer.shadowRoot!.querySelector<HTMLElement>(
-      "wa-button[title='Mark complete']",
-    )!;
+    let button = withTooltip(drawer.shadowRoot!, "Mark complete")!;
     button.click();
     expect(actions).toEqual([
       { action: "quick", item: group.items[1], id: "complete" },

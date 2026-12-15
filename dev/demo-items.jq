@@ -224,5 +224,15 @@ def gmail(id): {source: "gmail", id: id};
     url: "https://tasks.google.com/task/snoozed",
     modified: at(-30),
     description: "Shown in the snoozed view"
+  },
+  {
+    id: "snoozed-dated",
+    kind: "task",
+    title: "Snoozed forever with dates",
+    url: "https://tasks.google.com/task/snoozed-dated",
+    modified: at(-40),
+    description: "Its dates show in the snoozed view, but can't be changed there",
+    due: date_at(24 * 10),
+    scheduled: on(8)
   }
 ]

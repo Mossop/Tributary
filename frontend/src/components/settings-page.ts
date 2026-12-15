@@ -5,6 +5,7 @@ import "@awesome.me/webawesome/dist/components/callout/callout.js";
 import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
 import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
+import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import * as api from "../api.ts";
 import type {
@@ -15,6 +16,7 @@ import type {
   SourceType,
 } from "../api.ts";
 import { parseIcon } from "../icons.ts";
+import { CONTROL_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   connectError,
   missingAccount,
@@ -383,27 +385,39 @@ export class SettingsPage extends LitElement {
         </wa-button>
       </div>
       ${this.contexts.map(
-        (context) =>
+        (context, index) =>
           html`<div class="row">
             <wa-icon class="icon" name=${context.icon ?? "label"}></wa-icon>
             <div class="main">
               <div class="title">${context.name}</div>
             </div>
             <wa-button
+              id="context-${index}-edit"
               appearance="plain"
-              title="Edit"
               @click=${() => this.editContext(context)}
             >
               <wa-icon name="edit" label="Edit"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="context-${index}-edit"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Edit</wa-tooltip
+            >
             <wa-button
+              id="context-${index}-delete"
               appearance="plain"
-              title="Delete"
               ?disabled=${this.contexts.length == 1}
               @click=${() => this.deleteContext(context)}
             >
               <wa-icon name="delete" label="Delete"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="context-${index}-delete"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Delete</wa-tooltip
+            >
           </div>`,
       )}
     </section>`;
@@ -457,7 +471,7 @@ export class SettingsPage extends LitElement {
           : nothing
       }
       ${this.accounts.map(
-        (account) =>
+        (account, index) =>
           html`<div class="row">
             ${this.renderAccountIcon(providers.get(account.provider))}
             <div class="main">
@@ -480,19 +494,31 @@ export class SettingsPage extends LitElement {
               }
             </div>
             <wa-button
+              id="account-${index}-reconnect"
               appearance="plain"
-              title="Reconnect"
               @click=${() => this.connect(account.provider, account)}
             >
               <wa-icon name="sync" label="Reconnect"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="account-${index}-reconnect"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Reconnect</wa-tooltip
+            >
             <wa-button
+              id="account-${index}-remove"
               appearance="plain"
-              title="Remove"
               @click=${() => this.deleteAccount(account)}
             >
               <wa-icon name="delete" label="Remove"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="account-${index}-remove"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Remove</wa-tooltip
+            >
           </div>`,
       )}
     </section>`;
@@ -537,7 +563,7 @@ export class SettingsPage extends LitElement {
           : nothing
       }
       ${this.sources.map(
-        (source) =>
+        (source, index) =>
           html`<div class="row">
             ${this.renderSourceIcon(source)}
             <div class="main">
@@ -557,19 +583,31 @@ export class SettingsPage extends LitElement {
               }
             </div>
             <wa-button
+              id="source-${index}-edit"
               appearance="plain"
-              title="Edit"
               @click=${() => this.editSource(source)}
             >
               <wa-icon name="edit" label="Edit"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="source-${index}-edit"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Edit</wa-tooltip
+            >
             <wa-button
+              id="source-${index}-delete"
               appearance="plain"
-              title="Delete"
               @click=${() => this.deleteSource(source)}
             >
               <wa-icon name="delete" label="Delete"></wa-icon>
             </wa-button>
+            <wa-tooltip
+              trigger="hover"
+              for="source-${index}-delete"
+              show-delay=${CONTROL_TOOLTIP_DELAY}
+              >Delete</wa-tooltip
+            >
           </div>`,
       )}
     </section>`;

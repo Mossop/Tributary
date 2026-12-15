@@ -39,6 +39,10 @@ vi.mock(
   "@awesome.me/webawesome/dist/components/textarea/textarea.js",
   () => ({}),
 );
+vi.mock(
+  "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
+  () => ({}),
+);
 
 import type { Context, Group } from "../api.ts";
 import { Store } from "../store.ts";

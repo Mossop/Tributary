@@ -40,8 +40,9 @@ list, so you can see everything you need to do in one place.
 - Items have a **scheduled date** too: the day you mean to work on them,
   where the due date is when they have to be done by. Google tasks are
   scheduled for their date in Google Tasks; any item can be scheduled from
-  its menu (today, tomorrow, later or a picked date). A badge shows a date
-  that's still to come. **Today's items** are shown in a section above the
+  its badge (today, tomorrow, later or a picked date). Each item has a
+  scheduled date badge and a due date badge, quiet with a dashed outline
+  until it has that date, which open their menus. **Today's items** are shown in a section above the
   rest of the list: those scheduled for today or earlier, and those without
   a scheduled date that are overdue or due by the end of today (default due
   dates included). An item scheduled for a later day isn't one of today's,

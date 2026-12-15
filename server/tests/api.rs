@@ -96,7 +96,6 @@ async fn items_are_filtered_by_context_and_sorted() {
             "due_is_default": false,
             "scheduled": null,
             "summary": null,
-            "due_override": null,
             "title": null,
             "snoozed_until": null,
             "snoozed_forever": false,
@@ -348,7 +347,8 @@ async fn due_override() {
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[0]["items"][0]["id"], "2");
     assert_eq!(groups[0]["due"], "2026-01-05");
-    assert_eq!(groups[0]["due_override"], "2026-01-05");
+    let group = groups[0]["id"].as_i64().unwrap();
+    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-01-05"));
 
     // Clearing a due date the source can't edit overrides it with none,
     // which hides the item's own.
@@ -360,7 +360,8 @@ async fn due_override() {
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[1]["items"][0]["id"], "1");
     assert!(groups[1]["due"].is_null());
-    assert_eq!(groups[1]["due_override"], "1970-01-01");
+    let group = groups[1]["id"].as_i64().unwrap();
+    assert_eq!(app.due_override(group).await.as_deref(), Some("1970-01-01"));
     assert_eq!(app.ids("/api/contexts/home/items").await, ["b/2", "b/1"]);
 
     // Setting one again replaces it.
