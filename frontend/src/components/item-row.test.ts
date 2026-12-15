@@ -331,6 +331,17 @@ describe("item-row", () => {
     expect(actions).toEqual([{ action: "rename", group: row.group }]);
   });
 
+  it("calls the title's button Edit for an item renamed in its source", async () => {
+    let row = await render({
+      item: makeItem(),
+      source: makeSource({ capabilities: ["rename"] }),
+    });
+    let actions = listen(row);
+    expect(withTooltip(row.shadowRoot!, "Rename")).toBeNull();
+    withTooltip(row.shadowRoot!, "Edit")!.click();
+    expect(actions).toEqual([{ action: "rename", group: row.group }]);
+  });
+
   it("opens the group's items from a badge showing their kinds", async () => {
     let items = [
       makeItem({ id: "1", kind: "issue" }),

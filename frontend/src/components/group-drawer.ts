@@ -68,6 +68,10 @@ export class GroupDrawer extends LitElement {
         padding: var(--wa-space-xs) 0;
       }
 
+      .item:hover .rename::part(base) {
+        opacity: 1;
+      }
+
       .item + .item {
         border-top: var(--wa-border-width-s) solid
           var(--wa-color-surface-border);
@@ -180,6 +184,28 @@ export class GroupDrawer extends LitElement {
                 show-delay=${TEXT_TOOLTIP_DELAY}
                 >${item.title}</wa-tooltip
               >
+              ${
+                source?.capabilities.includes("rename")
+                  ? html`<wa-button
+                        id="${prefix}-edit"
+                        class="rename"
+                        appearance="plain"
+                        size="small"
+                        @click=${() =>
+                          this.dispatchEvent(
+                            new ItemActionEvent({ action: "edit", item }),
+                          )}
+                      >
+                        <wa-icon name="edit" label="Edit"></wa-icon>
+                      </wa-button>
+                      <wa-tooltip
+                        trigger="hover"
+                        for="${prefix}-edit"
+                        show-delay=${CONTROL_TOOLTIP_DELAY}
+                        >Edit</wa-tooltip
+                      >`
+                  : nothing
+              }
             </div>
             ${renderDescription(item)}
           </div>
@@ -199,27 +225,6 @@ export class GroupDrawer extends LitElement {
                 `${prefix}-action-${action.id}`,
               ),
             )}
-            ${
-              source?.capabilities.includes("rename")
-                ? html`<wa-button
-                      id="${prefix}-edit"
-                      class="edit"
-                      appearance="plain"
-                      @click=${() =>
-                        this.dispatchEvent(
-                          new ItemActionEvent({ action: "edit", item }),
-                        )}
-                    >
-                      <wa-icon name="edit" label="Edit"></wa-icon>
-                    </wa-button>
-                    <wa-tooltip
-                      trigger="hover"
-                      for="${prefix}-edit"
-                      show-delay=${CONTROL_TOOLTIP_DELAY}
-                      >Edit</wa-tooltip
-                    >`
-                : nothing
-            }
             ${
               item.manually_grouped
                 ? html`<wa-button

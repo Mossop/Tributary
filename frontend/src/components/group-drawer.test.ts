@@ -215,7 +215,7 @@ describe("group-drawer", () => {
     let actions: ItemAction[] = [];
     drawer.addEventListener("item-action", (e) => actions.push(e.detail));
     let buttons = [
-      ...drawer.shadowRoot!.querySelectorAll<HTMLElement>("wa-button.edit"),
+      ...drawer.shadowRoot!.querySelectorAll<HTMLElement>("wa-button.rename"),
     ];
     // Only the task's.
     expect(buttons).toHaveLength(1);

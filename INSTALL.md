@@ -401,9 +401,10 @@ hand, by dragging one row's handle onto another row; the group keeps a
 scheduled date you gave the row dropped on. The drawer's "Remove from
 group" button takes such an item out again.
 
-A row can be renamed. An item on its own is renamed in its source if the
-source can (Google Tasks); otherwise, and for groups, the title is kept on
-the dashboard.
+A row can be renamed. An item on its own is edited in its source if the
+source can (Google Tasks: its title and notes, from an "Edit" button);
+otherwise, and for groups, a "Rename" button keeps the title on the
+dashboard. Items in a group are edited in their source from the drawer.
 
 ### Snoozing
 

@@ -415,12 +415,27 @@ export const rowStyles = css`
     margin-top: var(--wa-space-xs);
   }
 
-  /* The title, with (in rows) a button renaming the group that shows on
-       hover. */
+  /* The title, with a button renaming the group or item that shows on
+     hover (of the row, or the drawer's item). */
   .heading {
     display: flex;
     align-items: center;
     gap: var(--wa-space-2xs);
+  }
+
+  .rename {
+    flex: none;
+    font-size: var(--wa-font-size-s);
+  }
+
+  .rename::part(base) {
+    opacity: 0;
+  }
+
+  /* Only keyboard focus keeps it visible: the dialog it opens gives it
+     focus back when it closes. */
+  .rename::part(base):focus-visible {
+    opacity: 1;
   }
 
   /* The item's own or its source's icon, before an item's title. */
@@ -547,19 +562,7 @@ export class ItemRow extends LitElement {
         background: var(--wa-color-brand-fill-quiet);
       }
 
-      .rename {
-        flex: none;
-        font-size: var(--wa-font-size-s);
-      }
-
-      .rename::part(base) {
-        opacity: 0;
-      }
-
-      /* Only keyboard focus keeps it visible: the dialog it opens gives it
-       focus back when it closes. */
-      :host(:hover) .rename::part(base),
-      .rename::part(base):focus-visible {
+      :host(:hover) .rename::part(base) {
         opacity: 1;
       }
 
@@ -1134,6 +1137,10 @@ export class ItemRow extends LitElement {
     // A group has a group icon.
     let single = !this.showsDrawer;
     let hasSourceIcon = (lead.icon ?? source?.icon) != null;
+    // An item alone in its group is renamed in its source if it can be,
+    // along with its description: that edits it.
+    let renameLabel =
+      single && source?.capabilities.includes("rename") ? "Edit" : "Rename";
     return html`
       ${this.renderHandle()}
       ${
@@ -1175,13 +1182,13 @@ export class ItemRow extends LitElement {
                 size="small"
                 @click=${() => this.fire({ action: "rename", group: this.group })}
               >
-                <wa-icon name="edit" label="Rename"></wa-icon>
+                <wa-icon name="edit" label=${renameLabel}></wa-icon>
               </wa-button>
               <wa-tooltip
                 trigger="hover"
                 for="rename"
                 show-delay=${CONTROL_TOOLTIP_DELAY}
-                >Rename</wa-tooltip
+                >${renameLabel}</wa-tooltip
               >
             </div>
             ${

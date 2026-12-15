@@ -283,8 +283,12 @@ Remove what a change makes untrue as well as adding what's new.
   renamed in its source, empty if it has none to edit); other groups,
   including any of several items, get the title instead. Items in groups
   of several are renamed in their source one at a time from
-  `group-drawer`'s edit button (`PUT /api/items/{source}/{item}/title`,
-  same body), which leaves the group's title alone.
+  `group-drawer`'s edit button, beside each title where rows have theirs
+  and shown on hover the same way (`PUT /api/items/{source}/{item}/title`,
+  same body), which leaves the group's title alone. The button and
+  `title-dialog` say "Edit" for an item renamed in its source (`RENAME`),
+  and "Rename" for a title kept on the dashboard; the dialog has no hint
+  when editing.
   Items grouped by hand are pairs of URLs in `manual_links` (`a` < `b`),
   connected as if they shared a reference. `join` stores a pair for every
   combination of two groups' items, so `ungroup` (deleting one URL's pairs)

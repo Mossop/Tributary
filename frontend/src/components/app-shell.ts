@@ -387,10 +387,11 @@ export class AppShell extends LitElement {
             ?.capabilities.includes("rename");
         let description = group.items[0].editable_description ?? "";
         let picked = await this.titleDialog.pick(
+          inSource ? "Edit" : "Rename",
           group.title ?? (inSource ? lead : ""),
           fallback,
           inSource
-            ? "Renames the item in its source."
+            ? ""
             : fallback == lead
               ? "Leave empty to use the item's own title."
               : "Leave empty to use the generated title.",
@@ -421,9 +422,10 @@ export class AppShell extends LitElement {
         // Null when the source can't change its description.
         let description = item.editable_description;
         let picked = await this.titleDialog.pick(
+          "Edit",
           item.title,
           item.title,
-          "Changes the item in its source.",
+          "",
           description,
         );
         if (picked == null) {

@@ -21,6 +21,7 @@ export interface Titled {
 export class TitleDialog extends LitElement {
   @state() private value = "";
   @state() private placeholder = "";
+  @state() private label = "";
   @state() private hint = "";
   /** The description to edit, or null to not ask for one. */
   @state() private description: string | null = null;
@@ -38,18 +39,20 @@ export class TitleDialog extends LitElement {
 
   private resolve: ((titled: Titled | null) => void) | null = null;
 
-  /** Shows the dialog with `current` filled in (empty for no title of its
+  /** Shows the dialog, titled `label`, with `current` filled in (empty for no title of its
    * own), and with `description` a description to edit, resolving with the
    * trimmed title (empty to use the lead's, shown as `placeholder`) and
    * description, or null if cancelled. Text left from an earlier opening is
    * replaced. */
   pick(
+    label: string,
     current: string,
     placeholder: string,
     hint: string,
     description: string | null = null,
   ): Promise<Titled | null> {
     this.resolve?.(null);
+    this.label = label;
     this.value = current;
     this.placeholder = placeholder;
     this.hint = hint;
@@ -76,7 +79,7 @@ export class TitleDialog extends LitElement {
   render() {
     return html`
       <wa-dialog
-        label="Rename"
+        label=${this.label}
         ?open=${this.open}
         @wa-after-hide=${() => this.finish(null)}
       >
