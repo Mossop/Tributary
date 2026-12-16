@@ -280,6 +280,7 @@ async fn fetches_events_around_now() {
             // The calendar's colour, as the event has none.
             "color": "#9fe1e7",
             "ical_uid": "a@google.com",
+            "conference_url": null,
             // The user's own event.
             "response": "none",
             "all_day": false,
@@ -446,6 +447,48 @@ async fn maps_responses_colours_and_titles() {
     assert_eq!(event("unknown")["color"], "#9fe1e7");
     assert_eq!(event("untitled")["title"], "(No title)");
     assert_eq!(event("blank")["title"], "(No title)");
+}
+
+#[tokio::test]
+async fn finds_video_calls() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let event = |id: &str| timed(id, "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    let mut meet = event("meet");
+    meet["hangoutLink"] = "https://meet.google.com/abc-defg-hij".into();
+    meet["conferenceData"] = json!({
+        "entryPoints": [
+            { "entryPointType": "phone", "uri": "tel:+1-555-0100" },
+            { "entryPointType": "video", "uri": "https://meet.google.com/abc-defg-hij" },
+        ],
+    });
+    // An add-on's conference has no `hangoutLink`.
+    let mut zoom = event("zoom");
+    zoom["conferenceData"] = json!({
+        "entryPoints": [{ "entryPointType": "video", "uri": "https://example.zoom.us/j/123" }],
+    });
+    let mut hangout = event("hangout");
+    hangout["hangoutLink"] = "https://meet.google.com/xyz".into();
+    let mut phone = event("phone");
+    phone["conferenceData"] = json!({
+        "entryPoints": [{ "entryPointType": "phone", "uri": "tel:+1-555-0100" }],
+    });
+    mock_events(
+        &google,
+        vec![meet, zoom, hangout, phone, event("none")],
+        vec![],
+    )
+    .await;
+    add_calendar_source(&app, &account, false).await;
+    let events = agenda(&app).await;
+    let url = |id: &str| events.iter().find(|e| e["id"] == id).unwrap()["conference_url"].clone();
+    assert_eq!(url("meet"), "https://meet.google.com/abc-defg-hij");
+    assert_eq!(url("zoom"), "https://example.zoom.us/j/123");
+    assert_eq!(url("hangout"), "https://meet.google.com/xyz");
+    assert_eq!(url("phone"), Value::Null);
+    assert_eq!(url("none"), Value::Null);
 }
 
 #[tokio::test]

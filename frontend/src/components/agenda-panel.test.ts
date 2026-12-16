@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Web Awesome's components rely on browser features happy-dom lacks, so
 // leave them as plain unknown elements.
+vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock(
   "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
   () => ({}),
@@ -28,7 +29,7 @@ async function render(events: AgendaEvent[], now = at(12)) {
 
 /** The events' links, in order. */
 function links(root: ShadowRoot): HTMLAnchorElement[] {
-  return [...root.querySelectorAll("a")];
+  return [...root.querySelectorAll<HTMLAnchorElement>("a:not(.join)")];
 }
 
 afterEach(() => {
@@ -93,6 +94,23 @@ describe("agenda-panel", () => {
     expect(today.rel).toBe("noopener");
     expect(tomorrow.getAttribute("href")).toBe("https://calendar.example/e1");
     expect(tomorrow.querySelector(".title")!.textContent).toBe("Standup");
+  });
+
+  it("links to events' video calls", async () => {
+    let root = await render([
+      makeEvent(at(13), at(14), {
+        conference_url: "https://meet.example/abc",
+      }),
+      makeEvent(at(14), at(15), { id: "e2" }),
+    ]);
+    let joins = [...root.querySelectorAll<HTMLAnchorElement>("a.join")];
+    expect(joins.length).toBe(1);
+    let [event] = links(root);
+    expect(joins[0].parentElement).toBe(event.parentElement);
+    expect(joins[0].getAttribute("href")).toBe("https://meet.example/abc");
+    expect(joins[0].target).toBe("_blank");
+    expect(joins[0].rel).toBe("noopener");
+    expect(tooltipText(joins[0])).toBe("Join video call");
   });
 
   it("marks the event happening now", async () => {

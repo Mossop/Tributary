@@ -213,6 +213,8 @@ export interface AgendaEvent {
   /** Its colour, e.g. "#9fe1e7". */
   color: string | null;
   ical_uid: string | null;
+  /** Where to join its video call, if it has one. */
+  conference_url: string | null;
   /** The user's answer to the invitation; declined events aren't listed. */
   response: "accepted" | "tentative" | "unanswered" | "none";
   all_day: boolean;

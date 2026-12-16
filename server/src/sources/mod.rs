@@ -260,6 +260,9 @@ pub struct SourceEvent {
     /// calendars (and by every occurrence of a recurring event).
     #[serde(default)]
     pub ical_uid: Option<String>,
+    /// Where to join the event's video call, if it has one.
+    #[serde(default)]
+    pub conference_url: Option<String>,
     /// The user's answer to the invitation.
     #[serde(default)]
     pub response: EventResponse,
@@ -952,6 +955,7 @@ mod tests {
             link: None,
             color: None,
             ical_uid: None,
+            conference_url: None,
             response: EventResponse::Unanswered,
             time,
         };

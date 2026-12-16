@@ -15,9 +15,14 @@ def tomorrow(hours): midnight + 86400 + hours * 3600 | todate;
 # The local date `days` from today.
 def day(days): midnight + days * 86400 + 43200 | strflocaltime("%Y-%m-%d");
 def link(id): "https://calendar.google.com/calendar/event?eid=\(id)";
+# Events with these ids have video calls.
+def call(id):
+  if [id] | inside(["standup", "deep-dive", "planning", "interview", "tomorrow-standup",
+                    "design", "all-hands"])
+  then "https://meet.google.com/\(id)" else null end;
 def timed(id; title; from; to; color; response):
   {id: id, title: title, url: link(id), color: color, ical_uid: "\(id)@google.com",
-   response: response, all_day: false, start: from, end: to};
+   conference_url: call(id), response: response, all_day: false, start: from, end: to};
 def all_day(id; title; days; color):
   {id: id, title: title, url: link(id), color: color, ical_uid: "\(id)@google.com",
    response: "none", all_day: true, start: day(days), end: day(days + 1)};

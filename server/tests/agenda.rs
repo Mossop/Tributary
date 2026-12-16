@@ -19,6 +19,7 @@ fn event(id: &str, hour: i64) -> SourceEvent {
         link: None,
         color: None,
         ical_uid: None,
+        conference_url: None,
         response: EventResponse::None,
         time: EventTime::Timed {
             start,
@@ -75,7 +76,10 @@ async fn lists_a_contexts_events_by_start() {
             ..event("all-day", 0)
         },
     ]);
-    app.source("b").set_events(vec![event("early", 9)]);
+    app.source("b").set_events(vec![SourceEvent {
+        conference_url: Some("https://meet.example/early".to_string()),
+        ..event("early", 9)
+    }]);
     // Items and events can come from the same source.
     app.source("b").set_items(vec![item("task", 1, None)]);
     app.source("c").set_events(vec![event("elsewhere", 10)]);
@@ -101,6 +105,7 @@ async fn lists_a_contexts_events_by_start() {
             "link": null,
             "color": null,
             "ical_uid": null,
+            "conference_url": null,
             "response": "none",
             "all_day": true,
             "start": "2026-01-05",
@@ -108,6 +113,7 @@ async fn lists_a_contexts_events_by_start() {
         })
     );
     assert_eq!(events[1]["all_day"], false);
+    assert_eq!(events[1]["conference_url"], "https://meet.example/early");
     assert_eq!(events[1]["start"], "2026-01-05T09:00:00Z");
     assert_eq!(events[1]["end"], "2026-01-05T10:00:00Z");
 }

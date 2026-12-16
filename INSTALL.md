@@ -299,6 +299,9 @@ and the source has no default due date.
   unanswered, declined, or none when you aren't a guest (such as your own
   event without guests).
 - Events are coloured with their own colour, else their calendar's.
+- An event with a video call attached (Google Meet, or one added by an
+  add-on such as Zoom's) has a link to join it. Links that are only in the
+  event's location or description aren't found.
 - An event in several calendars of a context (the same event, starting at
   the same time) is shown once: the copy you're a guest of, else the one
   from the source first by name. An event you've declined isn't shown at
@@ -449,7 +452,8 @@ browser's time zone; an event going on past midnight is on both days
 the one happening now says "Now · until" its end and has a pulsing dot of
 its colour. Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
-Google Calendar. A day without events says "Nothing scheduled", or for
+Google Calendar, and one with a video call has a camera button beside its
+title that opens the call. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
 
 ### Groups

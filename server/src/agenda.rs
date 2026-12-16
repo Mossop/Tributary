@@ -29,6 +29,7 @@ struct EventRow {
     link: Option<String>,
     color: Option<String>,
     ical_uid: Option<String>,
+    conference_url: Option<String>,
     response: String,
     all_day: bool,
     start_time: Option<i64>,
@@ -59,6 +60,7 @@ impl EventRow {
                 link: self.link,
                 color: self.color,
                 ical_uid: self.ical_uid,
+                conference_url: self.conference_url,
                 response: EventResponse::parse(&self.response).unwrap_or_default(),
                 time,
             },
@@ -91,8 +93,8 @@ pub async fn replace_events(
             r#"
             INSERT OR REPLACE INTO agenda_events
                 (source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-                 start_time, end_time, start_date, end_date)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 start_time, end_time, start_date, end_date, conference_url)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
             "#,
         )
         .bind(source_id)
@@ -108,6 +110,7 @@ pub async fn replace_events(
         .bind(end_time)
         .bind(start_date)
         .bind(end_date)
+        .bind(&event.conference_url)
         .execute(&mut *tx)
         .await?;
     }
@@ -139,7 +142,7 @@ pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result
     let rows: Vec<EventRow> = sqlx::query_as(
         r#"
         SELECT source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-               start_time, end_time, start_date, end_date
+               start_time, end_time, start_date, end_date, conference_url
         FROM agenda_events
         WHERE source_id IN (SELECT value FROM json_each(?1))
         ORDER BY event_id

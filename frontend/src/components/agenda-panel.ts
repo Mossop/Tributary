@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
+import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import type { AgendaEvent } from "../api.ts";
@@ -13,7 +14,7 @@ import { localDate, shortTime } from "../format.ts";
 import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 
 /** Today's and tomorrow's calendar events, as a card. Each links to the
- * event; there's nothing else to do with them here. */
+ * event, and to its video call if it has one. */
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
@@ -48,14 +49,20 @@ export class AgendaPanel extends LitElement {
       padding: 0 var(--wa-space-s) var(--wa-space-s);
     }
 
-    a {
+    /* An event's link, with its video call's link over its corner. */
+    .event {
+      position: relative;
+    }
+
+    a.all-day,
+    a.timed {
       display: block;
       color: inherit;
       text-decoration: none;
       border-radius: var(--wa-border-radius-s);
     }
 
-    a:hover {
+    a.all-day:hover {
       background: var(--wa-color-neutral-fill-quiet);
     }
 
@@ -71,7 +78,7 @@ export class AgendaPanel extends LitElement {
     }
 
     /* All-day events: a line each, with a dot of their colour. */
-    .all-day {
+    a.all-day {
       display: flex;
       align-items: center;
       gap: var(--wa-space-xs);
@@ -174,6 +181,34 @@ export class AgendaPanel extends LitElement {
       background: transparent;
     }
 
+    /* The video call's link, at the end of the title's line, which leaves
+       room for it. */
+    .join {
+      position: absolute;
+      /* The camera's centre is under the dot's, and level with the
+         middle of the title's letters, a little below its line's. */
+      inset-inline-end: calc(var(--wa-space-2xs) - 1.5px);
+      bottom: calc(var(--wa-space-xs) - 2px);
+      display: flex;
+      padding: var(--wa-space-3xs);
+      color: var(--wa-color-text-quiet);
+      border-radius: var(--wa-border-radius-s);
+    }
+
+    .join:hover {
+      color: var(--wa-color-text-normal);
+      background: var(--wa-color-neutral-fill-normal);
+    }
+
+    a.all-day ~ .join {
+      bottom: 50%;
+      transform: translateY(calc(50% + 1.5px));
+    }
+
+    .event.joinable .title {
+      padding-inline-end: var(--wa-space-l);
+    }
+
     .empty {
       margin: 0;
       padding: var(--wa-space-2xs) var(--wa-space-xs);
@@ -199,7 +234,8 @@ export class AgendaPanel extends LitElement {
     // The bar or dot has the event's colour, and timed events a light tint
     // of it behind them, so text stays readable.
     let style = event.color ? `--event-color: ${event.color}` : "";
-    return html`<a
+    return html`<div class="event ${event.conference_url ? "joinable" : ""}">
+      <a
         id=${id}
         class=${classes}
         style=${style}
@@ -217,7 +253,24 @@ export class AgendaPanel extends LitElement {
       </a>
       <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
         >${event.title}</wa-tooltip
-      >`;
+      >
+      ${
+        event.conference_url
+          ? html`<a
+                id="${id}-join"
+                class="join"
+                href=${event.conference_url}
+                target="_blank"
+                rel="noopener"
+              >
+                <wa-icon name="videocam" label="Join video call"></wa-icon>
+              </a>
+              <wa-tooltip trigger="hover" for="${id}-join"
+                >Join video call</wa-tooltip
+              >`
+          : nothing
+      }
+    </div>`;
   }
 
   private renderDay(

@@ -40,7 +40,7 @@ Remove what a change makes untrue as well as adding what's new.
   Events are placed relative to when `demo` starts: today's around now
   (over, happening, to come), tomorrow's at fixed local times, all-day ones
   on both days, with "Planning review" in both calendars (merged) and
-  "Vendor call" declined (hidden). Items like real sources' have a
+  "Vendor call" declined (hidden), and video calls on some. Items like real sources' have a
   `context` worded as those sources word it, for group summaries. Both servers run under `mise
   watch`, plus `dev:ollama`; the database is only reset and seeded when
   `demo` starts, so server restarts keep it).
@@ -98,7 +98,8 @@ Remove what a change makes untrue as well as adding what's new.
   `Source::fetch` returns `Vec<SourceEntry>`, each a `SourceEntry::Item`
   (`SourceItem`) or `SourceEntry::Event` (`SourceEvent`, for the agenda):
   one fetch method by the owner's choice, not one per kind. `SourceEvent`
-  has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `response`
+  has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `conference_url`
+  (its video call's address, if it has one), `response`
   (`EventResponse`: `accepted`, `tentative`, `unanswered`, `declined`,
   `none` when the user isn't an attendee) and `time` (`EventTime::Timed`
   with instants, or `AllDay` with dates, the end exclusive), which is
@@ -195,7 +196,10 @@ Remove what a change makes untrue as well as adding what's new.
     `focusTime` types, and all-day events unless `all_day`; declined events
     are kept for the agenda's merging. `response` is the `self: true`
     attendee's `responseStatus` (`needsAction` is `unanswered`), `none`
-    without one; `color` is the `colorId`'s palette colour, else the
+    without one; `conference_url` is the `uri` of `conferenceData`'s first
+    `video` entry point (Meet's, or an add-on's such as Zoom's), else
+    `hangoutLink`, and links only in the location or description aren't
+    looked for; `color` is the `colorId`'s palette colour, else the
     calendar's; titles default to "(No title)"; `link` goes through the
     account chooser. Scopes are `calendar.calendarlist.readonly` (which
     Google documents as covering `calendarList.list`/`get` and
@@ -605,7 +609,11 @@ Remove what a change makes untrue as well as adding what's new.
   unless the user prefers reduced motion. A hovered event has the
   neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
-  kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, with no
+  kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a
+  `.event` wrapper. One with a `conference_url` (`.joinable`) also has a
+  `videocam` icon link to it (`a.join`, "Join video call" tooltip, new
+  tab), a sibling of the event's link as links can't nest, laid over the
+  end of the title's line, which is padded to leave it room. There are no
   other controls. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's

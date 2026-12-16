@@ -163,6 +163,27 @@ struct Event {
     end: Option<EventDate>,
     #[serde(default)]
     attendees: Vec<Attendee>,
+    /// The event's Meet call.
+    #[serde(rename = "hangoutLink", default)]
+    hangout_link: Option<String>,
+    /// The event's conference, Meet's or an add-on's (e.g. Zoom's).
+    #[serde(rename = "conferenceData", default)]
+    conference_data: Option<ConferenceData>,
+}
+
+#[derive(Deserialize)]
+struct ConferenceData {
+    #[serde(rename = "entryPoints", default)]
+    entry_points: Vec<EntryPoint>,
+}
+
+/// A way into a conference: `video`, `phone`, `sip` or `more`.
+#[derive(Deserialize)]
+struct EntryPoint {
+    #[serde(rename = "entryPointType", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    uri: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -225,6 +246,13 @@ impl Event {
             .summary
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "(No title)".to_string());
+        let conference_url = self
+            .conference_data
+            .into_iter()
+            .flat_map(|data| data.entry_points)
+            .find(|entry| entry.kind.as_deref() == Some("video"))
+            .and_then(|entry| entry.uri)
+            .or(self.hangout_link);
         let url = self
             .html_link
             .unwrap_or_else(|| "https://calendar.google.com/calendar/".to_string());
@@ -235,6 +263,7 @@ impl Event {
             url,
             color,
             ical_uid: self.ical_uid,
+            conference_url,
             response,
             time,
         })

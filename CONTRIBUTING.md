@@ -363,7 +363,8 @@ Each `SourceEvent`, shown in the dashboard's agenda, has a stable `id` (each
 occurrence of a recurring event its own), `title`, `url` and `time`, either
 `EventTime::Timed` (`start` and `end` instants) or `EventTime::AllDay`
 (`start` and `end` dates, the end exclusive), and optional `link` (as for
-items), `color` (a CSS colour such as `#7986cb`), `ical_uid` and
+items), `color` (a CSS colour such as `#7986cb`), `ical_uid`,
+`conference_url` (where to join its video call) and
 `response` (the user's answer: `Accepted`, `Tentative`, `Unanswered`,
 `Declined`, or `None` when they aren't an attendee). Copies of an
 occurrence in several of a context's sources (the same `ical_uid` and
