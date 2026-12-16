@@ -135,6 +135,38 @@ export function sourceAccount(
   return accounts.find((a) => a.id == source.config[field.key]) ?? null;
 }
 
+/** Whether an account must be connected again. */
+export function needsReconnecting(account: Account): boolean {
+  return account.revoked || account.missing_scopes;
+}
+
+/** Whether an account one of `sources` uses must be connected again. */
+export function sourcesNeedReconnecting(
+  sources: Source[],
+  types: SourceType[],
+  accounts: Account[],
+): boolean {
+  return sources.some((source) => {
+    let account = sourceAccount(source, types, accounts);
+    return account != null && needsReconnecting(account);
+  });
+}
+
+/** Whether one of `sources` couldn't update for a reason fixed on its
+ * context's tab: one whose account needs reconnecting is fixed on the
+ * Accounts tab instead. */
+export function sourcesNeedFixing(
+  sources: Source[],
+  types: SourceType[],
+  accounts: Account[],
+): boolean {
+  return sources.some(
+    (source) =>
+      source.status.last_error &&
+      !sourcesNeedReconnecting([source], types, accounts),
+  );
+}
+
 /** The accounts that can be chosen for an account field. */
 export function accountsFor(
   provider: string | null,

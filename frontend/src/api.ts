@@ -438,11 +438,15 @@ export function addTokenAccount(
   );
 }
 
-/** Where to send the browser to connect an account, or to reconnect
- * `accountId`. The server redirects back to the settings page. */
+/** Where to send the browser to connect an account with `provider`, or
+ * reconnect `accountId`. It comes back to the page it left from. */
 export function connectUrl(provider: string, accountId?: string) {
-  let url = `/api/accounts/${encodeURIComponent(provider)}/connect`;
-  return accountId ? `${url}?account=${encodeURIComponent(accountId)}` : url;
+  let query = new URLSearchParams();
+  if (accountId) {
+    query.set("account", accountId);
+  }
+  query.set("return_to", location.pathname + location.search);
+  return `/api/accounts/${encodeURIComponent(provider)}/connect?${query}`;
 }
 
 function sourcePath(id: string) {

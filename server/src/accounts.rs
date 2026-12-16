@@ -133,9 +133,9 @@ pub struct Accounts {
     pool: SqlitePool,
     google: Option<GoogleClient>,
     tokens: Mutex<HashMap<String, AccessToken>>,
-    /// Connect attempts in progress: OAuth state to when it expires and the
-    /// redirect URI it was started with.
-    pending: Mutex<HashMap<String, (Instant, String)>>,
+    /// Connect attempts in progress: OAuth state to when it expires, the
+    /// redirect URI it was started with and the path to return to.
+    pending: Mutex<HashMap<String, (Instant, String, String)>>,
     /// Accounts whose access was revoked or expired, found when refreshing
     /// their access token. Not stored: after a restart sources fetch
     /// straight away and find out again.
@@ -178,29 +178,33 @@ impl Accounts {
         self.google.as_ref()
     }
 
-    /// Starts a connect attempt that redirects back to `redirect_uri`,
-    /// returning its OAuth state.
-    pub fn begin_connect(&self, redirect_uri: &str) -> String {
+    /// Starts a connect attempt that redirects back to `redirect_uri`, and
+    /// then to `return_to` on the dashboard, returning its OAuth state.
+    pub fn begin_connect(&self, redirect_uri: &str, return_to: &str) -> String {
         let state = uuid::Uuid::new_v4().simple().to_string();
         let now = Instant::now();
         let mut pending = self.pending.lock().unwrap();
-        pending.retain(|_, (expires, _)| *expires > now);
+        pending.retain(|_, (expires, _, _)| *expires > now);
         pending.insert(
             state.clone(),
-            (now + STATE_LIFETIME, redirect_uri.to_string()),
+            (
+                now + STATE_LIFETIME,
+                redirect_uri.to_string(),
+                return_to.to_string(),
+            ),
         );
         state
     }
 
-    /// Ends a connect attempt, returning the redirect URI it started with.
-    /// None if the state is unknown or expired.
-    pub fn finish_connect(&self, state: &str) -> Option<String> {
+    /// Ends a connect attempt, returning the redirect URI and the path to
+    /// return to it started with. None if the state is unknown or expired.
+    pub fn finish_connect(&self, state: &str) -> Option<(String, String)> {
         self.pending
             .lock()
             .unwrap()
             .remove(state)
-            .filter(|(expires, _)| *expires > Instant::now())
-            .map(|(_, redirect_uri)| redirect_uri)
+            .filter(|(expires, _, _)| *expires > Instant::now())
+            .map(|(_, redirect_uri, return_to)| (redirect_uri, return_to))
     }
 
     /// Forgets the cached access token and revocation for an account, e.g.
@@ -350,11 +354,11 @@ mod tests {
     #[tokio::test]
     async fn connect_states_are_single_use() {
         let accounts = accounts().await;
-        let state = accounts.begin_connect("http://dash.test/back");
+        let state = accounts.begin_connect("http://dash.test/back", "/settings");
         assert_eq!(accounts.finish_connect("other"), None);
         assert_eq!(
-            accounts.finish_connect(&state).as_deref(),
-            Some("http://dash.test/back")
+            accounts.finish_connect(&state),
+            Some(("http://dash.test/back".to_string(), "/settings".to_string()))
         );
         assert_eq!(accounts.finish_connect(&state), None);
     }
@@ -363,7 +367,7 @@ mod tests {
     async fn connect_states_expire() {
         let accounts = accounts().await;
         tokio::time::pause();
-        let state = accounts.begin_connect("http://dash.test/back");
+        let state = accounts.begin_connect("http://dash.test/back", "/settings");
         tokio::time::advance(STATE_LIFETIME + Duration::from_secs(1)).await;
         assert_eq!(accounts.finish_connect(&state), None);
     }

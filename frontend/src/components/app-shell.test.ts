@@ -53,8 +53,8 @@ vi.mock(
   () => ({}),
 );
 
-import type { Account, Context, Group } from "../api.ts";
-import { saveAccountsTab, takeAccountsTab } from "../route.ts";
+import type { Account, Context, Group, Source, SourceType } from "../api.ts";
+import { contextSettings } from "../route.ts";
 import { Store } from "../store.ts";
 import {
   type Call,
@@ -179,6 +179,7 @@ function changes(calls: Call[]) {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
 });
@@ -340,17 +341,26 @@ describe("app-shell group drawer", () => {
 });
 
 describe("app-shell settings", () => {
-  /** Shows the shell at `path` with `accounts`, once it's loaded. */
-  async function show(path: string, accounts: Account[] = []) {
+  let home: Context = { ...context, id: "home", name: "Home" };
+
+  /** Shows the shell at `path` with `accounts` and `sources` in the work
+   * and home contexts, once it's loaded. */
+  async function show(
+    path: string,
+    accounts: Account[] = [],
+    sources: Source[] = [makeSource({ context: "work" })],
+  ) {
     history.replaceState(null, "", path);
     mockFetch({
-      "GET /api/contexts": [context],
-      "GET /api/sources": [makeSource({ context: "work" })],
-      "GET /api/source-types": [],
+      "GET /api/contexts": [context, home],
+      "GET /api/sources": sources,
+      "GET /api/source-types": [tasks],
       "GET /api/accounts": accounts,
       "GET /api/account-providers": [],
       "GET /api/contexts/work/items": [],
       "GET /api/contexts/work/snoozed": [],
+      "GET /api/contexts/home/items": [],
+      "GET /api/contexts/home/snoozed": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -373,6 +383,24 @@ describe("app-shell settings", () => {
       .dispatchEvent(new CustomEvent("wa-tab-show", { detail: { name } }));
   }
 
+  let tasks: SourceType = {
+    id: "google-tasks",
+    name: "Google Tasks",
+    due_from: [],
+    fields: [
+      {
+        key: "account",
+        label: "Google account",
+        kind: "account",
+        required: true,
+        placeholder: null,
+        help: null,
+        provider: "google",
+        shown_when: null,
+      },
+    ],
+  };
+
   let revoked: Account = {
     id: "a1",
     provider: "google",
@@ -383,15 +411,29 @@ describe("app-shell settings", () => {
     revoked: true,
   };
 
+  let failed = { last_attempt: null, last_success: null, last_error: "403" };
+
+  /** A source in `context` using the account a1. */
+  function usingAccount(context: string): Source {
+    return makeSource({
+      id: `t-${context}`,
+      type: "google-tasks",
+      context,
+      config: { account: "a1" },
+      status: failed,
+    });
+  }
+
   it("shows the tab in the URL, and follows history", async () => {
     let shell = await show("/settings/accounts");
     expect(page(shell)!.tab).toBe("accounts");
     expect(location.pathname).toBe("/settings/accounts");
 
-    pickTab(shell, "sources");
-    await vi.waitFor(() => expect(location.pathname).toBe("/settings"));
+    pickTab(shell, "context:home");
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/home"));
     await shell.updateComplete;
-    expect(page(shell)!.tab).toBe("sources");
+    expect(page(shell)!.tab).toBe("context");
+    expect(page(shell)!.context).toBe("home");
 
     history.replaceState(null, "", "/settings/accounts");
     window.dispatchEvent(new PopStateEvent("popstate"));
@@ -401,8 +443,28 @@ describe("app-shell settings", () => {
     });
   });
 
+  it("shows the last context's tab for a plain /settings", async () => {
+    let shell = await show("/c/home");
+    history.pushState(null, "", "/settings");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/home"));
+    await shell.updateComplete;
+    expect(page(shell)!.context).toBe("home");
+  });
+
+  it("shows the first context's tab for an unknown context", async () => {
+    let shell = await show("/settings/c/gone");
+    expect(location.pathname).toBe("/settings/c/work");
+    expect(page(shell)!.context).toBe("work");
+  });
+
   it("keeps the switcher hidden on the tabs", async () => {
     let shell = await show("/settings?switcher=hide");
+    expect(location.pathname + location.search).toBe(
+      "/settings/c/work?switcher=hide",
+    );
+    // Every tab is still shown.
+    expect(page(shell)!.shadowRoot!.querySelectorAll("wa-tab").length).toBe(3);
     pickTab(shell, "accounts");
     await vi.waitFor(() =>
       expect(location.pathname + location.search).toBe(
@@ -411,16 +473,76 @@ describe("app-shell settings", () => {
     );
   });
 
-  it("opens the Sources tab from the settings button", async () => {
-    let shell = await show("/c/work");
+  it("opens the current context's tab from the settings button", async () => {
+    let shell = await show("/c/home");
     withTooltip(shell.shadowRoot!, "Settings")!.click();
-    await vi.waitFor(() => expect(location.pathname).toBe("/settings"));
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/home"));
     await shell.updateComplete;
-    expect(page(shell)!.tab).toBe("sources");
+    expect(page(shell)!.tab).toBe("context");
+    expect(page(shell)!.context).toBe("home");
   });
 
-  it("opens the Accounts tab from the settings button when an account needs reconnecting", async () => {
-    let shell = await show("/c/work", [revoked]);
+  it("returns to the context viewed before settings from any tab", async () => {
+    let shell = await show("/c/home");
+    withTooltip(shell.shadowRoot!, "Settings")!.click();
+    await vi.waitFor(() => expect(page(shell)).not.toBeNull());
+    pickTab(shell, "context:work");
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/work"));
+    pickTab(shell, "accounts");
+    await vi.waitFor(() =>
+      expect(location.pathname).toBe("/settings/accounts"),
+    );
+    withTooltip(shell.shadowRoot!, "Back")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/home"));
+  });
+
+  it("returns to the context viewed before settings after a reload", async () => {
+    let shell = await show("/c/home");
+    shell.remove();
+    shell = await show("/settings/accounts");
+    withTooltip(shell.shadowRoot!, "Back")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/home"));
+  });
+
+  it("flags only the current context's problems on the settings button", async () => {
+    // A source failing in another context.
+    let shell = await show(
+      "/c/work",
+      [],
+      [
+        makeSource({ context: "work" }),
+        makeSource({ id: "other", context: "home", status: failed }),
+      ],
+    );
+    expect(withTooltip(shell.shadowRoot!, "Settings")).not.toBeNull();
+    expect(shell.shadowRoot!.querySelector(".settings .dot")).toBeNull();
+
+    shell.remove();
+    shell = await show(
+      "/c/home",
+      [],
+      [
+        makeSource({ context: "work" }),
+        makeSource({ id: "other", context: "home", status: failed }),
+      ],
+    );
+    expect(shell.shadowRoot!.querySelector(".settings .dot")).not.toBeNull();
+    withTooltip(
+      shell.shadowRoot!,
+      "Settings: A source couldn't update",
+    )!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/home"));
+  });
+
+  it("opens the Accounts tab from the settings button when an account the context uses needs reconnecting", async () => {
+    // Used by another context's source only.
+    let shell = await show("/c/work", [revoked], [usingAccount("home")]);
+    expect(shell.shadowRoot!.querySelector(".settings .dot")).toBeNull();
+    withTooltip(shell.shadowRoot!, "Settings")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/work"));
+
+    shell.remove();
+    shell = await show("/c/home", [revoked], [usingAccount("home")]);
     withTooltip(
       shell.shadowRoot!,
       "Settings: An account needs reconnecting",
@@ -432,21 +554,25 @@ describe("app-shell settings", () => {
     expect(page(shell)!.tab).toBe("accounts");
   });
 
-  it("returns to the Accounts tab after connecting an account from it", async () => {
-    saveAccountsTab();
-    let shell = await show("/settings");
-    expect(location.pathname).toBe("/settings/accounts");
-    expect(page(shell)!.tab).toBe("accounts");
-    // Only once.
-    expect(takeAccountsTab()).toBe(false);
+  it("links to the context's tab when it has no sources", async () => {
+    let shell = await show("/c/home");
+    let link = shell.shadowRoot!.querySelector<HTMLAnchorElement>(".empty a")!;
+    expect(link.getAttribute("href")).toBe("/settings/c/home");
+    link.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/home"));
   });
+
   it("shows why connecting an account failed, leaving a clean URL", async () => {
-    let shell = await show("/settings?error=Access+denied&switcher=hide");
+    let shell = await show(
+      "/settings/c/home?switcher=hide&error=Access+denied",
+    );
     await page(shell)!.updateComplete;
     expect(
       page(shell)!.shadowRoot!.querySelector("wa-callout")?.textContent,
     ).toContain("Access denied");
-    expect(location.pathname + location.search).toBe("/settings?switcher=hide");
+    expect(location.pathname + location.search).toBe(
+      "/settings/c/home?switcher=hide",
+    );
 
     // Not once settings is left.
     withTooltip(shell.shadowRoot!, "Back")!.click();
@@ -459,13 +585,51 @@ describe("app-shell settings", () => {
   });
 
   it("shows a failed connection from the Accounts tab on it", async () => {
-    saveAccountsTab();
-    let shell = await show("/settings?error=Access+denied");
+    let shell = await show("/settings/accounts?error=Access+denied");
     await page(shell)!.updateComplete;
     expect(page(shell)!.tab).toBe("accounts");
     expect(
       page(shell)!.shadowRoot!.querySelector("wa-callout")?.textContent,
     ).toContain("Access denied");
     expect(location.pathname + location.search).toBe("/settings/accounts");
+  });
+
+  it("adds a context from the header, then shows its tab", async () => {
+    let shell = await show("/settings/c/work");
+    let header = shell.shadowRoot!.querySelector("header")!;
+    // At the end of the header, opposite the title.
+    let add = header.lastElementChild as HTMLElement;
+    expect(add.textContent).toContain("Add context");
+    expect(add.previousElementSibling!.className).toBe("spacer");
+
+    add.click();
+    let dialog = page(shell)!.shadowRoot!.querySelector("context-dialog")!;
+    await dialog.updateComplete;
+    let name = dialog.shadowRoot!.querySelector<HTMLInputElement>("wa-input")!;
+    name.value = "Side";
+    name.dispatchEvent(new Event("input"));
+    let side: Context = { ...context, id: "side", name: "Side" };
+    let calls = mockFetch({
+      "POST /api/contexts": side,
+      "GET /api/contexts": [context, home, side],
+      "GET /api/sources": [],
+      "GET /api/source-types": [tasks],
+      "GET /api/accounts": [],
+      "GET /api/account-providers": [],
+    });
+    dialog
+      .shadowRoot!.querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/side"));
+    expect(calls[0]).toMatchObject({ method: "POST", url: "/api/contexts" });
+    await shell.updateComplete;
+    expect(page(shell)!.context).toBe("side");
+  });
+
+  it("follows a context renamed on its tab", async () => {
+    let shell = await show("/settings/c/home");
+    shell.store.contextRenamed("home", "house");
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/house"));
+    expect(contextSettings("house")).toEqual(shell.store.state.route);
   });
 });

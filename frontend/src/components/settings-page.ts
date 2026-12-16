@@ -24,8 +24,10 @@ import { CONTROL_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   initialValues,
   missingAccount,
+  needsReconnecting,
   sourceAccount,
   sourceSettings,
+  sourcesNeedFixing,
   sourcesUsing,
 } from "../settings-form.ts";
 import type { ConfirmDialog } from "./confirm-dialog.ts";
@@ -33,12 +35,7 @@ import "./confirm-dialog.ts";
 import type { TokenAccountDialog } from "./token-account-dialog.ts";
 import "./token-account-dialog.ts";
 import type { Store } from "../store.ts";
-import {
-  type SettingsTab,
-  hidesSwitcher,
-  saveAccountsTab,
-  saveHideSwitcher,
-} from "../route.ts";
+import { type SettingsTab, contextSettings } from "../route.ts";
 import type { ContextDialog } from "./context-dialog.ts";
 import "./context-dialog.ts";
 import type { AddAccount, SourceDialog } from "./source-dialog.ts";
@@ -95,11 +92,6 @@ function renderIcon(icon: string, slot?: string) {
       />`;
 }
 
-/** Whether an account must be connected again. */
-function needsReconnecting(account: Account): boolean {
-  return account.revoked || account.missing_scopes;
-}
-
 /** The type of the source id a dragged source row carries. */
 const DRAG_TYPE = "application/x-tributary-source";
 
@@ -112,8 +104,8 @@ function draggedSource(event: DragEvent): Source | null {
   return event.dataTransfer?.types.includes(DRAG_TYPE) ? dragging : null;
 }
 
-/** Manages contexts and their sources on the Sources tab, and accounts on
- * the Accounts tab. Choosing a tab fires `settings-tab` with it. */
+/** Manages each context's sources on a tab of its own, and accounts on the
+ * Accounts tab. Choosing a tab fires `settings-tab` with its route. */
 @customElement("settings-page")
 export class SettingsPage extends LitElement {
   @property({ attribute: false }) store!: Store;
@@ -122,12 +114,14 @@ export class SettingsPage extends LitElement {
   @property({ attribute: false }) sourceTypes: SourceType[] = [];
   @property({ attribute: false }) accounts: Account[] = [];
   @property({ attribute: false }) providers: AccountProvider[] = [];
-  @property() tab: SettingsTab = "sources";
+  @property() tab: SettingsTab = "context";
+  /** The context whose tab is shown, when `tab` is "context". */
+  @property({ attribute: false }) context: string | null = null;
   /** Why connecting an account failed, from the URL the browser came back
    * to (`?error=`), which `app-shell` reads before the URL is rewritten. */
   @property({ attribute: false }) connectError: string | null = null;
   @state() private error: string | null = null;
-  /** The context whose card a source is dragged over. */
+  /** The context whose tab a source is dragged over. */
   @state() private dropContext: string | null = null;
   /** The source whose row is being dragged, once the browser has taken its
    * drag image. */
@@ -144,8 +138,8 @@ export class SettingsPage extends LitElement {
       display: block;
     }
 
-    /* The cards sit straight under the tabs, as they did without them,
-       rather than with the panels' own padding. */
+    /* The cards sit straight under the tabs rather than with the panels'
+       own padding. */
     wa-tab-panel {
       --padding: var(--wa-space-l) 0 0;
     }
@@ -160,8 +154,24 @@ export class SettingsPage extends LitElement {
       position: relative;
     }
 
-    /* Shown on the Accounts tab when an account needs reconnecting, like
-       the settings button's. */
+    wa-tab .icon {
+      width: 20px;
+      height: 20px;
+      font-size: 20px;
+      margin-right: var(--wa-space-2xs);
+      vertical-align: middle;
+    }
+
+    /* A context's tab while a source from another is dragged over it. */
+    wa-tab.drop-target {
+      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
+      outline-offset: calc(-1 * var(--wa-border-width-m));
+      background: var(--wa-color-brand-fill-quiet);
+    }
+
+    /* Shown on a tab where something needs fixing: a context's when one of
+       its sources couldn't update, and the Accounts tab when an account
+       needs reconnecting, like the settings button's. */
     .dot {
       position: absolute;
       top: 0.75em;
@@ -177,13 +187,6 @@ export class SettingsPage extends LitElement {
       border-radius: var(--wa-border-radius-l);
       box-shadow: var(--wa-shadow-s);
       overflow: hidden;
-    }
-
-    /* A context's card while a source from another is dragged over it. */
-    section.drop-target {
-      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
-      outline-offset: calc(-1 * var(--wa-border-width-m));
-      background: var(--wa-color-brand-fill-quiet);
     }
 
     .section-header {
@@ -296,10 +299,6 @@ export class SettingsPage extends LitElement {
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       color: var(--wa-color-text-quiet);
     }
-
-    .add-context {
-      align-self: flex-start;
-    }
   `;
 
   connectedCallback() {
@@ -346,10 +345,25 @@ export class SettingsPage extends LitElement {
     await this.store.loadSettings();
   }
 
-  private addContext() {
-    this.contextDialog.show(null, (context) =>
-      this.apply(() => api.createContext(context)),
+  /** Asks for the settings tab of a context, or with null the Accounts
+   * tab. */
+  private showTab(context: string | null) {
+    this.dispatchEvent(
+      new CustomEvent("settings-tab", {
+        detail:
+          context == null
+            ? { view: "settings", context: null, tab: "accounts" }
+            : contextSettings(context),
+      }),
     );
+  }
+
+  /** Asks for a new context, then shows its tab. */
+  addContext() {
+    this.contextDialog.show(null, async (context) => {
+      await this.apply(() => api.createContext(context));
+      this.showTab(context.id);
+    });
   }
 
   private editContext(context: Context) {
@@ -377,7 +391,7 @@ export class SettingsPage extends LitElement {
    * Adds an account with `provider`, or reconnects `account`. Token
    * accounts are entered here and passed to `added`; other accounts are
    * connected by sending the browser to the provider, which comes back to
-   * settings, reopening `resume` if given, or else the Accounts tab.
+   * this tab, reopening `resume` if given.
    */
   private connect(
     provider: string,
@@ -400,13 +414,9 @@ export class SettingsPage extends LitElement {
         added?.(saved);
       });
     } else {
-      // The browser comes back to a plain /settings.
       if (resume) {
         saveResume(resume);
-      } else {
-        saveAccountsTab();
       }
-      saveHideSwitcher(hidesSwitcher(location.search));
       location.assign(api.connectUrl(provider, account?.id));
     }
   }
@@ -545,7 +555,7 @@ export class SettingsPage extends LitElement {
     this.dropContext = null;
   };
 
-  /** The source a drag over a context's card would move to it: one from
+  /** The source a drag over a context's tab would move to it: one from
    * another context. */
   private droppable(event: DragEvent, context: Context): Source | null {
     let source = draggedSource(event);
@@ -562,10 +572,10 @@ export class SettingsPage extends LitElement {
   }
 
   private onDragLeave = (event: DragEvent) => {
-    // Moving onto something inside the card isn't leaving it.
-    let card = event.currentTarget as HTMLElement;
+    // Moving onto something inside the tab isn't leaving it.
+    let tab = event.currentTarget as HTMLElement;
     let to = event.relatedTarget;
-    if (to instanceof Node && card.contains(to)) {
+    if (to instanceof Node && tab.contains(to)) {
       return;
     }
     this.dropContext = null;
@@ -582,21 +592,27 @@ export class SettingsPage extends LitElement {
     await this.moveSource(source, context);
   }
 
+  /** The tab group's name for the tab shown. Contexts' are prefixed, so a
+   * context called "accounts" isn't taken for the Accounts tab. */
+  private activeTab(): string {
+    return this.tab == "accounts" ? "accounts" : `context:${this.context}`;
+  }
+
   /** The user picked a tab. The tab group also says so when its `active`
    * follows the route, which is already that tab. */
   private onTabShow(event: CustomEvent<{ name: string }>) {
-    let tab = event.detail.name as SettingsTab;
-    if (tab != this.tab) {
-      this.dispatchEvent(new CustomEvent("settings-tab", { detail: tab }));
+    let { name } = event.detail;
+    if (name != this.activeTab()) {
+      this.showTab(name == "accounts" ? null : name.replace(/^context:/, ""));
     }
   }
 
-  /** A tab's panel. Only the active one has content, so the other tab's
-   * cards and rows aren't rendered while hidden. */
-  private renderPanel(tab: SettingsTab, content: () => unknown) {
-    return html`<wa-tab-panel name=${tab}>
+  /** A tab's panel. Only the active one has content, so other tabs' cards
+   * and rows aren't rendered while hidden. */
+  private renderPanel(name: string, content: () => unknown) {
+    return html`<wa-tab-panel name=${name}>
       ${
-        this.tab == tab
+        this.activeTab() == name
           ? html`<div class="panel">
               ${
                 this.error
@@ -670,7 +686,7 @@ export class SettingsPage extends LitElement {
     </wa-dropdown>`;
   }
 
-  private renderContext(context: Context, index: number) {
+  private renderContext(context: Context) {
     let sources = this.sources.filter((s) => s.context == context.id);
     let deleteReason =
       sources.length > 0
@@ -678,12 +694,7 @@ export class SettingsPage extends LitElement {
         : this.contexts.length == 1
           ? "The only context can't be deleted"
           : null;
-    return html`<section
-      class=${this.dropContext == context.id ? "drop-target" : ""}
-      @dragover=${(event: DragEvent) => this.onDragOver(event, context)}
-      @dragleave=${this.onDragLeave}
-      @drop=${(event: DragEvent) => this.onDrop(event, context)}
-    >
+    return html`<section>
       <div class="section-header">
         <h2>
           <wa-icon class="icon" name=${context.icon ?? "label"}></wa-icon>
@@ -694,7 +705,7 @@ export class SettingsPage extends LitElement {
         </h2>
         ${this.renderAddSource(context)}
         <wa-button
-          id="context-${index}-edit"
+          id="context-edit"
           appearance="plain"
           @click=${() => this.editContext(context)}
         >
@@ -702,12 +713,12 @@ export class SettingsPage extends LitElement {
         </wa-button>
         <wa-tooltip
           trigger="hover"
-          for="context-${index}-edit"
+          for="context-edit"
           show-delay=${CONTROL_TOOLTIP_DELAY}
           >Edit</wa-tooltip
         >
         ${this.renderReasonButton(
-          `context-${index}-delete`,
+          "context-delete",
           "delete",
           "Delete",
           deleteReason,
@@ -719,9 +730,7 @@ export class SettingsPage extends LitElement {
           ? html`<div class="empty">No sources yet.</div>`
           : nothing
       }
-      ${sources.map((source, row) =>
-        this.renderSource(source, `source-${index}-${row}`),
-      )}
+      ${sources.map((source, row) => this.renderSource(source, `source-${row}`))}
     </section>`;
   }
 
@@ -744,7 +753,7 @@ export class SettingsPage extends LitElement {
         trigger="hover"
         for="${id}-handle"
         show-delay=${CONTROL_TOOLTIP_DELAY}
-        >Drag onto another context to move it there</wa-tooltip
+        >Drag onto another context's tab to move it there</wa-tooltip
       >
       ${renderIcon(source.icon || "symbol:error")}
       <div class="main">
@@ -792,20 +801,6 @@ export class SettingsPage extends LitElement {
         >Delete</wa-tooltip
       >
     </div>`;
-  }
-
-  private renderSources() {
-    return html`${this.contexts.map((context, index) =>
-        this.renderContext(context, index),
-      )}
-      <wa-button
-        class="add-context"
-        appearance="filled"
-        @click=${this.addContext}
-      >
-        <wa-icon slot="start" name="add"></wa-icon>
-        Add context
-      </wa-button>`;
   }
 
   private renderAddAccount() {
@@ -916,23 +911,50 @@ export class SettingsPage extends LitElement {
     </section>`;
   }
 
+  /** The red dot marking a tab where something needs fixing. */
+  private renderDot(label: string) {
+    return html`<span class="dot" role="img" aria-label=${label}></span>`;
+  }
+
+  /** A context's tab, which a source from another context can be dropped
+   * on to move it there. */
+  private renderContextTab(context: Context) {
+    let sources = this.sources.filter((s) => s.context == context.id);
+    return html`<wa-tab
+      slot="nav"
+      panel="context:${context.id}"
+      class=${this.dropContext == context.id ? "drop-target" : ""}
+      @dragover=${(event: DragEvent) => this.onDragOver(event, context)}
+      @dragleave=${this.onDragLeave}
+      @drop=${(event: DragEvent) => this.onDrop(event, context)}
+    >
+      <wa-icon class="icon" name=${context.icon ?? "label"}></wa-icon>
+      ${context.name}
+      ${
+        sourcesNeedFixing(sources, this.sourceTypes, this.accounts)
+          ? this.renderDot("A source couldn't update")
+          : nothing
+      }
+    </wa-tab>`;
+  }
+
   render() {
     return html`
-      <wa-tab-group active=${this.tab} @wa-tab-show=${this.onTabShow}>
-        <wa-tab slot="nav" panel="sources">Sources</wa-tab>
+      <wa-tab-group active=${this.activeTab()} @wa-tab-show=${this.onTabShow}>
+        ${this.contexts.map((context) => this.renderContextTab(context))}
         <wa-tab slot="nav" panel="accounts">
           Accounts
           ${
             this.accounts.some(needsReconnecting)
-              ? html`<span
-                  class="dot"
-                  role="img"
-                  aria-label="An account needs reconnecting"
-                ></span>`
+              ? this.renderDot("An account needs reconnecting")
               : nothing
           }
         </wa-tab>
-        ${this.renderPanel("sources", () => this.renderSources())}
+        ${this.contexts.map((context) =>
+          this.renderPanel(`context:${context.id}`, () =>
+            this.renderContext(context),
+          ),
+        )}
         ${this.renderPanel("accounts", () => this.renderAccounts())}
       </wa-tab-group>
       <context-dialog></context-dialog>

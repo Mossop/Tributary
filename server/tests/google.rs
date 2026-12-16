@@ -370,6 +370,61 @@ async fn callback_reports_denied_access() {
     assert!(query(&back, "error").unwrap().contains("wasn't granted"));
 }
 
+/// Connects with `return_to`, denying access if `deny`, returning where the
+/// browser is sent back to.
+async fn connect_returning_to(
+    app: &TestApp,
+    google: &MockServer,
+    return_to: &str,
+    deny: bool,
+) -> String {
+    mock_consent(google, &format!("openid email {TASKS_SCOPE}")).await;
+    let mut url = Url::parse("http://local/api/accounts/google/connect").unwrap();
+    url.query_pairs_mut().append_pair("return_to", return_to);
+    let consent = redirect(app, &format!("{}?{}", url.path(), url.query().unwrap())).await;
+    let state = query(&consent, "state").unwrap();
+    let callback = if deny {
+        format!("/api/oauth/google/callback?error=access_denied&state={state}")
+    } else {
+        format!("/api/oauth/google/callback?code=the-code&state={state}")
+    };
+    redirect(app, &callback).await
+}
+
+#[tokio::test]
+async fn callback_returns_to_the_given_path() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let back = connect_returning_to(&app, &google, "/settings/c/work?switcher=hide", false).await;
+    assert_eq!(back, "/settings/c/work?switcher=hide");
+
+    let back = connect_returning_to(&app, &google, "/settings/accounts?switcher=hide", true).await;
+    assert!(back.starts_with("/settings/accounts?switcher=hide&error="));
+    assert!(query(&back, "error").unwrap().contains("wasn't granted"));
+}
+
+#[tokio::test]
+async fn callback_only_returns_to_local_paths() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    for return_to in [
+        "//evil.example/settings",
+        "/\\evil.example/settings",
+        "/.//evil.example/settings",
+        "https://evil.example/settings",
+        "settings",
+        "",
+    ] {
+        let back = connect_returning_to(&app, &google, return_to, false).await;
+        assert_eq!(back, "/settings", "return_to {return_to:?}");
+        let back = connect_returning_to(&app, &google, return_to, true).await;
+        assert!(
+            back.starts_with("/settings?error="),
+            "return_to {return_to:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn flags_accounts_missing_scopes() {
     let google = MockServer::start().await;

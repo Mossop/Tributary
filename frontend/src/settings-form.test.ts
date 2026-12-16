@@ -10,6 +10,8 @@ import {
   slugify,
   sourceAccount,
   sourceSettings,
+  sourcesNeedFixing,
+  sourcesNeedReconnecting,
   sourcesUsing,
 } from "./settings-form.ts";
 import { makeSource } from "./test-helpers.ts";
@@ -246,6 +248,44 @@ describe("accounts", () => {
     let github = makeSource({ config: { query: "a" } });
     expect(sourceAccount(github, [tasks, githubType], accounts)).toBeNull();
     expect(sourceAccount(uses, [tasks, githubType], [account("a")])).toBeNull();
+  });
+
+  it("finds sources whose account needs reconnecting", () => {
+    let uses = makeSource({ type: "google-tasks", config: { account: "a" } });
+    let github = makeSource({ id: "s2", config: { query: "a" } });
+    let types = [tasks, githubType];
+    expect(sourcesNeedReconnecting([uses, github], types, [account("a")])).toBe(
+      false,
+    );
+    let revoked = { ...account("a"), revoked: true };
+    expect(sourcesNeedReconnecting([uses, github], types, [revoked])).toBe(
+      true,
+    );
+    let missing = { ...account("a"), missing_scopes: true };
+    expect(sourcesNeedReconnecting([uses], types, [missing])).toBe(true);
+    expect(sourcesNeedReconnecting([github], types, [revoked])).toBe(false);
+  });
+
+  it("finds sources to fix on their context's tab", () => {
+    let status = {
+      last_attempt: null,
+      last_success: null,
+      last_error: "Failed",
+    };
+    let failing = makeSource({
+      type: "google-tasks",
+      config: { account: "a" },
+      status,
+    });
+    let github = makeSource({ id: "s2", config: { query: "a" }, status });
+    let types = [tasks, githubType];
+    let revoked = { ...account("a"), revoked: true };
+    expect(sourcesNeedFixing([failing], types, [account("a")])).toBe(true);
+    // Fixed by reconnecting its account instead.
+    expect(sourcesNeedFixing([failing], types, [revoked])).toBe(false);
+    // Without an account.
+    expect(sourcesNeedFixing([github], types, [revoked])).toBe(true);
+    expect(sourcesNeedFixing([makeSource()], types, [])).toBe(false);
   });
 
   it("reads connect errors", () => {

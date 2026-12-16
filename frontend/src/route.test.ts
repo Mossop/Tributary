@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  contextSettings,
   hidesSwitcher,
   parseRoute,
   routeUrl,
-  saveAccountsTab,
-  saveHideSwitcher,
-  takeAccountsTab,
-  takeHideSwitcher,
 } from "./route.ts";
 
 describe("parseRoute", () => {
@@ -25,8 +22,20 @@ describe("parseRoute", () => {
     expect(parseRoute("/settings")).toEqual({
       view: "settings",
       context: null,
-      tab: "sources",
+      tab: "context",
+      settingsContext: null,
     });
+    expect(parseRoute("/settings/c/work")).toEqual({
+      view: "settings",
+      context: null,
+      tab: "context",
+      settingsContext: "work",
+    });
+    expect(parseRoute("/settings/c/a%20b/")).toEqual(contextSettings("a b"));
+    // A context called "accounts" has a tab of its own.
+    expect(parseRoute("/settings/c/accounts")).toEqual(
+      contextSettings("accounts"),
+    );
     expect(parseRoute("/settings/accounts")).toEqual({
       view: "settings",
       context: null,
@@ -38,6 +47,10 @@ describe("parseRoute", () => {
       tab: "accounts",
     });
     expect(parseRoute("/settings/other")).toEqual({
+      view: "items",
+      context: null,
+    });
+    expect(parseRoute("/settings/c/work/other")).toEqual({
       view: "items",
       context: null,
     });
@@ -62,9 +75,9 @@ describe("routeUrl", () => {
     );
     expect(routeUrl({ view: "items", context: "a b" })).toBe("/c/a%20b");
     expect(routeUrl({ view: "settings", context: null })).toBe("/settings");
-    expect(routeUrl({ view: "settings", context: null, tab: "sources" })).toBe(
-      "/settings",
-    );
+    expect(routeUrl(contextSettings(null))).toBe("/settings");
+    expect(routeUrl(contextSettings("a b"))).toBe("/settings/c/a%20b");
+    expect(routeUrl(contextSettings("accounts"))).toBe("/settings/c/accounts");
     expect(routeUrl({ view: "settings", context: null, tab: "accounts" })).toBe(
       "/settings/accounts",
     );
@@ -74,8 +87,8 @@ describe("routeUrl", () => {
     expect(routeUrl({ view: "snoozed", context: "work" }, true)).toBe(
       "/c/work/snoozed?switcher=hide",
     );
-    expect(routeUrl({ view: "settings", context: null }, true)).toBe(
-      "/settings?switcher=hide",
+    expect(routeUrl(contextSettings("work"), true)).toBe(
+      "/settings/c/work?switcher=hide",
     );
     expect(
       routeUrl({ view: "settings", context: null, tab: "accounts" }, true),
@@ -89,28 +102,5 @@ describe("hidesSwitcher", () => {
     expect(hidesSwitcher("?a=b&switcher=hide")).toBe(true);
     expect(hidesSwitcher("?switcher=show")).toBe(false);
     expect(hidesSwitcher("")).toBe(false);
-  });
-});
-
-describe("saveHideSwitcher", () => {
-  it("is taken once", () => {
-    saveHideSwitcher(true);
-    expect(takeHideSwitcher()).toBe(true);
-    expect(takeHideSwitcher()).toBe(false);
-  });
-
-  it("forgets an earlier save when the switcher shows", () => {
-    saveHideSwitcher(true);
-    saveHideSwitcher(false);
-    expect(takeHideSwitcher()).toBe(false);
-  });
-});
-
-describe("saveAccountsTab", () => {
-  it("is taken once", () => {
-    expect(takeAccountsTab()).toBe(false);
-    saveAccountsTab();
-    expect(takeAccountsTab()).toBe(true);
-    expect(takeAccountsTab()).toBe(false);
   });
 });

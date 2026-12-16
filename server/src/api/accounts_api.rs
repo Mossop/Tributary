@@ -382,26 +382,49 @@ pub async fn add_slack(
     .await
 }
 
-/// Back to the settings page, optionally reporting an error.
-fn to_settings(error: Option<&str>) -> Redirect {
-    match error {
-        None => Redirect::to("/settings"),
-        Some(error) => {
-            let mut url = Url::parse("http://localhost/settings").unwrap();
-            url.query_pairs_mut().append_pair("error", error);
-            Redirect::to(&format!(
-                "{}?{}",
-                url.path(),
-                url.query().unwrap_or_default()
-            ))
-        }
+/// Where the browser returns to after connecting an account when it didn't
+/// say where.
+const SETTINGS: &str = "/settings";
+
+/// A path on the dashboard, for the browser to return to after connecting an
+/// account: `return_to` if it's a local path, otherwise the settings page.
+/// `//host` and `/\host` are other sites to browsers, and so is anything
+/// that becomes one when parsed (e.g. `/.//host`), so the path is checked
+/// as parsed.
+fn return_path(return_to: Option<&str>) -> String {
+    let base = Url::parse("http://localhost/").unwrap();
+    return_to
+        .filter(|path| path.starts_with('/'))
+        .and_then(|path| base.join(path).ok())
+        .filter(|url| url.origin() == base.origin())
+        .map(|url| path_and_query(&url))
+        .filter(|path| !path.starts_with("//") && !path.starts_with("/\\"))
+        .unwrap_or_else(|| SETTINGS.to_string())
+}
+
+fn path_and_query(url: &Url) -> String {
+    match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
     }
+}
+
+/// Back to `path` on the dashboard (from `return_path`), optionally
+/// reporting an error in its query.
+fn back_to(path: &str, error: Option<&str>) -> Redirect {
+    let mut url = Url::parse("http://localhost/").unwrap().join(path).unwrap();
+    if let Some(error) = error {
+        url.query_pairs_mut().append_pair("error", error);
+    }
+    Redirect::to(&path_and_query(&url))
 }
 
 #[derive(Deserialize)]
 pub struct ConnectQuery {
     /// Reconnect this account.
     account: Option<String>,
+    /// The dashboard path to come back to, `/settings` if not given.
+    return_to: Option<String>,
 }
 
 /// The origin the browser made the request to, e.g.
@@ -428,15 +451,18 @@ pub async fn connect_google(
     Query(query): Query<ConnectQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Redirect> {
+    let return_to = return_path(query.return_to.as_deref());
     let Some(google) = ws.accounts.google() else {
-        return Ok(to_settings(Some(
-            "Google isn't configured on the server; see the [google] settings",
-        )));
+        return Ok(back_to(
+            &return_to,
+            Some("Google isn't configured on the server; see the [google] settings"),
+        ));
     };
     let Some(redirect_uri) = google.redirect_uri(request_origin(&headers).as_deref()) else {
-        return Ok(to_settings(Some(
-            "Couldn't tell the dashboard's URL; set public_url in [server]",
-        )));
+        return Ok(back_to(
+            &return_to,
+            Some("Couldn't tell the dashboard's URL; set public_url in [server]"),
+        ));
     };
     let login_hint = match &query.account {
         Some(id) => accounts::get_account(&ws.pool, id).await?.map(|a| a.name),
@@ -444,7 +470,7 @@ pub async fn connect_google(
     };
     let mut scopes: Vec<String> = IDENTITY_SCOPES.iter().map(|s| s.to_string()).collect();
     scopes.extend(ws.registry.scopes_for(GOOGLE).into_iter().map(String::from));
-    let state = ws.accounts.begin_connect(&redirect_uri);
+    let state = ws.accounts.begin_connect(&redirect_uri, &return_to);
     let url = google.authorize_url(&redirect_uri, &state, &scopes, login_hint.as_deref());
     Ok(Redirect::to(url.as_str()))
 }
@@ -456,26 +482,38 @@ pub struct CallbackQuery {
     error: Option<String>,
 }
 
-/// Where Google sends the browser back to after the user grants access.
+/// Where Google sends the browser back to after the user grants access. It
+/// then returns to the path the connect attempt was started with.
 pub async fn google_callback(
     State(ws): State<AppState>,
     Query(query): Query<CallbackQuery>,
 ) -> Redirect {
-    match finish_google_connect(&ws, query).await {
-        Ok(()) => to_settings(None),
+    let pending = query
+        .state
+        .as_deref()
+        .and_then(|state| ws.accounts.finish_connect(state));
+    let return_to = pending
+        .as_ref()
+        .map_or(SETTINGS, |(_, return_to)| return_to.as_str())
+        .to_string();
+    let result = match pending {
+        Some((redirect_uri, _)) => finish_google_connect(&ws, &redirect_uri, query).await,
+        None => Err("The Google sign in expired, please try again".to_string()),
+    };
+    match result {
+        Ok(()) => back_to(&return_to, None),
         Err(error) => {
             warn!(%error, "couldn't connect Google account");
-            to_settings(Some(&error))
+            back_to(&return_to, Some(&error))
         }
     }
 }
 
-async fn finish_google_connect(ws: &Workspace, query: CallbackQuery) -> Result<(), String> {
-    let redirect_uri = query
-        .state
-        .as_deref()
-        .and_then(|state| ws.accounts.finish_connect(state))
-        .ok_or("The Google sign in expired, please try again")?;
+async fn finish_google_connect(
+    ws: &Workspace,
+    redirect_uri: &str,
+    query: CallbackQuery,
+) -> Result<(), String> {
     if let Some(error) = query.error {
         return Err(if error == "access_denied" {
             "Access to the Google account wasn't granted".to_string()
@@ -492,7 +530,7 @@ async fn finish_google_connect(ws: &Workspace, query: CallbackQuery) -> Result<(
     let failed =
         |error: crate::google::GoogleError| format!("Couldn't connect the Google account: {error}");
     let tokens = google
-        .exchange_code(&redirect_uri, &code)
+        .exchange_code(redirect_uri, &code)
         .await
         .map_err(failed)?;
     let refresh_token = tokens

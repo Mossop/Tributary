@@ -24,6 +24,17 @@ describe("settings api", () => {
     ]);
   });
 
+  it("comes back to the page after connecting an account", () => {
+    history.replaceState(null, "", "/settings/c/work?switcher=hide");
+    expect(api.connectUrl("google")).toBe(
+      "/api/accounts/google/connect?return_to=%2Fsettings%2Fc%2Fwork%3Fswitcher%3Dhide",
+    );
+    history.replaceState(null, "", "/settings/accounts");
+    expect(api.connectUrl("google", "a1")).toBe(
+      "/api/accounts/google/connect?account=a1&return_to=%2Fsettings%2Faccounts",
+    );
+  });
+
   it("manages sources", async () => {
     let settings = {
       type: "github",

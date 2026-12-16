@@ -40,8 +40,7 @@ vi.mock(
 );
 
 import type { Account, Context, Source, SourceType } from "../api.ts";
-import type { SettingsTab } from "../route.ts";
-import { takeAccountsTab } from "../route.ts";
+import { type Route, type SettingsTab, contextSettings } from "../route.ts";
 import type { Store } from "../store.ts";
 import {
   dragEvent,
@@ -90,6 +89,8 @@ let home = context("home", "Home");
 
 interface Options {
   tab?: SettingsTab;
+  /** The context whose tab is shown; the first's by default. */
+  context?: string;
   connectError?: string | null;
   contexts?: Context[];
   accounts?: Account[];
@@ -98,17 +99,22 @@ interface Options {
 async function render(
   sources: Source[] = [makeSource()],
   {
-    tab = "sources",
+    tab = "context",
     contexts = [work],
+    context,
     accounts = [account],
     connectError = null,
   }: Options = {},
 ) {
   let page = document.createElement("settings-page") as SettingsPage;
-  let store = { loadSettings: vi.fn(async () => {}) };
+  let store = {
+    loadSettings: vi.fn(async () => {}),
+    contextRenamed: vi.fn(),
+  };
   Object.assign(page, {
     store: store as unknown as Store,
     tab,
+    context: context ?? contexts[0].id,
     connectError,
     contexts,
     sources,
@@ -175,15 +181,33 @@ function clickInRow(page: SettingsPage, text: string, tooltip: string) {
   button(row(page, text), tooltip)!.click();
 }
 
-/** The context cards. */
+/** The context cards, of which only the one shown is rendered. */
 function cards(page: SettingsPage): HTMLElement[] {
   return [...page.shadowRoot!.querySelectorAll<HTMLElement>("section")];
 }
 
+/** The card of the context named `name`, which must be the one shown. */
 function card(page: SettingsPage, name: string): HTMLElement {
   return cards(page).find((c) =>
     c.querySelector("h2")!.textContent!.includes(name),
   )!;
+}
+
+function tabs(page: SettingsPage): HTMLElement[] {
+  return [...page.shadowRoot!.querySelectorAll<HTMLElement>("wa-tab")];
+}
+
+function tab(page: SettingsPage, name: string): HTMLElement {
+  return tabs(page).find((t) => t.textContent!.includes(name))!;
+}
+
+/** The routes of the tabs `page` asks for. */
+function tabsAskedFor(page: SettingsPage): Route[] {
+  let asked: Route[] = [];
+  page.addEventListener("settings-tab", (e) =>
+    asked.push((e as CustomEvent<Route>).detail),
+  );
+  return asked;
 }
 
 /** The disabled button in a wrapper whose tooltip explains why. */
@@ -256,13 +280,13 @@ describe("settings-page", () => {
 
   it("returns to the Accounts tab after reconnecting a Google account", async () => {
     mockFetch();
+    history.replaceState(null, "", "/settings/accounts");
     let assign = vi.spyOn(location, "assign").mockImplementation(() => {});
     let { page } = await render([], { tab: "accounts" });
     clickInRow(page, "me@example.com", "Reconnect");
     expect(assign).toHaveBeenCalledWith(
-      "/api/accounts/google/connect?account=a1",
+      "/api/accounts/google/connect?account=a1&return_to=%2Fsettings%2Faccounts",
     );
-    expect(takeAccountsTab()).toBe(true);
     expect(sessionStorage.getItem("tributary:resume-source")).toBeNull();
   });
 
@@ -437,55 +461,95 @@ describe("settings-page", () => {
       .dispatchEvent(new CustomEvent("wa-tab-show", { detail: { name } }));
   }
 
-  it("shows the tab chosen, and asks for the other", async () => {
-    let { page } = await render([makeSource({ name: "PRs" })]);
-    let root = page.shadowRoot!;
-    let tabs = [...root.querySelectorAll("wa-tab")];
-    expect(tabs.map((t) => t.textContent!.trim())).toEqual([
-      "Sources",
+  it("has a tab for each context, then Accounts", async () => {
+    let { page } = await render([], {
+      contexts: [work, { ...home, icon: "home" }],
+    });
+    expect(tabs(page).map((t) => t.textContent!.trim())).toEqual([
+      "Work",
+      "Home",
       "Accounts",
     ]);
-    expect(tabs.map((t) => t.getAttribute("panel"))).toEqual([
-      "sources",
+    expect(tabs(page).map((t) => t.getAttribute("panel"))).toEqual([
+      "context:work",
+      "context:home",
       "accounts",
     ]);
-    expect(root.querySelector("wa-tab-group")!.getAttribute("active")).toBe(
-      "sources",
+    expect(tabs(page)[1].querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "home",
     );
-    // Only the active tab's panel has content.
+  });
+
+  it("shows the tab chosen, and asks for others", async () => {
+    let sources = [
+      makeSource({ id: "s1", name: "PRs", context: "work" }),
+      makeSource({ id: "s2", name: "Issues", context: "home" }),
+    ];
+    let { page } = await render(sources, { contexts: [work, home] });
+    let root = page.shadowRoot!;
+    let group = root.querySelector("wa-tab-group")!;
+    expect(group.getAttribute("active")).toBe("context:work");
+    // A panel per tab, and only the tab shown's has content.
     let panels = [...root.querySelectorAll("wa-tab-panel")];
     expect(panels.map((p) => p.getAttribute("name"))).toEqual([
-      "sources",
+      "context:work",
+      "context:home",
       "accounts",
     ]);
-    expect(panels[0].textContent).toContain("PRs");
-    expect(panels[1].textContent!.trim()).toBe("");
+    expect(panels.map((p) => p.querySelector(".panel") != null)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    expect(cards(page)).toHaveLength(1);
+    expect(root.querySelector(".panel")!.textContent).toContain("PRs");
+    expect(root.querySelector(".panel")!.textContent).not.toContain("Issues");
 
-    let chosen: string[] = [];
-    page.addEventListener("settings-tab", (e) =>
-      chosen.push((e as CustomEvent<string>).detail),
-    );
+    let asked = tabsAskedFor(page);
     showTab(page, "accounts");
-    expect(chosen).toEqual(["accounts"]);
+    showTab(page, "context:home");
+    expect(asked).toEqual([
+      { view: "settings", context: null, tab: "accounts" },
+      contextSettings("home"),
+    ]);
+
+    page.context = "home";
+    await page.updateComplete;
+    expect(group.getAttribute("active")).toBe("context:home");
+    expect(root.querySelector(".panel")!.textContent).toContain("Issues");
 
     page.tab = "accounts";
     await page.updateComplete;
-    expect(root.querySelector("wa-tab-group")!.getAttribute("active")).toBe(
-      "accounts",
+    expect(group.getAttribute("active")).toBe("accounts");
+    expect(cards(page)).toHaveLength(1);
+    expect(root.querySelector(".panel")!.textContent).toContain(
+      "me@example.com",
     );
-    expect(panels[0].textContent!.trim()).toBe("");
-    expect(panels[1].textContent).toContain("me@example.com");
+  });
+
+  it("keeps a context called accounts apart from the Accounts tab", async () => {
+    let { page } = await render([], {
+      contexts: [work, context("accounts", "Accounts")],
+      context: "accounts",
+    });
+    let group = page.shadowRoot!.querySelector("wa-tab-group")!;
+    expect(group.getAttribute("active")).toBe("context:accounts");
+    let asked = tabsAskedFor(page);
+    showTab(page, "accounts");
+    expect(asked).toEqual([
+      { view: "settings", context: null, tab: "accounts" },
+    ]);
   });
 
   it("doesn't ask for the tab that's already shown", async () => {
     let { page } = await render([], { tab: "accounts" });
-    let chosen: string[] = [];
-    page.addEventListener("settings-tab", (e) =>
-      chosen.push((e as CustomEvent<string>).detail),
-    );
+    let asked = tabsAskedFor(page);
     // E.g. when the tab group's `active` follows the route.
     showTab(page, "accounts");
-    expect(chosen).toEqual([]);
+    page.tab = "context";
+    await page.updateComplete;
+    showTab(page, "context:work");
+    expect(asked).toEqual([]);
   });
 
   it("marks the Accounts tab when an account needs reconnecting", async () => {
@@ -494,9 +558,35 @@ describe("settings-page", () => {
 
     page.accounts = [{ ...account, revoked: true }];
     await page.updateComplete;
-    let tabs = page.shadowRoot!.querySelectorAll("wa-tab");
-    expect(tabs[1].querySelector(".dot")).not.toBeNull();
-    expect(tabs[0].querySelector(".dot")).toBeNull();
+    expect(tab(page, "Accounts").querySelector(".dot")).not.toBeNull();
+    expect(tab(page, "Work").querySelector(".dot")).toBeNull();
+  });
+
+  it("marks a context's tab when one of its sources couldn't update", async () => {
+    let status = { last_attempt: null, last_success: null, last_error: "403" };
+    let { page } = await render(
+      [
+        makeSource({ id: "s1", context: "home", status }),
+        makeSource({
+          id: "s2",
+          type: "google-tasks",
+          context: "work",
+          config: { account: "a1" },
+          status,
+        }),
+      ],
+      { contexts: [work, home] },
+    );
+    expect(tab(page, "Home").querySelector(".dot")).not.toBeNull();
+    expect(tab(page, "Work").querySelector(".dot")).not.toBeNull();
+    expect(tab(page, "Accounts").querySelector(".dot")).toBeNull();
+
+    // Its account needs reconnecting, which is done on the Accounts tab.
+    page.accounts = [{ ...account, missing_scopes: true }];
+    await page.updateComplete;
+    expect(tab(page, "Home").querySelector(".dot")).not.toBeNull();
+    expect(tab(page, "Work").querySelector(".dot")).toBeNull();
+    expect(tab(page, "Accounts").querySelector(".dot")).not.toBeNull();
   });
 
   it("shows errors on the Accounts tab too", async () => {
@@ -504,15 +594,13 @@ describe("settings-page", () => {
       tab: "accounts",
       connectError: "Access denied",
     });
-    let panel = page.shadowRoot!.querySelector(
-      "wa-tab-panel[name='accounts']",
-    )!;
+    let panel = page.shadowRoot!.querySelector(".panel")!;
     expect(panel.querySelector("wa-callout")!.textContent).toContain(
       "Access denied",
     );
   });
 
-  it("lists each context's sources in a card of its own", async () => {
+  it("lists the context's sources in its card", async () => {
     let sources = [
       makeSource({ id: "s1", name: "PRs", context: "home" }),
       makeSource({
@@ -526,22 +614,23 @@ describe("settings-page", () => {
     ];
     let { page } = await render(sources, { contexts: [work, home] });
 
-    let [first, second] = cards(page);
-    expect(first.querySelector("h2")!.textContent).toContain("Work");
+    let first = card(page, "Work");
     expect(first.querySelector(".count")!.textContent).toBe("1");
     expect(
       [...first.querySelectorAll(".row .title")].map((t) => t.textContent),
     ).toEqual(["My tasks"]);
-    expect(second.querySelector("h2")!.textContent).toContain("Home");
-    expect(second.querySelector(".count")!.textContent).toBe("2");
-    expect(
-      [...second.querySelectorAll(".row .title")].map((t) => t.textContent),
-    ).toEqual(["PRs", "Issues"]);
-
     // The type, then the account if it has one.
     expect(row(page, "My tasks").querySelector(".meta")!.textContent).toMatch(
       /^\s*Google Tasks · me@example.com\s*$/,
     );
+
+    page.context = "home";
+    await page.updateComplete;
+    let second = card(page, "Home");
+    expect(second.querySelector(".count")!.textContent).toBe("2");
+    expect(
+      [...second.querySelectorAll(".row .title")].map((t) => t.textContent),
+    ).toEqual(["PRs", "Issues"]);
     expect(row(page, "PRs").querySelector(".meta")!.textContent!.trim()).toBe(
       "github",
     );
@@ -574,6 +663,8 @@ describe("settings-page", () => {
         "Move or delete its sources first",
       ),
     ).toBe(true);
+    page.context = "home";
+    await page.updateComplete;
     let empty = card(page, "Home");
     expect(empty.textContent).toContain("No sources yet.");
     expect(button(empty, "Delete")!.hasAttribute("disabled")).toBe(false);
@@ -604,6 +695,7 @@ describe("settings-page", () => {
     });
     let { page } = await render([], {
       contexts: [work, home],
+      context: "home",
     });
     card(page, "Home")
       .querySelector("wa-dropdown")!
@@ -622,9 +714,11 @@ describe("settings-page", () => {
 
   it("remembers the card's context when adding a source needs an account first", async () => {
     mockFetch();
+    history.replaceState(null, "", "/settings/c/home");
     let assign = vi.spyOn(location, "assign").mockImplementation(() => {});
     let { page } = await render([], {
       contexts: [work, home],
+      context: "home",
       accounts: [],
     });
     card(page, "Home")
@@ -634,12 +728,13 @@ describe("settings-page", () => {
           detail: { item: { value: "google-tasks" } },
         }),
       );
-    expect(assign).toHaveBeenCalledWith("/api/accounts/google/connect");
+    // Back to the source dialog on the context's tab.
+    expect(assign).toHaveBeenCalledWith(
+      "/api/accounts/google/connect?return_to=%2Fsettings%2Fc%2Fhome",
+    );
     expect(
       JSON.parse(sessionStorage.getItem("tributary:resume-source")!),
     ).toEqual({ type: "google-tasks", context: "home" });
-    // Back to the source dialog on the Sources tab, not the Accounts tab.
-    expect(takeAccountsTab()).toBe(false);
   });
 
   /** Drags the row of the source named `name` over `target` and drops it
@@ -661,7 +756,7 @@ describe("settings-page", () => {
     return { accepted: over.defaultPrevented, highlighted };
   }
 
-  it("moves a source dropped on another context's card", async () => {
+  it("moves a source dropped on another context's tab", async () => {
     let calls = mockFetch();
     let source = makeSource({
       id: "s1",
@@ -672,11 +767,14 @@ describe("settings-page", () => {
     });
     let { page, store } = await render([source], { contexts: [work, home] });
 
-    expect(await dragTo(page, "My tasks", card(page, "Home"))).toEqual({
+    let asked = tabsAskedFor(page);
+    expect(await dragTo(page, "My tasks", tab(page, "Home"))).toEqual({
       accepted: true,
       highlighted: true,
     });
     await vi.waitFor(() => expect(store.loadSettings).toHaveBeenCalled());
+    // Staying on the tab it was on.
+    expect(asked).toEqual([]);
     expect(calls).toEqual([
       {
         method: "PUT",
@@ -691,27 +789,33 @@ describe("settings-page", () => {
     ]);
   });
 
-  it("doesn't move a source dropped on its own card", async () => {
+  it("doesn't move a source dropped on its own tab, the Accounts tab or the card", async () => {
     let calls = mockFetch();
     let { page } = await render([makeSource({ name: "PRs" })], {
       contexts: [work, home],
     });
-    expect(await dragTo(page, "PRs", card(page, "Work"))).toEqual({
-      accepted: false,
-      highlighted: false,
-    });
+    for (let target of [
+      tab(page, "Work"),
+      tab(page, "Accounts"),
+      card(page, "Work"),
+    ]) {
+      expect(await dragTo(page, "PRs", target)).toEqual({
+        accepted: false,
+        highlighted: false,
+      });
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([]);
   });
 
-  it("doesn't accept drags that aren't source rows on the cards", async () => {
+  it("doesn't accept drags that aren't source rows on the tabs", async () => {
     let calls = mockFetch();
     let { page } = await render([], { contexts: [work, home] });
     let data = new Map([["text/uri-list", "https://example.com/"]]);
     let over = dragEvent("dragover", data);
-    card(page, "Home").dispatchEvent(over);
+    tab(page, "Home").dispatchEvent(over);
     expect(over.defaultPrevented).toBe(false);
-    card(page, "Home").dispatchEvent(dragEvent("drop", data));
+    tab(page, "Home").dispatchEvent(dragEvent("drop", data));
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([]);
   });
@@ -731,7 +835,7 @@ describe("settings-page", () => {
       { id: "github", name: "GitHub", due_from: [], fields: [] },
     ];
     await page.updateComplete;
-    await dragTo(page, "PRs", card(page, "Home"));
+    await dragTo(page, "PRs", tab(page, "Home"));
     await vi.waitFor(() =>
       expect(
         page.shadowRoot!.querySelector("wa-callout")?.textContent,
@@ -744,7 +848,7 @@ describe("settings-page", () => {
     let handle = row(page, "PRs").querySelector(".handle")!;
     expect(handle.getAttribute("draggable")).toBe("true");
     expect(tooltipText(handle)).toBe(
-      "Drag onto another context to move it there",
+      "Drag onto another context's tab to move it there",
     );
   });
   /** The source dialog's `wa-dialog`, once the page has rendered it. */
@@ -822,6 +926,28 @@ describe("settings-page", () => {
     item = addSourceItem(page, "google-tasks");
     expect(item.hasAttribute("disabled")).toBe(false);
     expect(item.querySelector("[slot='details']")).toBeNull();
+  });
+
+  it("adds a context, then shows its tab", async () => {
+    let calls = mockFetch({ "POST /api/contexts": context("side", "Side") });
+    let { page, store } = await render([]);
+    let root = page.shadowRoot!;
+
+    let asked = tabsAskedFor(page);
+    page.addContext();
+    let dialog = root.querySelector("context-dialog")!;
+    await dialog.updateComplete;
+    let name = dialog.shadowRoot!.querySelector<HTMLInputElement>("wa-input")!;
+    name.value = "Side";
+    name.dispatchEvent(new Event("input"));
+    dialog
+      .shadowRoot!.querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(asked).toEqual([contextSettings("side")]));
+    expect(store.loadSettings).toHaveBeenCalled();
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/contexts",
+    ]);
   });
 
   it("can add a source whose account can be added", async () => {

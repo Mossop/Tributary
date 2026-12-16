@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, AccountProvider, Context, SourceType } from "./api.ts";
-import type { Route } from "./route.ts";
+import { type Route, contextSettings } from "./route.ts";
 import { type EventSourceLike, Store } from "./store.ts";
 import { makeGroup, makeItem, makeSource, mockFetch } from "./test-helpers.ts";
 
@@ -88,6 +88,7 @@ function routes(extra: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  sessionStorage.clear();
   events = new FakeEventSource();
   store = new Store({ connect: () => events });
 });
@@ -433,11 +434,42 @@ describe("Store", () => {
     expect(calls.map((c) => c.method)).toEqual(["PUT"]);
   });
 
-  it("flags failing sources for attention in settings", async () => {
+  /** A Google Tasks source in `context` using account a1, failing if
+   * `error` is given. */
+  function tasksSource(id: string, context: string, error: string | null) {
+    return makeSource({
+      id,
+      type: "google-tasks",
+      context,
+      config: { account: "a1" },
+      status: { last_attempt: null, last_success: null, last_error: error },
+    });
+  }
+
+  let tasks: SourceType = {
+    id: "google-tasks",
+    name: "Google Tasks",
+    due_from: [],
+    fields: [
+      {
+        key: "account",
+        label: "Google account",
+        kind: "account",
+        required: true,
+        placeholder: null,
+        help: null,
+        provider: "google",
+        shown_when: null,
+      },
+    ],
+  };
+
+  it("flags the current context's failing sources for attention", async () => {
     routes();
     await store.start(work);
     expect(store.settingsAttention()).toBeNull();
 
+    // Only in another context.
     let failing = makeSource({
       id: "other",
       context: "home",
@@ -445,25 +477,38 @@ describe("Store", () => {
     });
     routes({ "GET /api/sources": [makeSource(), failing] });
     await store.loadSettings();
-    expect(store.settingsAttention()).toBe("A source couldn't update");
+    expect(store.settingsAttention()).toBeNull();
 
-    routes({
-      "GET /api/sources": [makeSource(), failing],
-      "GET /api/accounts": [{ ...accounts[0], revoked: true }],
-    });
+    routes({ "GET /api/sources": [{ ...failing, context: "work" }] });
     await store.loadSettings();
-    expect(store.settingsAttention()).toBe("An account needs reconnecting");
+    expect(store.settingsAttention()).toBe("A source couldn't update");
   });
 
-  it("knows when accounts need reconnecting", async () => {
-    routes();
+  it("flags accounts the current context's sources use", async () => {
+    routes({
+      "GET /api/source-types": [tasks],
+      "GET /api/sources": [tasksSource("t", "home", null)],
+    });
     await store.start(work);
     expect(store.accountsNeedReconnecting()).toBe(false);
 
     for (let change of [{ missing_scopes: true }, { revoked: true }]) {
-      routes({ "GET /api/accounts": [{ ...accounts[0], ...change }] });
+      // Not used by the work context's sources.
+      routes({
+        "GET /api/accounts": [{ ...accounts[0], ...change }],
+        "GET /api/sources": [tasksSource("t", "home", "401")],
+      });
+      await store.loadSettings();
+      expect(store.accountsNeedReconnecting()).toBe(false);
+      expect(store.settingsAttention()).toBeNull();
+
+      routes({
+        "GET /api/accounts": [{ ...accounts[0], ...change }],
+        "GET /api/sources": [tasksSource("t", "work", "401")],
+      });
       await store.loadSettings();
       expect(store.accountsNeedReconnecting()).toBe(true);
+      expect(store.settingsAttention()).toBe("An account needs reconnecting");
     }
   });
 
@@ -495,8 +540,8 @@ describe("Store", () => {
 
   it("doesn't load items or refresh in settings", async () => {
     let calls = routes();
-    await store.start({ view: "settings", context: null });
-    expect(store.state.route).toEqual({ view: "settings", context: null });
+    await store.start(contextSettings("home"));
+    expect(store.state.route).toEqual(contextSettings("home"));
     let urls = calls.map((c) => c.url);
     expect(urls.some((u) => u.includes("/items"))).toBe(false);
     expect(urls.some((u) => u.includes("/refresh"))).toBe(false);
@@ -505,12 +550,86 @@ describe("Store", () => {
   it("returns from settings to the last context", async () => {
     routes();
     await store.start({ view: "items", context: "home" });
-    await store.navigate({ view: "settings", context: null });
+    // Showing another context's settings doesn't change it.
+    await store.navigate(contextSettings("work"));
     expect(store.homeRoute()).toEqual({ view: "items", context: "home" });
 
     store.contextRenamed("home", "house");
     // "house" doesn't exist in the loaded contexts, so fall back.
     expect(store.homeRoute()).toEqual({ view: "items", context: "work" });
+  });
+
+  it("remembers the last context when the page is loaded again", async () => {
+    routes();
+    await store.start({ view: "items", context: "home" });
+    store.stop();
+
+    store = new Store({ connect: () => events });
+    await store.start(contextSettings(null));
+    expect(store.homeRoute()).toEqual({ view: "items", context: "home" });
+  });
+
+  it("remembers the last context without storage", async () => {
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    store = new Store({ connect: () => events });
+    routes();
+    await store.start({ view: "items", context: "home" });
+    await store.navigate(contextSettings(null));
+    expect(store.homeRoute()).toEqual({ view: "items", context: "home" });
+    vi.restoreAllMocks();
+  });
+
+  it("shows the last context's settings tab for settings without one", async () => {
+    routes();
+    await store.start({ view: "items", context: "home" });
+    await store.navigate({ view: "settings", context: null });
+    expect(store.state.route).toEqual(contextSettings("home"));
+    await store.navigate(contextSettings("gone"));
+    expect(store.state.route).toEqual(contextSettings("home"));
+    // The first, without a last context.
+    sessionStorage.clear();
+    store.stop();
+    store = new Store({ connect: () => events });
+    await store.start(contextSettings(null));
+    expect(store.state.route).toEqual(contextSettings("work"));
+    // The Accounts tab is shown as it is.
+    let accountsTab: Route = {
+      view: "settings",
+      context: null,
+      tab: "accounts",
+    };
+    await store.navigate(accountsTab);
+    expect(store.state.route).toEqual(accountsTab);
+  });
+
+  it("follows a renamed or deleted context's settings tab", async () => {
+    routes();
+    await store.start({ view: "items", context: "home" });
+    await store.navigate(contextSettings("home"));
+    routes({
+      "GET /api/contexts": [contexts[0], { ...contexts[1], id: "house" }],
+    });
+    store.contextRenamed("home", "house");
+    expect(store.state.route).toEqual(contextSettings("house"));
+    await store.loadSettings();
+    expect(store.state.route).toEqual(contextSettings("house"));
+    expect(store.homeRoute()).toEqual({ view: "items", context: "house" });
+    expect(sessionStorage.getItem("tributary:last-context")).toBe("house");
+
+    // Deleted: the first context's tab, not the last viewed one's.
+    let house = { ...contexts[1], id: "house" };
+    let office = { ...contexts[0], id: "office", name: "Office" };
+    routes({ "GET /api/contexts": [contexts[0], house, office] });
+    await store.loadSettings();
+    await store.navigate(contextSettings("office"));
+    routes({ "GET /api/contexts": [contexts[0], house] });
+    await store.loadSettings();
+    expect(store.state.route).toEqual(contextSettings("work"));
   });
 
   it("reloads settings when they change", async () => {

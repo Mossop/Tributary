@@ -12,7 +12,8 @@ import type {
   SourceType,
 } from "./api.ts";
 import { onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
-import type { Route } from "./route.ts";
+import { type Route, contextSettings } from "./route.ts";
+import { sourcesNeedReconnecting } from "./settings-form.ts";
 import { dialogOpen, frontendChanged } from "./update.ts";
 
 /** Identifies an item across sources. */
@@ -22,6 +23,27 @@ export function itemKey(item: Item): string {
 
 /** How often to tell the server we're active and reload while visible. */
 export const ACTIVITY_INTERVAL_MS = 60_000;
+
+const LAST_CONTEXT_KEY = "tributary:last-context";
+
+/** The context last viewed, kept for the session so that settings still
+ * returns to it after the page is loaded again (reloaded, or come back to
+ * from connecting an account). */
+function savedLastContext(): string | null {
+  try {
+    return sessionStorage.getItem(LAST_CONTEXT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveLastContext(context: string) {
+  try {
+    sessionStorage.setItem(LAST_CONTEXT_KEY, context);
+  } catch {
+    // Without storage it's only remembered until the page is loaded again.
+  }
+}
 
 export interface State {
   contexts: Context[];
@@ -83,7 +105,7 @@ export class Store extends EventTarget {
   /** The most recent item load (see `loadItems`). */
   private latestLoad: Promise<void> = Promise.resolve();
   /** The most recently viewed context, to return to from settings. */
-  private lastContext: string | null = null;
+  private lastContext: string | null = savedLastContext();
   private onVisibilityChange = () => {
     if (document.visibilityState == "visible") {
       this.tick();
@@ -160,25 +182,54 @@ export class Store extends EventTarget {
     return { view: "items", context: last?.id ?? this.defaultContext() };
   }
 
-  /** Records that a context's id changed, so returning to it still works. */
+  /** Records that a context's id changed, so returning to it still works,
+   * and its settings tab, if shown, follows it. */
   contextRenamed(from: string, to: string) {
     if (this.lastContext == from) {
-      this.lastContext = to;
+      this.setLastContext(to);
+    }
+    let { route } = this.state;
+    if (route.view == "settings" && route.settingsContext == from) {
+      this.update({ route: contextSettings(to) });
     }
   }
 
-  /** Whether any account must be connected again. */
-  accountsNeedReconnecting(): boolean {
-    return this.state.accounts.some((a) => a.missing_scopes || a.revoked);
+  private setLastContext(context: string) {
+    this.lastContext = context;
+    saveLastContext(context);
   }
 
-  /** Why the settings page needs a look, if it does: accounts to reconnect
-   * or sources that failed to update. */
+  /** A settings route showing a tab that exists: a context's tab for a
+   * context that's gone, or for none, shows the last context viewed. */
+  private settingsRoute(route: Route): Route {
+    if (
+      route.tab == "accounts" ||
+      this.state.contexts.some((c) => c.id == route.settingsContext)
+    ) {
+      return route;
+    }
+    return contextSettings(this.homeRoute().context);
+  }
+
+  /** Whether an account used by the current context's sources must be
+   * connected again. */
+  accountsNeedReconnecting(): boolean {
+    let { sourceTypes, accounts } = this.state;
+    return sourcesNeedReconnecting(
+      this.contextSources(),
+      sourceTypes,
+      accounts,
+    );
+  }
+
+  /** Why the current context's settings need a look, if they do: an
+   * account its sources use to reconnect, or a source that failed to
+   * update. */
   settingsAttention(): string | null {
     if (this.accountsNeedReconnecting()) {
       return "An account needs reconnecting";
     }
-    if (this.state.sources.some((s) => s.status.last_error)) {
+    if (this.contextSources().some((s) => s.status.last_error)) {
       return "A source couldn't update";
     }
     return null;
@@ -298,8 +349,10 @@ export class Store extends EventTarget {
     // loads.
     let keep = route.context == null || route.context == this.lastContext;
     let snoozed = keep ? this.state.snoozed : [];
-    if (route.context != null) {
-      this.lastContext = route.context;
+    if (route.view == "settings") {
+      route = this.settingsRoute(route);
+    } else if (route.context != null) {
+      this.setLastContext(route.context);
     }
     this.update({ route, items: [], snoozed, itemsLoaded: false });
     await this.loadItems();
@@ -440,9 +493,17 @@ export class Store extends EventTarget {
       this.fail(error);
       return;
     }
-    let { context } = this.state.route;
+    let { route } = this.state;
+    let { context } = route;
     if (context != null && !this.state.contexts.some((c) => c.id == context)) {
       await this.navigate(this.homeRoute());
+    } else if (
+      route.view == "settings" &&
+      route.tab != "accounts" &&
+      !this.state.contexts.some((c) => c.id == route.settingsContext)
+    ) {
+      // The context whose tab was shown was deleted: show the first.
+      this.update({ route: contextSettings(this.defaultContext()) });
     } else {
       await this.loadItems();
     }

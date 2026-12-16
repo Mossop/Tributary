@@ -218,13 +218,14 @@ A single page app of Lit components with no framework beyond that.
 
 - `api.ts` is the typed API client and `store.ts` the state: it loads the
   current context's groups, subscribes to the event stream, pings activity
-  and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]` and
-  `/settings`.
+  and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]`,
+  `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the
   `group-drawer`, and the dialogs. Rows and the drawer don't call the API;
   they fire an `item-action` event that `app-shell` handles.
-- `components/settings-page.ts` manages contexts, accounts and sources.
+- `components/settings-page.ts` manages contexts and their sources, a tab
+  for each, and accounts on a tab of their own.
   `source-dialog` builds its form from the source type's fields, so a new
   source type needs no frontend code.
 - Pure logic lives in modules of its own so it can be tested without

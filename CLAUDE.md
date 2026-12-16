@@ -373,7 +373,12 @@ Remove what a change makes untrue as well as adding what's new.
   `SettingsChanged`; kebab-case in JSON) streamed over SSE at `/api/events`. The
   streams end on `Workspace::shutdown` so graceful shutdown doesn't hang.
 - `api/` — HTTP routes, all listed in `mod.rs` (`items.rs`, `settings_api.rs`, `accounts_api.rs`
-  including the OAuth connect/callback redirects). Errors are
+  including the OAuth connect/callback redirects: connecting takes an
+  optional `return_to`, a local path kept with the pending OAuth state
+  (`Accounts::begin_connect`; anything not on the dashboard, checked as
+  parsed so `//host`, `/\host` and `/.//host` are refused, becomes
+  `/settings`), which the callback redirects to, adding `?error=` on
+  failure; an unknown or expired state goes to `/settings`). Errors are
   `{"error": msg}` (`ApiError`: 400, 404, 409, 502 for a source's service
   failing, 500), unknown `/api` paths included; mutations return 204.
   There is no authentication. It also serves
@@ -393,16 +398,29 @@ Remove what a change makes untrue as well as adding what's new.
 - `api.ts` — typed API client; `store.ts` — state, SSE subscription, and a
   60 second tick while the page is visible that pings activity, reloads
   the items (for snoozes that ended) and checks for a new build; kind and
-  section toggles are applied at once and rolled back if saving fails; `route.ts` — `/c/<context>[/snoozed]` and `/settings[/accounts]` URLs
-  (settings' Sources and Accounts tabs, `Route.tab`; `?switcher=hide` shows
+  section toggles are applied at once and rolled back if saving fails. It
+  remembers the last context viewed (`lastContext`, also in
+  `sessionStorage` so it survives reloads and connecting a Google account),
+  which the settings header's back arrow returns to (`homeRoute`) and
+  `contextRenamed` keeps in step. `navigate` shows a plain `/settings`, or
+  a context's tab for a context that doesn't exist, as that context's tab
+  (else the first's); `loadSettings` moves from a deleted context's tab to
+  the first context's, and `contextRenamed` moves the route to the new id.
+  `settingsAttention`/`accountsNeedReconnecting` only look at the current
+  context's sources and the accounts they use; `route.ts` —
+  `/c/<context>[/snoozed]`, `/settings/c/<context>` and
+  `/settings/accounts` URLs (settings' tabs: `Route.tab`, `context` or
+  `accounts`, and `Route.settingsContext`, kept apart from `Route.context`
+  so a context's settings tab doesn't load its items or change
+  `lastContext`; `contextSettings` builds one; `?switcher=hide` shows
   the context's name and icon instead of the
   context switcher; `app-shell` reads it on
-  load and keeps it in the URLs it writes. Connecting a Google account
-  returns to a plain `/settings`, so `settings-page` saves it in
-  `sessionStorage` first and `app-shell` takes it back, and likewise
-  `saveAccountsTab`/`takeAccountsTab` when it was connected from the
-  Accounts tab rather than a source dialog. The settings button opens the
-  Accounts tab when an account needs reconnecting, else the Sources tab);
+  load and keeps it in the URLs it writes. `api.connectUrl` passes the
+  page's path and query as `return_to`, so connecting a Google account
+  comes back to the same tab, switcher setting included. The settings
+  button opens the Accounts tab when an account the current context's
+  sources use needs reconnecting, else that context's tab, as does the
+  empty dashboard's "settings" link);
   `kinds.ts` — the item kinds (`ITEM_KINDS`: labels and icons) and the kind
   filter (`visibleGroups`: a group shows if any of its items' kinds does);
   `format.ts` — date helpers, the date menus' presets (`datePresets`,
@@ -423,8 +441,11 @@ Remove what a change makes untrue as well as adding what's new.
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
   dev); `settings-form.ts` — pure helpers for the settings forms
-  (`sourcesUsing` an account, `sourceAccount` a source uses, the source
-  form's values and the settings sent from them).
+  (`sourcesUsing` an account, `sourceAccount` a source uses,
+  `needsReconnecting`, `sourcesNeedReconnecting` for the settings button's
+  dot, `sourcesNeedFixing` for a context tab's dot, which leaves out
+  sources whose account needs reconnecting, the source form's values and
+  the settings sent from them).
 - `app-shell` lays the items view out as cards: the header with the kind
   filter bar below it (shift or middle click shows only that kind), then a
   "Today" card and an "Everything else" card. While any group is listed
@@ -432,7 +453,9 @@ Remove what a change makes untrue as well as adding what's new.
   dragged onto them (`draggedGroup`): onto Today's to schedule them for
   today, onto Everything else's for tomorrow (only groups not already in
   that section). With nothing to list there is one card with a message,
-  and the Snoozed view is one untitled card. Titles show the item count and collapse or expand the
+  and the Snoozed view is one untitled card. On settings the header is the
+  back arrow, "Settings" and, at the right, "Add context", which calls
+  `settings-page`'s `addContext` (found with `@query`). Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
   When only one card has items, neither collapses and their titles
@@ -482,27 +505,34 @@ Remove what a change makes untrue as well as adding what's new.
 - `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,
-  `settings-page` (two tabs in a `wa-tab-group` whose `active` follows its
-  `tab` property, the route's; picking a tab (`wa-tab-show`) fires
-  `settings-tab` for `app-shell` to navigate, except for the tab already
-  shown, as the group also fires it when `active` changes. Only the active
-  `wa-tab-panel` is rendered with content (the callout, then the cards),
-  with its padding overridden so the cards sit as before: Sources, a card per context
-  with its sources, and Accounts, the accounts, those needing
-  reconnecting first, each saying which sources use it. Context cards'
-  Delete is disabled while they have sources or are the only one, and
+  `settings-page` (a tab per context, icon and name, then Accounts, in a
+  `wa-tab-group` whose `active` follows its `tab` and `context`
+  properties, the route's; context tabs' panel names are
+  `context:<id>`, so a context called `accounts` isn't the Accounts tab.
+  Picking a tab (`wa-tab-show`) fires `settings-tab` with its route for
+  `app-shell` to navigate, except for the tab already shown, as the group
+  also fires it when `active` changes. Only the active `wa-tab-panel` is
+  rendered with content (the callout, then its card), with its padding
+  overridden so the card sits straight under the tabs: a context's card
+  with its sources, or Accounts, the accounts, those needing reconnecting
+  first, each saying which sources use it. "Add context" is in
+  `app-shell`'s settings header, at its right, and calls the page's
+  `addContext`, which then shows the new context's tab. A context's tab has the red `.dot` when
+  `sourcesNeedFixing`, and Accounts when an account needs reconnecting.
+  The context card's Delete is disabled while they have sources or are the only one, and
   accounts' Remove while sources use them; those buttons sit in a
   `.reason` wrapper carrying the tooltip, which says why, since disabled
   buttons get no mouse events (`pointer-events: none` on them lets the
   wrapper's hover through). Source rows have a drag handle like
   `item-row`'s (the dragged source in a module variable): dropping one on
-  another context's card moves it there with `updateSource`, showing a
+  another context's tab (highlighted while it's dragged over) moves it
+  there with `updateSource`, staying on the tab shown and showing a
   failure in the page's callout. A card's "Add source" menu disables a
   type that needs an account when there's none to use and its provider
   isn't `configured` (`missingAccount`), with the Add account menu's
   "Set up in the server configuration first". It reopens the source
-  dialog, with the card's context, after connecting a Google account from
-  it, unless connecting failed. A failed connection comes back with
+  dialog (kept in `sessionStorage`), with the card's context, after
+  connecting a Google account from it, unless connecting failed. A failed connection comes back with
   `?error=`, which `app-shell` reads (`connectError`) before starting the
   store, as `onChange` rewrites the URL without it, and passes to
   `settings-page` as `connectError` until it navigates; the page shows it

@@ -13,12 +13,10 @@ import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 import type { Group, Section, Source } from "../api.ts";
 import {
   type Route,
-  type SettingsTab,
+  contextSettings,
   hidesSwitcher,
   parseRoute,
   routeUrl,
-  takeAccountsTab,
-  takeHideSwitcher,
 } from "../route.ts";
 import { localDate } from "../format.ts";
 import { connectError } from "../settings-form.ts";
@@ -40,6 +38,7 @@ import {
   SCHEDULED_ICON,
   draggedGroup,
 } from "./item-row.ts";
+import type { SettingsPage } from "./settings-page.ts";
 import "./settings-page.ts";
 
 @customElement("app-shell")
@@ -54,6 +53,7 @@ export class AppShell extends LitElement {
   @query("date-dialog") private dateDialog!: DateDialog;
   @query("title-dialog") private titleDialog!: TitleDialog;
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
+  @query("settings-page") private settingsPage!: SettingsPage;
 
   static styles = css`
     :host {
@@ -307,9 +307,8 @@ export class AppShell extends LitElement {
     }
   `;
 
-  /** `?switcher=hide` was in the URL the page loaded with, or was before
-   * leaving to connect an account (taken first, so it's always cleared). */
-  private hideSwitcher = takeHideSwitcher() || hidesSwitcher(location.search);
+  /** `?switcher=hide` was in the URL the page loaded with. */
+  private hideSwitcher = hidesSwitcher(location.search);
 
   private onChange = () => {
     this.state = this.store.state;
@@ -347,14 +346,9 @@ export class AppShell extends LitElement {
     super.connectedCallback();
     this.store.addEventListener("change", this.onChange);
     window.addEventListener("popstate", this.onPopState);
-    // A route without a context is defaulted by the store; onChange then
-    // updates the URL. Connecting an account from the Accounts tab comes
-    // back to a plain /settings, so go back to the tab.
-    let route = parseRoute(location.pathname);
-    if (takeAccountsTab() && route.view == "settings") {
-      route = { ...route, tab: "accounts" };
-    }
-    this.store.start(route);
+    // A route without a context, or settings without a tab, is defaulted
+    // by the store; onChange then updates the URL.
+    this.store.start(parseRoute(location.pathname));
   }
 
   disconnectedCallback() {
@@ -562,6 +556,14 @@ export class AppShell extends LitElement {
           >Back</wa-tooltip
         >
         <h1>Settings</h1>
+        <span class="spacer"></span>
+        <wa-button
+          appearance="filled"
+          @click=${() => this.settingsPage.addContext()}
+        >
+          <wa-icon slot="start" name="add"></wa-icon>
+          Add context
+        </wa-button>
       </header>`;
     }
     return html`<header>
@@ -626,12 +628,12 @@ export class AppShell extends LitElement {
         appearance="filled"
         variant="neutral"
         @click=${() =>
-          this.go({
-            view: "settings",
-            context: null,
+          this.go(
             // The dot is for the accounts, so go straight to them.
-            tab: this.store.accountsNeedReconnecting() ? "accounts" : "sources",
-          })}
+            this.store.accountsNeedReconnecting()
+              ? { view: "settings", context: null, tab: "accounts" }
+              : contextSettings(this.state.route.context),
+          )}
       >
         <wa-icon name="settings" label=${label}></wa-icon>
       </wa-button>
@@ -646,7 +648,7 @@ export class AppShell extends LitElement {
   }
 
   /** Source errors are shown in settings instead, flagged by the dot on the
-   * settings button. */
+   * settings button when they're in the current context. */
   private renderErrors() {
     if (!this.state.error) {
       return nothing;
@@ -791,10 +793,10 @@ export class AppShell extends LitElement {
         return html`<div class="card empty">
           No sources are shown in this context yet. Add one in
           <a
-            href="/settings"
+            href=${routeUrl(contextSettings(route.context), this.hideSwitcher)}
             @click=${(e: Event) => {
               e.preventDefault();
-              this.go({ view: "settings", context: null, tab: "sources" });
+              this.go(contextSettings(route.context));
             }}
             >settings</a
           >.
@@ -970,10 +972,10 @@ export class AppShell extends LitElement {
         .sourceTypes=${this.state.sourceTypes}
         .accounts=${this.state.accounts}
         .providers=${this.state.providers}
-        .tab=${route.tab ?? "sources"}
+        .tab=${route.tab ?? "context"}
+        .context=${route.settingsContext ?? null}
         .connectError=${this.connectError}
-        @settings-tab=${(event: CustomEvent<SettingsTab>) =>
-          this.go({ view: "settings", context: null, tab: event.detail })}
+        @settings-tab=${(event: CustomEvent<Route>) => this.go(event.detail)}
       ></settings-page>`;
     }
     return html`
