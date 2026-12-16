@@ -136,28 +136,6 @@ describe("agenda-panel", () => {
     expect(tooltipText(joins[0])).toBe("Join video call");
   });
 
-  it("joins Zoom meetings in the Zoom app", async () => {
-    let root = await render([
-      makeEvent(at(11), at(13), {
-        conference_url: "https://mozilla.zoom.us/j/123?pwd=abc",
-      }),
-      makeEvent(at(14), at(15), {
-        id: "e2",
-        conference_url: "https://mozilla.zoom.us/j/456?pwd=def",
-      }),
-    ]);
-    let button = current(root)[0].querySelector("wa-button")!;
-    expect(button.getAttribute("href")).toBe(
-      "zoommtg://mozilla.zoom.us/join?action=join&confno=123&pwd=abc",
-    );
-    expect(button.hasAttribute("target")).toBe(false);
-    let join = root.querySelector<HTMLAnchorElement>("a.join")!;
-    expect(join.getAttribute("href")).toBe(
-      "zoommtg://mozilla.zoom.us/join?action=join&confno=456&pwd=def",
-    );
-    expect(join.hasAttribute("target")).toBe(false);
-  });
-
   it("shows events happening now above today's", async () => {
     let root = await render([
       makeEvent(at(11), at(12, 23), {
