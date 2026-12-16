@@ -41,7 +41,7 @@ Remove what a change makes untrue as well as adding what's new.
   (over, happening, to come), tomorrow's at fixed local times, all-day ones
   on both days, with "Planning review" in both calendars (merged) and
   "Vendor call" declined (hidden), video calls on some, and references
-  on "Scheduler deep dive" (happening now) and work's "Planning review"
+  on "Scheduler deep dive" (happening now, with a Zoom call) and work's "Planning review"
   (a Drive file, not looked up, so "Google Drive file", a bug, a PR, web
   links). Items like real sources' have a
   `context` worded as those sources word it, for group summaries. Both servers run under `mise

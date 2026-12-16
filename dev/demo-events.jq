@@ -5,7 +5,7 @@
 # "Vendor call" is declined, so it isn't listed. "Scheduler deep dive",
 # happening now, and work's "Planning review" have references (their
 # attachments and links); the Drive file isn't looked up, so it's named
-# "Google Drive file".
+# "Google Drive file". "Scheduler deep dive"'s video call is on Zoom.
 
 # Seconds the local time zone is ahead of UTC.
 def offset: (now | localtime | mktime) - (now | gmtime | mktime);
@@ -18,10 +18,12 @@ def tomorrow(hours): midnight + 86400 + hours * 3600 | todate;
 # The local date `days` from today.
 def day(days): midnight + days * 86400 + 43200 | strflocaltime("%Y-%m-%d");
 def link(id): "https://calendar.google.com/calendar/event?eid=\(id)";
-# Events with these ids have video calls.
+# Events with these ids have video calls: "Scheduler deep dive" a Zoom
+# meeting, the others Meet.
 def call(id):
-  if [id] | inside(["standup", "deep-dive", "planning", "interview", "tomorrow-standup",
-                    "design", "all-hands"])
+  if id == "deep-dive" then "https://example.zoom.us/j/12345678901?pwd=demo"
+  elif [id] | inside(["standup", "planning", "interview", "tomorrow-standup", "design",
+                      "all-hands"])
   then "https://meet.google.com/\(id)" else null end;
 def timed(id; title; from; to; color; response):
   {id: id, title: title, url: link(id), color: color, ical_uid: "\(id)@google.com",
