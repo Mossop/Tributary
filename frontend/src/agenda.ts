@@ -124,6 +124,34 @@ export function startsIn(event: AgendaEvent, now: Date): string | null {
   return `In ${minutes} ${minutes == 1 ? "minute" : "minutes"}`;
 }
 
+/** The link that joins a video call: a Zoom meeting's web link
+ * (`https://<site>.zoom.us/j/<id>?pwd=<pwd>`) becomes one opening the
+ * Zoom app (`zoommtg://`), keeping the site and passcode; anything else,
+ * including personal link names (`/my/<name>`), which the app's links don't
+ * take, is unchanged. */
+export function callLink(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  let meeting = parsed.pathname.match(/^\/j\/(\d+)\/?$/);
+  if (
+    parsed.protocol != "https:" ||
+    !/^([\w-]+\.)?zoom\.us$/i.test(parsed.hostname) ||
+    !meeting
+  ) {
+    return url;
+  }
+  let query = new URLSearchParams({ action: "join", confno: meeting[1] });
+  let pwd = parsed.searchParams.get("pwd");
+  if (pwd) {
+    query.set("pwd", pwd);
+  }
+  return `zoommtg://${parsed.hostname}/join?${query}`;
+}
+
 /** For an event happening now or about to: how long until it starts, "In 3
  * minutes", or once it has, how long it has left, "23 min left", in minutes
  * rounded up. */

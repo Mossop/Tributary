@@ -7,6 +7,7 @@ import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 import type { AgendaEvent, Reference } from "../api.ts";
 import {
   type AgendaDay,
+  callLink,
   nowLabel,
   splitAgenda,
   startsIn,
@@ -15,6 +16,12 @@ import {
 import { localDate } from "../format.ts";
 import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 import { renderReferenceIcon } from "./item-row.ts";
+
+/** Where a video call's link opens: a new tab for a web page, but not for
+ * one opening an app, which would leave an empty tab behind. */
+function callTarget(url: string) {
+  return /^https?:/i.test(callLink(url)) ? "_blank" : nothing;
+}
 
 /** The calendar events happening now, and today's and tomorrow's, as a
  * card. Each links to the event, and to its video call if it has one. */
@@ -370,8 +377,8 @@ export class AgendaPanel extends LitElement {
           ? html`<wa-button
               class="join-call"
               variant="brand"
-              href=${event.conference_url}
-              target="_blank"
+              href=${callLink(event.conference_url)}
+              target=${callTarget(event.conference_url)}
               rel="noopener"
             >
               <wa-icon slot="start" name="videocam"></wa-icon>
@@ -426,8 +433,8 @@ export class AgendaPanel extends LitElement {
           ? html`<a
                 id="${id}-join"
                 class="join"
-                href=${event.conference_url}
-                target="_blank"
+                href=${callLink(event.conference_url)}
+                target=${callTarget(event.conference_url)}
                 rel="noopener"
               >
                 <wa-icon name="videocam" label="Join video call"></wa-icon>

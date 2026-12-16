@@ -460,7 +460,9 @@ hidden once they're over.
 Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
 Google Calendar, and one with a video call has a camera button beside its
-title that opens the call. A day without events says "Nothing scheduled", or for
+title that opens the call. Zoom meetings (`https://<site>.zoom.us/j/...`
+links) open in the Zoom app rather than its web page, so it needs to be
+installed. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
 
 Above today, a "Now" section shows the events happening now, from five

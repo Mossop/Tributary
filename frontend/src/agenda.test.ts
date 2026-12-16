@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  callLink,
   isFinished,
   nowLabel,
   splitAgenda,
@@ -199,5 +200,32 @@ describe("timeRange", () => {
     expect(timeRange(late, "2026-01-15", "en-GB")).toBe("Until 01:00");
     let long = makeEvent(at(-1), at(25));
     expect(timeRange(long, "2026-01-14", "en-GB")).toBe("All day");
+  });
+});
+
+describe("callLink", () => {
+  it("opens Zoom meetings in the Zoom app", () => {
+    expect(
+      callLink(
+        "https://mozilla.zoom.us/j/96497545812?pwd=6rAKxEYxRDxTzDkcWyDtxMvhZDJBfr.1&jst=2",
+      ),
+    ).toBe(
+      "zoommtg://mozilla.zoom.us/join?action=join&confno=96497545812&pwd=6rAKxEYxRDxTzDkcWyDtxMvhZDJBfr.1",
+    );
+    expect(callLink("https://zoom.us/j/123")).toBe(
+      "zoommtg://zoom.us/join?action=join&confno=123",
+    );
+  });
+
+  it("leaves other links alone", () => {
+    for (let url of [
+      "https://meet.google.com/abc-defg-hij",
+      "https://mozilla.zoom.us/my/someone",
+      "https://zoom.us.example/j/123",
+      "http://mozilla.zoom.us/j/123",
+      "not a url",
+    ]) {
+      expect(callLink(url)).toBe(url);
+    }
   });
 });

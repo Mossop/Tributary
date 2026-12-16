@@ -536,7 +536,11 @@ Remove what a change makes untrue as well as adding what's new.
   displaced, shown nowhere; otherwise it's all of them, until they end.
   `current` is by start. `finishedToday` says if any of today's events
   are over or displaced, for the empty message. Each day has its all-day
-  events, then its timed ones by start. `startsIn` says "In 12 minutes" for a
+  events, then its timed ones by start. `callLink` turns a Zoom meeting's web link
+  (`https://<site>.zoom.us/j/<id>?pwd=...`) into one opening the app
+  (`zoommtg://<site>.zoom.us/join?action=join&confno=<id>&pwd=...`, other
+  parameters dropped), leaving any other link, `/my/<name>` included,
+  unchanged. `startsIn` says "In 12 minutes" for a
   timed event starting in less than an hour (minutes rounded up, null
   otherwise), which the day lists show in place of its times on the day it starts; `nowLabel`
   is that before the start and "23 min left" after, and
@@ -643,8 +647,9 @@ Remove what a change makes untrue as well as adding what's new.
   (its size is fixed) unless the user prefers reduced motion; then the
   title (`.current-title`, a link to `link ?? url`, semibold, a size up,
   at most two lines), `nowLabel` as its time, a full-width brand
-  `wa-button` "Join" (`.join-call`, `videocam` icon, `conference_url` in a
-  new tab; filled with 45% of the event's colour over the card's, by
+  `wa-button` "Join" (`.join-call`, `videocam` icon, `callLink` of `conference_url`, in a
+  new tab only when it's still a web link, as an app's would leave an
+  empty one; filled with 45% of the event's colour over the card's, by
   overriding `--wa-color-fill-loud`, with normal text, so it's readable in
   both themes) when it has a video call, and its `references` one per line
   (`.reference`: a link when it has a `url`, else a `span`; icon from
@@ -655,8 +660,8 @@ Remove what a change makes untrue as well as adding what's new.
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
   kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a
   `.event` wrapper. One with a `conference_url` (`.joinable`) also has a
-  `videocam` icon link to it (`a.join`, "Join video call" tooltip, new
-  tab), a sibling of the event's link as links can't nest, laid over the
+  `videocam` icon link to it (`a.join`, "Join video call" tooltip,
+  `callLink` and the same target as Join), a sibling of the event's link as links can't nest, laid over the
   end of the title's line, which is padded to leave it room. There are no
   other controls in the day lists. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
