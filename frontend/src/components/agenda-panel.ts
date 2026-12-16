@@ -92,11 +92,6 @@ export class AgendaPanel extends LitElement {
       padding: 0 var(--wa-space-s) var(--wa-space-s);
     }
 
-    /* An event's link, with its video call's link over its corner. */
-    .event {
-      position: relative;
-    }
-
     a.all-day,
     a.timed {
       display: block;
@@ -220,34 +215,6 @@ export class AgendaPanel extends LitElement {
 
     .tentative .marker {
       background: transparent;
-    }
-
-    /* The video call's link, at the end of the title's line, which leaves
-       room for it. */
-    .join {
-      position: absolute;
-      /* The camera's centre is under the dot's, and level with the
-         middle of the title's letters, a little below its line's. */
-      inset-inline-end: calc(var(--wa-space-2xs) - 1.5px);
-      bottom: calc(var(--wa-space-xs) - 2px);
-      display: flex;
-      padding: var(--wa-space-3xs);
-      color: var(--wa-color-text-quiet);
-      border-radius: var(--wa-border-radius-s);
-    }
-
-    .join:hover {
-      color: var(--wa-color-text-normal);
-      background: var(--wa-color-neutral-fill-normal);
-    }
-
-    a.all-day ~ .join {
-      bottom: 50%;
-      transform: translateY(calc(50% + 1.5px));
-    }
-
-    .event.joinable .title {
-      padding-inline-end: var(--wa-space-l);
     }
 
     /* An event happening now: its title, how long it has left, a button to
@@ -402,7 +369,7 @@ export class AgendaPanel extends LitElement {
     let time =
       (startsOnDay ? startsIn(event, this.now) : null) ??
       timeRange(event, day.date);
-    return html`<div class="event ${event.conference_url ? "joinable" : ""}">
+    return html`<div class="event">
       <a
         id=${id}
         class=${classes}
@@ -421,22 +388,6 @@ export class AgendaPanel extends LitElement {
       <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
         >${event.title}</wa-tooltip
       >
-      ${
-        event.conference_url
-          ? html`<a
-                id="${id}-join"
-                class="join"
-                href=${event.conference_url}
-                target="_blank"
-                rel="noopener"
-              >
-                <wa-icon name="videocam" label="Join video call"></wa-icon>
-              </a>
-              <wa-tooltip trigger="hover" for="${id}-join"
-                >Join video call</wa-tooltip
-              >`
-          : nothing
-      }
     </div>`;
   }
 

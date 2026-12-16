@@ -657,11 +657,8 @@ Remove what a change makes untrue as well as adding what's new.
   neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
   kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a
-  `.event` wrapper. One with a `conference_url` (`.joinable`) also has a
-  `videocam` icon link to it (`a.join`, "Join video call" tooltip, new
-  tab), a sibling of the event's link as links can't nest, laid over the
-  end of the title's line, which is padded to leave it room. There are no
-  other controls in the day lists. An empty day says "Nothing scheduled", or "Nothing else
+  `.event` wrapper. There are no other controls in the day lists: video
+  calls are only joined from the Now section. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,

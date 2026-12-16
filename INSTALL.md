@@ -300,7 +300,8 @@ and the source has no default due date.
   event without guests).
 - Events are coloured with their own colour, else their calendar's.
 - An event with a video call attached (Google Meet, or one added by an
-  add-on such as Zoom's) has a link to join it. Video call links that are
+  add-on such as Zoom's) has a Join button while it's in the agenda's Now
+  section. Video call links that are
   only in the event's location or description aren't taken for its call.
 - An event has links to its attachments, then to the links in its
   description and location, each once. As with items' links, bugs,
@@ -459,8 +460,7 @@ how long until it does ("In 45 minutes") instead of its times. Events are
 hidden once they're over.
 Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
-Google Calendar, and one with a video call has a camera button beside its
-title that opens the call. A day without events says "Nothing scheduled", or for
+Google Calendar. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
 
 Above today, a "Now" section shows the events happening now, from five

@@ -119,21 +119,13 @@ describe("agenda-panel", () => {
     expect(tomorrow.querySelector(".title")!.textContent).toBe("Standup");
   });
 
-  it("links to events' video calls", async () => {
+  it("doesn't link to video calls of events not happening now", async () => {
     let root = await render([
       makeEvent(at(13), at(14), {
         conference_url: "https://meet.example/abc",
       }),
-      makeEvent(at(14), at(15), { id: "e2" }),
     ]);
-    let joins = [...root.querySelectorAll<HTMLAnchorElement>("a.join")];
-    expect(joins.length).toBe(1);
-    let [event] = links(root);
-    expect(joins[0].parentElement).toBe(event.parentElement);
-    expect(joins[0].getAttribute("href")).toBe("https://meet.example/abc");
-    expect(joins[0].target).toBe("_blank");
-    expect(joins[0].rel).toBe("noopener");
-    expect(tooltipText(joins[0])).toBe("Join video call");
+    expect(root.querySelector('a[href="https://meet.example/abc"]')).toBeNull();
   });
 
   it("shows events happening now above today's", async () => {
@@ -199,7 +191,6 @@ describe("agenda-panel", () => {
     expect(button.querySelector("wa-icon")!.getAttribute("name")).toBe(
       "videocam",
     );
-    expect(joinable.querySelector("a.join")).toBeNull();
     expect(plain.querySelector("wa-button")).toBeNull();
   });
 
