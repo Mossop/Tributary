@@ -33,6 +33,8 @@ Remove what a change makes untrue as well as adding what's new.
   which `dev:server` and `demo:server` use for group summaries through
   `TRIBUTARY_SUMMARIES__*`),
   `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
+  `docker:push` (builds for `linux/amd64` and pushes
+  `ghcr.io/mossop/tributary:dev`),
   `demo` (the dev servers against a fresh `data/demo` database of stub items
   from `dev/demo-items.jq`, and two stub calendars ("Work calendar" and
   "Team calendar") of events from `dev/demo-events.jq`, seeded through the
@@ -65,7 +67,8 @@ Remove what a change makes untrue as well as adding what's new.
 - CI (`.github/workflows/ci.yml`) runs `lint` and `test`. On pushes to
   `main`, `docker-build` builds the image alongside them (using the `gha`
   layer cache) and uploads it as an artifact, and once all three pass
-  `docker` loads it and pushes `ghcr.io/<owner>/<repo>:latest`.
+  `docker` loads it and pushes `ghcr.io/<owner>/<repo>:latest` and
+  `:dev`.
 
 ## Server layout (`server/src`)
 

@@ -15,7 +15,7 @@
 ## Running with Docker
 
 Every push to `main` that passes CI publishes an image as
-`ghcr.io/mossop/tributary:latest`:
+`ghcr.io/mossop/tributary:latest` (also tagged `dev`):
 
 ```sh
 docker run -d --name tributary \

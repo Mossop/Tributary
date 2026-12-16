@@ -176,6 +176,13 @@ sources = [
   "frontend/public/**/*",
 ]
 
+[tasks."docker:push"]
+description = "Build the Docker image for amd64 and push it to ghcr.io as dev"
+run = [
+  "docker build --platform linux/amd64 -t ghcr.io/mossop/tributary:dev .",
+  "docker push ghcr.io/mossop/tributary:dev",
+]
+
 [tasks."docker:run"]
 description = "Run the Docker image with ./tributary.toml and a ./data volume"
 depends = ["docker:build"]

@@ -74,7 +74,9 @@ frontend in `frontend/dist` and keeps the database in `data/`.
 
 `mise run docker:build` builds the Docker image (skipped when none of its
 `sources` changed; `--force` builds anyway) and `mise run docker:run` runs
-it with `./tributary.toml` and `./data`.
+it with `./tributary.toml` and `./data`. `mise run docker:push` builds the
+image for `linux/amd64` and pushes it as `ghcr.io/mossop/tributary:dev`
+(log in to `ghcr.io` with `docker login` first).
 
 ## Development practices
 
@@ -157,7 +159,7 @@ tests can replace them.
 CI (`.github/workflows/ci.yml`) runs `mise run lint` and `mise run test` on
 every push and pull request. On pushes to `main` a third job builds the
 Docker image alongside them, and once all three pass the image is pushed as
-`ghcr.io/<owner>/<repo>:latest`.
+`ghcr.io/<owner>/<repo>:latest` and `ghcr.io/<owner>/<repo>:dev`.
 
 The `Dockerfile` builds the frontend, then the server, then copies both
 into a slim Debian image. The server's dependencies are built with

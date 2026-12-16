@@ -51,7 +51,9 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          tags: ${{ steps.image.outputs.name }}:latest
+          tags: |
+            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:dev
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           outputs: type=docker,dest=${{ runner.temp }}/image.tar
           cache-from: type=gha
@@ -62,8 +64,8 @@ jobs:
           path: ${{ runner.temp }}/image.tar
           retention-days: 1
 
-  # Publishes the built image as ghcr.io/<owner>/<repo>:latest once main
-  # passes.
+  # Publishes the built image as ghcr.io/<owner>/<repo>:latest and :dev once
+  # main passes.
   docker:
     needs: [lint, test, docker-build]
     runs-on: ubuntu-latest
@@ -82,3 +84,4 @@ jobs:
       - run: |
           docker load --input "$RUNNER_TEMP/image.tar"
           docker push "${{ needs.docker-build.outputs.name }}:latest"
+          docker push "${{ needs.docker-build.outputs.name }}:dev"
