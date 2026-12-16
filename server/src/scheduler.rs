@@ -7,6 +7,12 @@
 //! at any time through the source's [`SourceHandle`], or asked for only if
 //! the last one is stale: older than half of `interval`. Dropping every
 //! handle stops the task.
+//!
+//! The task remembers what it last stored. A successful fetch returning the
+//! same items, events and default due dates, after a fetch that succeeded,
+//! only records the success: nothing is stored, regrouped or broadcast.
+//! The memory isn't kept across restarts of the task, so the first fetch
+//! after starting, or after a source is edited, always stores.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -109,6 +115,9 @@ pub fn spawn(
         let id = schedule.source_id.as_str();
         let stale_after = schedule.interval / 2;
         let mut waiters = Vec::new();
+        // What was last stored, and whether the last fetch succeeded.
+        let mut stored: Option<Fetched> = None;
+        let mut succeeded = false;
         'poll: loop {
             // Coalesce any requests that arrived while waiting.
             while let Ok(request) = rx.try_recv() {
@@ -144,7 +153,34 @@ pub fn spawn(
             if rx.is_closed() {
                 break;
             }
-            store(id, result, &defaulted, &pool, &events).await;
+            match result {
+                Ok((items, agenda_events)) => {
+                    let fetched = (items, agenda_events, defaulted);
+                    if succeeded && stored.as_ref() == Some(&fetched) {
+                        debug!(source = id, "unchanged");
+                        if let Err(error) = db::record_success(&pool, id, Utc::now()).await {
+                            warn!(source = id, %error, "failed to record fetch");
+                        }
+                    } else if store(id, &fetched, &pool, &events).await {
+                        stored = Some(fetched);
+                    } else {
+                        // Try again next time.
+                        stored = None;
+                    }
+                    succeeded = true;
+                }
+                Err(error) => {
+                    // The stored items are kept, but the next success
+                    // stores again to clear the error.
+                    if let Err(error) = db::record_failure(&pool, id, &error, Utc::now()).await {
+                        warn!(source = id, %error, "failed to record fetch failure");
+                    }
+                    let _ = events.send(Event::SourceUpdated {
+                        source_id: id.to_string(),
+                    });
+                    succeeded = false;
+                }
+            }
             for waiter in waiters.drain(..) {
                 let _ = waiter.send(());
             }
@@ -224,32 +260,29 @@ async fn fetch(
     Ok((items, events))
 }
 
-async fn store(
-    id: &str,
-    result: Result<(Vec<SourceItem>, Vec<SourceEvent>), String>,
-    defaulted: &HashSet<String>,
-    pool: &SqlitePool,
-    events: &Events,
-) {
-    let stored = match result {
-        Ok((items, agenda_events)) => {
-            debug!(
-                source = id,
-                items = items.len(),
-                events = agenda_events.len(),
-                "fetched"
-            );
-            match agenda::replace_events(pool, id, &agenda_events).await {
-                Ok(()) => db::replace_items(pool, id, &items, defaulted, Utc::now()).await,
-                Err(error) => Err(error),
-            }
-        }
-        Err(error) => db::record_failure(pool, id, &error, Utc::now()).await,
+/// A successful fetch's items and events, and the ids of the items given
+/// default due dates.
+type Fetched = (Vec<SourceItem>, Vec<SourceEvent>, HashSet<String>);
+
+/// Stores a successful fetch's results and announces them, returning
+/// whether they were stored.
+async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) -> bool {
+    let (items, agenda_events, defaulted) = fetched;
+    debug!(
+        source = id,
+        items = items.len(),
+        events = agenda_events.len(),
+        "fetched"
+    );
+    let stored = match agenda::replace_events(pool, id, agenda_events).await {
+        Ok(()) => db::replace_items(pool, id, items, defaulted, Utc::now()).await,
+        Err(error) => Err(error),
     };
-    if let Err(error) = stored {
+    if let Err(error) = &stored {
         warn!(source = id, %error, "failed to store fetch result");
     }
     let _ = events.send(Event::SourceUpdated {
         source_id: id.to_string(),
     });
+    stored.is_ok()
 }

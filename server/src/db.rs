@@ -739,6 +739,25 @@ pub async fn replace_items(
         }
     }
     log_date_changes(source_id, &before, &group_dates(&mut tx).await?);
+    save_success(&mut *tx, source_id, now).await?;
+    tx.commit().await
+}
+
+/// Records a successful fetch whose results needn't be stored, as they're
+/// what was stored before.
+pub async fn record_success(
+    pool: &SqlitePool,
+    source_id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    save_success(pool, source_id, now).await
+}
+
+async fn save_success<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
+    source_id: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     sqlx::query(
         r#"
         INSERT INTO source_status (source_id, last_attempt, last_success, last_error)
@@ -751,9 +770,9 @@ pub async fn replace_items(
     )
     .bind(source_id)
     .bind(to_ms(now))
-    .execute(&mut *tx)
+    .execute(executor)
     .await?;
-    tx.commit().await
+    Ok(())
 }
 
 /// Records a failed fetch. Previously fetched items are kept.
@@ -2182,5 +2201,11 @@ mod tests {
         assert_eq!(status.last_attempt, Some(time(3)));
         assert_eq!(status.last_success, Some(time(2)));
         assert_eq!(status.last_error.as_deref(), Some("again"));
+
+        record_success(&pool, "a", time(4)).await.unwrap();
+        let status = &source_statuses(&pool).await.unwrap()["a"];
+        assert_eq!(status.last_attempt, Some(time(4)));
+        assert_eq!(status.last_success, Some(time(4)));
+        assert_eq!(status.last_error, None);
     }
 }

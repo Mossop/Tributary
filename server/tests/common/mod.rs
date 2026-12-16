@@ -151,13 +151,14 @@ pub fn item_with_action(id: &str, modified: u32) -> SourceItem {
 
 type TestSources = Arc<Mutex<HashMap<String, Arc<TestSource>>>>;
 
-/// A `test` source type whose config is `{ "key": "<name>" }`, plus an
-/// optional, unused `password` secret. Each key gets its own [`TestSource`],
-/// shared between builds so tests can control it.
-fn test_source_type(sources: TestSources) -> SourceType {
+/// A source type (`test`, or `test-events` for an unlisted events-only one) whose
+/// config is `{ "key": "<name>" }`, plus an optional, unused `password`
+/// secret. Each key gets its own [`TestSource`], shared between builds (and
+/// both types) so tests can control it.
+fn test_source_type(id: &str, name: &str, sources: TestSources) -> SourceType {
     SourceType::new(
-        "test",
-        "Test",
+        id,
+        name,
         vec![
             Field {
                 key: "key",
@@ -223,7 +224,12 @@ pub async fn start_with(toml: &str, pool: SqlitePool) -> TestApp {
     let config = Config::from_toml(toml).unwrap();
     let test_sources = TestSources::default();
     let mut registry = Registry::builtin();
-    registry.register(test_source_type(test_sources.clone()));
+    registry.register(test_source_type("test", "Test", test_sources.clone()));
+    registry.register(
+        test_source_type("test-events", "Test events", test_sources.clone())
+            .events_only()
+            .unlisted(),
+    );
 
     let workspace = Workspace::start(config, pool.clone(), registry)
         .await
@@ -266,12 +272,21 @@ impl TestApp {
 
     /// Adds a test source in `context`, returning its id.
     pub async fn add_source(&self, key: &str, context: &str) -> String {
+        self.add_source_of_type("test", key, context).await
+    }
+
+    /// Adds an events-only test source in `context`, returning its id.
+    pub async fn add_events_source(&self, key: &str, context: &str) -> String {
+        self.add_source_of_type("test-events", key, context).await
+    }
+
+    async fn add_source_of_type(&self, kind: &str, key: &str, context: &str) -> String {
         let (status, body) = self
             .request(
                 Method::POST,
                 "/api/sources",
                 Some(json!({
-                    "type": "test",
+                    "type": kind,
                     "name": format!("Source {key}"),
                     "context": context,
                     "config": { "key": key },

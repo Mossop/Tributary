@@ -137,7 +137,12 @@ impl Workspace {
     /// Starts polling a source, replacing it if it was already running. If
     /// the source can't be built the failure is recorded in its status.
     pub async fn run(&self, record: &SourceRecord) {
-        let built = match self.registry.get(&record.kind) {
+        let source_type = self.registry.get(&record.kind);
+        let interval = match source_type {
+            Some(source_type) if source_type.events_only => self.config.polling.events_active,
+            _ => self.config.polling.active,
+        };
+        let built = match source_type {
             Some(source_type) => source_type.build(
                 &record.config,
                 &self.source_context(due::counts_from_requested(record.default_due)),
@@ -152,7 +157,7 @@ impl Workspace {
                     handle: scheduler::spawn(
                         Schedule {
                             source_id: record.id.clone(),
-                            interval: self.config.polling.active,
+                            interval,
                             idle_interval: self.config.polling.idle,
                             default_due: record.default_due,
                             timezone: self.config.server.timezone,

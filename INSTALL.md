@@ -68,9 +68,10 @@ static_dir = "frontend/dist"        # empty to serve only the API
 public_url = "https://dash.example"  # where the dashboard is reached; see Google accounts
 timezone = "Europe/London"      # IANA time zone for dates; UTC when unset
 
-[polling]                       # all optional; applies to every source
+[polling]                       # all optional
 active = "5m"                   # while the dashboard is in use
-idle = "30m"                    # while it is idle
+events_active = "30s"           # the same, for Google Calendar sources
+idle = "30m"                    # while it is idle (Google Calendar too)
 active_timeout = "5m"           # idle after this long with no client activity
 
 [google]                        # needed to connect Google accounts
@@ -316,6 +317,9 @@ and the source has no default due date.
   all, even if another calendar's copy hasn't been declined.
 - If the calendar is removed from the account's calendar list, the source
   fails to update until another is chosen.
+- While the dashboard is in use the calendar is checked every
+  `[polling] events_active` (30 seconds unless set), more often than
+  sources of items, so changes such as declining an event show quickly.
 
 ### Gmail
 
@@ -516,3 +520,5 @@ those of its sources not fetched within half the active polling interval,
 as coming back to the dashboard after it was idle does for every source,
 and the refresh button refreshes all of the context's sources. A source is
 also refreshed after a quick action, or creating or renaming an item in it.
+A fetch that finds nothing changed since the last one only records that
+the source is up to date; the dashboard isn't told to reload.

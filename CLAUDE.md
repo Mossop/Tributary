@@ -79,7 +79,10 @@ Remove what a change makes untrue as well as adding what's new.
   figment. `[google]` also takes Google's endpoint URLs (`auth_url`,
   `token_url`, `userinfo_url`, `tasks_api_url`, `tasks_mcp_url`,
   `gmail_api_url`, `drive_api_url`, `calendar_api_url`), only overridden by
-  tests. Polling intervals are global, not per source or UI configurable.
+  tests. Polling intervals are global, not per source or UI configurable,
+  except that sources of `events_only` types poll at `events_active`
+  (default 30 seconds) rather than `active` while the dashboard is in use
+  (chosen in `Workspace::run`); they share `idle`.
   `[server] timezone` (IANA name, `chrono-tz`, UTC when unset) reaches
   sources as `SourceContext.timezone` and the scheduler as
   `Schedule.timezone`.
@@ -296,8 +299,9 @@ Remove what a change makes untrue as well as adding what's new.
   `server/migrations`; add a new
   one per schema change and never edit existing ones (ones that move data
   are tested with `migrator.run_to(n)`). `source_status` holds each
-  source's last attempt, last success and last error; a failed fetch keeps
-  the source's items. Items and groups have `due_is_default`, whether the
+  source's last attempt, last success and last error (`record_failure`,
+  `record_success`, and `replace_items` records a success); a failed fetch
+  keeps the source's items. Items and groups have `due_is_default`, whether the
   due date is a default one (a group's is its first listed item's). Timestamps are epoch
   milliseconds; due and scheduled dates are `YYYY-MM-DD` TEXT. Query functions take `now` explicitly. An item's URL
   identifies it: when several sources yield the same URL, `list_groups`
@@ -430,6 +434,13 @@ Remove what a change makes untrue as well as adding what's new.
   order, then stores the events
   (`agenda::replace_events`) and the items (`db::replace_items`, which
   records the success). A failed fetch keeps both.
+  The task remembers what it last stored (the items as stored, events and
+  defaulted ids) and whether the last fetch succeeded: a successful fetch
+  equal to it after a success only records the success
+  (`db::record_success`), with no storing, regrouping or `SourceUpdated`.
+  A failed fetch keeps the memory but the next success stores (clearing
+  the error), as does one after a failed store; the memory is per task,
+  so a restart or source edit stores in full.
   `SourceHandle` forces
   refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
   stale, finished (even if it failed) longer ago than half the active
@@ -733,8 +744,9 @@ Remove what a change makes untrue as well as adding what's new.
 ## Testing
 
 - Server integration tests in `server/tests/` use `common::start`, which
-  registers a `test` source type; `add_source(key, context)` creates one via
-  the API and `source(key)` returns its controllable `TestSource`
+  registers a `test` source type and an unlisted, events-only
+  `test-events` one sharing its sources; `add_source(key, context)` (or
+  `add_events_source`) creates one via the API and `source(key)` returns its controllable `TestSource`
   (`set_items`, `set_events`; `set_error` fails fetches, events included).
   `tests/agenda.rs` covers the agenda API, seeding `drive_files` and
   `short_links` (`db::save_drive_file`, `db::save_short_link`) to test

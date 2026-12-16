@@ -474,6 +474,9 @@ async fn events_stream_reports_changes() {
 
     let b = app.id("b");
     let group = app.group(&b, "1").await;
+    // Only fetches that change something are announced.
+    app.source("b")
+        .set_items(vec![item("1", 1, None), item("2", 2, None)]);
     app.request(Method::POST, &format!("/api/sources/{b}/refresh"), None)
         .await;
     app.request(

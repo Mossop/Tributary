@@ -125,7 +125,8 @@ side.
 tests in `server/tests/` drive the whole server through its API:
 
 - `common::start` starts a server on an in-memory database with a `test`
-  source type registered. `add_source(key, context)` creates a source of
+  source type registered, and an events-only `test-events` one.
+  `add_source(key, context)` (or `add_events_source`) creates a source of
   it through the API and `source(key)` returns its controllable
   `TestSource` (`set_items`, `set_events`, `set_error`, `fetches`,
   `performed`…).
@@ -181,12 +182,15 @@ registry of source types and the running sources.
   sources from them. `scheduler.rs` runs one polling task per configured
   source, which calls `Source::fetch` for the complete list of its items
   and calendar events, on the active or idle interval (`activity.rs` tracks
-  which from the browser's pings) or when woken. After a fetch it resolves
+  which from the browser's pings; events-only types have a shorter active
+  interval, `events_active`) or when woken. After a fetch it resolves
   shortened links (`short_links.rs`) and looks up the Drive files
   (`drive.rs`) in items' and events' references, gives items without a due
   date their default (`due.rs`) and stores them, replacing the source's
   previous items (`db::replace_items`) and events
-  (`agenda::replace_events`). A failed fetch keeps
+  (`agenda::replace_events`). A fetch returning what the task last stored,
+  after one that succeeded, only records the success, so it doesn't
+  regroup or tell browsers to reload. A failed fetch keeps
   the previous items and events and records the error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.

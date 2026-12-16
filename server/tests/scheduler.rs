@@ -5,8 +5,13 @@ mod common;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use chrono::Utc;
+use tokio::sync::broadcast;
+use tributary::db::{self, SourceStatus};
+use tributary::events::Event;
+use tributary::sources::{EventResponse, EventTime, SourceEvent};
 
-use common::{start, start_polling, wait_for};
+use common::{TestApp, item, start, start_polling, start_with, wait_for};
 
 #[tokio::test]
 async fn fetches_when_added() {
@@ -96,4 +101,123 @@ async fn concurrent_refreshes_complete() {
     tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(refreshes))
         .await
         .expect("refreshes should complete");
+}
+
+#[tokio::test]
+async fn events_only_sources_poll_at_events_active_interval() {
+    let app = start_with(
+        "[polling]\nactive = \"1h\"\nevents_active = \"20ms\"\nidle = \"1h\"\n",
+        db::connect_in_memory().await.unwrap(),
+    )
+    .await;
+    app.add_source("items", "default").await;
+    app.add_events_source("calendar", "default").await;
+    wait_for(|| app.source("items").fetches() == 1 && app.source("calendar").fetches() == 1).await;
+
+    app.request(Method::POST, "/api/activity", None).await;
+    wait_for(|| app.source("calendar").fetches() >= 5).await;
+    assert_eq!(app.source("items").fetches(), 1);
+}
+
+/// How many `SourceUpdated` events for `source_id` have been sent.
+fn updates(events: &mut broadcast::Receiver<Event>, source_id: &str) -> usize {
+    let mut count = 0;
+    while let Ok(event) = events.try_recv() {
+        if event
+            == (Event::SourceUpdated {
+                source_id: source_id.to_string(),
+            })
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+async fn status(app: &TestApp, source_id: &str) -> SourceStatus {
+    db::source_statuses(&app.pool).await.unwrap()[source_id].clone()
+}
+
+#[tokio::test]
+async fn unchanged_fetches_only_record_success() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, Some(5))]);
+    app.refresh("default").await;
+    let first = status(&app, &id).await;
+
+    let mut events = app.workspace.events.subscribe();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // A forced refresh still returns.
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 0);
+    let second = status(&app, &id).await;
+    assert!(second.last_success > first.last_success);
+    assert_eq!(second.last_attempt, second.last_success);
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
+}
+
+#[tokio::test]
+async fn changed_fetches_are_stored() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+
+    let mut events = app.workspace.events.subscribe();
+    app.source("a")
+        .set_items(vec![item("1", 1, None), item("2", 2, None)]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    assert_eq!(app.ids("/api/contexts/default/items").await.len(), 2);
+
+    // Events count too.
+    app.source("a").set_events(vec![event("e")]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    let agenda = app.get("/api/contexts/default/agenda").await;
+    assert_eq!(agenda.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn unchanged_fetches_after_a_failure_are_stored() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+
+    let mut events = app.workspace.events.subscribe();
+    app.source("a").set_error("boom");
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    assert_eq!(status(&app, &id).await.last_error.as_deref(), Some("boom"));
+    // A failed fetch keeps the items.
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
+
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    let status = status(&app, &id).await;
+    assert_eq!(status.last_error, None);
+    assert_eq!(status.last_success, status.last_attempt);
+}
+
+/// A timed event happening now, so it's in the agenda.
+fn event(id: &str) -> SourceEvent {
+    let now = Utc::now();
+    SourceEvent {
+        id: id.to_string(),
+        title: format!("Event {id}"),
+        url: format!("https://example.com/events/{id}"),
+        link: None,
+        color: None,
+        ical_uid: None,
+        conference_url: None,
+        response: EventResponse::Accepted,
+        references: Vec::new(),
+        time: EventTime::Timed {
+            start: now - chrono::Duration::hours(1),
+            end: now + chrono::Duration::hours(1),
+        },
+    }
 }

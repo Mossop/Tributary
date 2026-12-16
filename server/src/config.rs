@@ -95,13 +95,20 @@ fn default_google_calendar_api_url() -> String {
     "https://www.googleapis.com/calendar/v3".to_string()
 }
 
-/// How often sources are polled. Applies to every source.
+/// How often sources are polled. Applies to every source, except that
+/// sources of events-only types use `events_active` while the dashboard is
+/// in use.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct PollingConfig {
     /// Polling interval while the dashboard is in use.
     #[serde(with = "humantime_serde")]
     pub active: Duration,
+    /// Polling interval while the dashboard is in use for sources whose type
+    /// is events-only (`SourceType::events_only`, e.g. Google Calendar), so
+    /// calendar changes show quickly. They use `idle` while it's idle.
+    #[serde(with = "humantime_serde")]
+    pub events_active: Duration,
     /// Polling interval while the dashboard is idle.
     #[serde(with = "humantime_serde")]
     pub idle: Duration,
@@ -114,6 +121,7 @@ impl Default for PollingConfig {
     fn default() -> Self {
         Self {
             active: Duration::from_secs(5 * 60),
+            events_active: Duration::from_secs(30),
             idle: Duration::from_secs(30 * 60),
             active_timeout: Duration::from_secs(5 * 60),
         }
@@ -195,11 +203,13 @@ mod tests {
             r#"
             [polling]
             active = "1m"
+            events_active = "10s"
             active_timeout = "2m"
             "#,
         )
         .unwrap();
         assert_eq!(config.polling.active, Duration::from_secs(60));
+        assert_eq!(config.polling.events_active, Duration::from_secs(10));
         assert_eq!(config.polling.idle, Duration::from_secs(30 * 60));
         assert_eq!(config.polling.active_timeout, Duration::from_secs(120));
     }
@@ -243,6 +253,7 @@ mod tests {
         assert!(config.google.is_none());
         assert!(config.summaries.is_none());
         assert_eq!(config.polling.active, Duration::from_secs(5 * 60));
+        assert_eq!(config.polling.events_active, Duration::from_secs(30));
         assert_eq!(config.polling.idle, Duration::from_secs(30 * 60));
         assert_eq!(config.polling.active_timeout, Duration::from_secs(5 * 60));
     }

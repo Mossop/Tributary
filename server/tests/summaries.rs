@@ -214,7 +214,13 @@ async fn failed_summaries_are_tried_again() {
     })
     .await
     .unwrap();
-    // The next event tries again.
+    // The next event tries again. Only fetches that change something send
+    // one.
+    app.source("a").set_items(vec![
+        referring("patch"),
+        referring("bug"),
+        item("other", 1, None),
+    ]);
     app.refresh("work").await;
     let group = wait_for_group(&app, 2, |g| !g["summary"].is_null()).await;
     assert_eq!(group["summary"], "Land the fix");
