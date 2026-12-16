@@ -27,6 +27,7 @@ import {
   needsReconnecting,
   sourceAccount,
   sourceSettings,
+  sortSources,
   sourcesNeedFixing,
   sourcesUsing,
 } from "../settings-form.ts";
@@ -687,7 +688,10 @@ export class SettingsPage extends LitElement {
   }
 
   private renderContext(context: Context) {
-    let sources = this.sources.filter((s) => s.context == context.id);
+    let sources = sortSources(
+      this.sources.filter((s) => s.context == context.id),
+      this.sourceTypes,
+    );
     let deleteReason =
       sources.length > 0
         ? "Move or delete its sources first"

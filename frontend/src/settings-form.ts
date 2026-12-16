@@ -121,6 +121,17 @@ export function sourcesUsing(
   });
 }
 
+/** `sources` in the order settings lists them: by their type's name, then
+ * by their own. */
+export function sortSources(sources: Source[], types: SourceType[]): Source[] {
+  let typeName = (source: Source) =>
+    types.find((t) => t.id == source.type)?.name ?? source.type;
+  return [...sources].sort(
+    (a, b) =>
+      typeName(a).localeCompare(typeName(b)) || a.name.localeCompare(b.name),
+  );
+}
+
 /** The account a source is configured to use, if any. */
 export function sourceAccount(
   source: Source,

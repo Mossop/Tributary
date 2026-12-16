@@ -8,6 +8,7 @@ import {
   initialValues,
   missingAccount,
   slugify,
+  sortSources,
   sourceAccount,
   sourceSettings,
   sourcesNeedFixing,
@@ -53,6 +54,27 @@ let github: SourceType = {
     },
   ],
 };
+
+describe("sortSources", () => {
+  it("orders by type name, then by name", () => {
+    let types: SourceType[] = [
+      { ...github, id: "phab", name: "Phabricator" },
+      { ...github, id: "bugzilla", name: "Bugzilla" },
+    ];
+    let sources = [
+      makeSource({ id: "1", type: "phab", name: "Reviews" }),
+      makeSource({ id: "2", type: "bugzilla", name: "Triage" }),
+      makeSource({ id: "3", type: "phab", name: "Authored" }),
+      makeSource({ id: "4", type: "bugzilla", name: "Assigned" }),
+    ];
+    expect(sortSources(sources, types).map((s) => s.id)).toEqual([
+      "4",
+      "2",
+      "3",
+      "1",
+    ]);
+  });
+});
 
 describe("slugify", () => {
   it("makes URL names", () => {

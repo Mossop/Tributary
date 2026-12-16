@@ -514,7 +514,7 @@ Remove what a change makes untrue as well as adding what's new.
   also fires it when `active` changes. Only the active `wa-tab-panel` is
   rendered with content (the callout, then its card), with its padding
   overridden so the card sits straight under the tabs: a context's card
-  with its sources, or Accounts, the accounts, those needing reconnecting
+  with its sources (by type name, then name: `sortSources`), or Accounts, the accounts, those needing reconnecting
   first, each saying which sources use it. "Add context" is in
   `app-shell`'s settings header, at its right, and calls the page's
   `addContext`, which then shows the new context's tab. A context's tab has the red `.dot` when

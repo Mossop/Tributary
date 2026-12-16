@@ -237,7 +237,7 @@ Sources are managed on the settings page, which has a tab for each context
 (`/settings/c/<context>`), then the Accounts tab. A plain `/settings` shows
 the tab of the context last viewed on the dashboard, and the back arrow
 always returns to that context, whichever tab is shown. A context's tab
-lists its sources, with each source's type and account, and a warning when
+lists its sources, by type and then name, with each source's type and account, and a warning when
 that account needs reconnecting. Add a source with its "Add source" (a type
 needing an account offers to connect one first if there isn't any, and is
 disabled if that kind of account isn't set up in the server configuration),

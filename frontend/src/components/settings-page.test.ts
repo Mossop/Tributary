@@ -630,7 +630,7 @@ describe("settings-page", () => {
     expect(second.querySelector(".count")!.textContent).toBe("2");
     expect(
       [...second.querySelectorAll(".row .title")].map((t) => t.textContent),
-    ).toEqual(["PRs", "Issues"]);
+    ).toEqual(["Issues", "PRs"]);
     expect(row(page, "PRs").querySelector(".meta")!.textContent!.trim()).toBe(
       "github",
     );
