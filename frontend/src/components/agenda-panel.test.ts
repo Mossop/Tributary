@@ -95,15 +95,28 @@ describe("agenda-panel", () => {
     expect(tomorrow.querySelector(".title")!.textContent).toBe("Standup");
   });
 
-  it("highlights the event happening now", async () => {
+  it("marks the event happening now", async () => {
     let root = await render([
       makeEvent(at(11), at(13)),
       makeEvent(at(14), at(15), { id: "e2" }),
     ]);
-    expect(links(root).map((a) => a.classList.contains("current"))).toEqual([
-      true,
-      false,
-    ]);
+    let [current, later] = links(root);
+    expect(current.classList.contains("current")).toBe(true);
+    expect(current.querySelector(".now")).not.toBeNull();
+    expect(current.querySelector(".time")!.textContent).toMatch(
+      /^Now · until /,
+    );
+    expect(later.classList.contains("current")).toBe(false);
+    expect(later.querySelector(".now")).toBeNull();
+    expect(later.querySelector(".time")!.textContent).not.toContain("Now");
+  });
+
+  it("only marks an event over midnight as happening under today", async () => {
+    let root = await render([makeEvent(at(11), at(25))]);
+    let [today, tomorrow] = links(root);
+    expect(today.querySelector(".now")).not.toBeNull();
+    expect(tomorrow.classList.contains("current")).toBe(false);
+    expect(tomorrow.querySelector(".time")!.textContent).toMatch(/^Until /);
   });
 
   it("shows events not accepted yet as tentative", async () => {

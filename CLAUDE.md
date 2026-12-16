@@ -591,14 +591,21 @@ Remove what a change makes untrue as well as adding what's new.
   `agenda-panel` (today's and tomorrow's events as a card of its own,
   styled like `app-shell`'s cards, from its `events` and `now`: "Today"
   and "Tomorrow" headings always, then each day's all-day events, a line
-  each with a dot of their colour, and timed ones with a 4px bar of their
+  each with a dot of their colour, and timed ones in a thin bordered box
+  (`--wa-color-surface-border`) with a 4px bar of their
   colour on the left, the `timeRange` above the title, cut off with an
-  ellipsis and in full in a `wa-tooltip`. The colour is only on the bar
-  or dot (`--event-color`, else `--wa-color-neutral-border-loud`), so text
-  stays readable in both themes. The event happening now has
-  `--wa-color-brand-fill-quiet` behind it and a semibold title;
-  `unanswered` and `tentative` ones have quiet text and a dashed bar or
-  hollow dot. Each event is a link to `link ?? url` in a new tab, with no
+  ellipsis and in full in a `wa-tooltip`. The colour is on the bar or dot
+  (`--event-color`, else `--wa-color-neutral-border-loud`), and timed
+  events have a light tint of it behind them (`--event-tint`, 12% of the
+  colour over the card), so text stays readable in both themes. The timed event
+  happening now, under today only (one over midnight is shown as usual
+  under tomorrow), has "Now · until 13:45" for its times, a semibold
+  title and a dot of its colour, the size of all-day events', in its top
+  right corner (`.now`), which fades and returns (its size is fixed)
+  unless the user prefers reduced motion. A hovered event has the
+  neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
+  stripes, 7% more of their colour laid over the tint (`--event-fill`),
+  kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, with no
   other controls. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's

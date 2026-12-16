@@ -443,11 +443,12 @@ list on wide windows, staying in view as the list scrolls, and above it on
 narrow ones. It isn't shown in the Snoozed view.
 
 Each day lists its all-day events first, then its timed events in order
-of their start, each with a bar of its colour and its times in the
+of their start, each with a bar of its colour, a light tint of it behind, and its times in the
 browser's time zone; an event going on past midnight is on both days
 ("From 23:00", "Until 01:00"). Events are hidden once they're over, and
-the one happening now is highlighted. Events you haven't answered, or
-answered as tentative, are quieter, with a dashed bar. Each opens in
+the one happening now says "Now · until" its end and has a pulsing dot of
+its colour. Events you haven't answered, or
+answered as tentative, have soft stripes behind them. Each opens in
 Google Calendar. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
 

@@ -9,6 +9,7 @@ import {
   splitAgenda,
   timeRange,
 } from "../agenda.ts";
+import { localDate, shortTime } from "../format.ts";
 import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 
 /** Today's and tomorrow's calendar events, as a card. Each links to the
@@ -16,7 +17,7 @@ import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
-  /** Events over by now are left out, and the one happening highlighted. */
+  /** Events over by now are left out, and the one happening marked. */
   @property({ attribute: false }) now = new Date();
 
   static styles = css`
@@ -88,10 +89,19 @@ export class AgendaPanel extends LitElement {
       background: var(--event-color, var(--wa-color-neutral-border-loud));
     }
 
-    /* Timed events: a bar of their colour, then the times above the
-       title. */
-    .timed {
+    /* Timed events: a bordered box with a bar of their colour and a light
+       tint of it behind, then the times above the title. Hovering
+       changes the tint, not the background, so the stripes below stay. */
+    a.timed {
+      position: relative;
+      --event-tint: color-mix(
+        in srgb,
+        var(--event-color, var(--wa-color-neutral-border-loud)) 12%,
+        transparent
+      );
       padding: var(--wa-space-2xs) var(--wa-space-s);
+      background: var(--event-fill, var(--event-tint));
+      border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
       border-inline-start: 4px solid
         var(--event-color, var(--wa-color-neutral-border-loud));
     }
@@ -102,22 +112,62 @@ export class AgendaPanel extends LitElement {
     }
 
     /* The event happening now. */
-    .timed.current {
-      background: var(--wa-color-brand-fill-quiet);
+    a.timed:hover {
+      --event-tint: var(--wa-color-neutral-fill-quiet);
+    }
+
+    /* A dot of the event's colour in the corner, its colour gently fading
+       and returning. */
+    .now {
+      position: absolute;
+      top: var(--wa-space-xs);
+      inset-inline-end: var(--wa-space-xs);
+      /* The size of all-day events' markers. */
+      font-size: var(--wa-font-size-s);
+      width: 0.6em;
+      height: 0.6em;
+      border-radius: 50%;
+      border: var(--wa-border-width-m) solid
+        var(--event-color, var(--wa-color-neutral-border-loud));
+      background: var(--event-color, var(--wa-color-neutral-border-loud));
+      animation: throb 1s ease-in-out infinite alternate;
+    }
+
+    @keyframes throb {
+      from {
+        opacity: 1;
+      }
+      to {
+        opacity: 0.4;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .now {
+        animation: none;
+      }
     }
 
     .timed.current .title {
       font-weight: var(--wa-font-weight-semibold);
     }
 
-    /* Events not accepted yet are quieter, with a dashed bar or an empty
-       dot, like the rows' badges for dates not set. */
-    .tentative {
-      color: var(--wa-color-text-quiet);
-    }
-
-    .timed.tentative {
-      border-inline-start-style: dashed;
+    /* Events not accepted yet have soft stripes, a little more of their
+       colour over the tint, close enough to it that the text stays
+       readable, or an empty dot. */
+    a.timed.tentative {
+      --event-fill:
+        repeating-linear-gradient(
+          135deg,
+          color-mix(
+              in srgb,
+              var(--event-color, var(--wa-color-neutral-border-loud)) 7%,
+              transparent
+            )
+            0 4px,
+          transparent 4px 8px
+        ),
+        var(--event-tint);
     }
 
     .tentative .marker {
@@ -135,12 +185,19 @@ export class AgendaPanel extends LitElement {
   private renderEvent(event: AgendaEvent, day: AgendaDay, id: string) {
     let tentative =
       event.response == "unanswered" || event.response == "tentative";
+    // An event over midnight is only marked as happening under today.
+    let current =
+      isHappening(event, this.now) && day.date == localDate(this.now);
     let classes = [
       event.all_day ? "all-day" : "timed",
       tentative ? "tentative" : "",
-      isHappening(event, this.now) ? "current" : "",
+      current ? "current" : "",
     ].join(" ");
-    // Only the bar or dot has the event's colour, so text stays readable.
+    let time = current
+      ? `Now · until ${shortTime(new Date(event.end))}`
+      : timeRange(event, day.date);
+    // The bar or dot has the event's colour, and timed events a light tint
+    // of it behind them, so text stays readable.
     let style = event.color ? `--event-color: ${event.color}` : "";
     return html`<a
         id=${id}
@@ -153,7 +210,8 @@ export class AgendaPanel extends LitElement {
         ${
           event.all_day
             ? html`<span class="marker"></span>`
-            : html`<div class="time">${timeRange(event, day.date)}</div>`
+            : html`${current ? html`<span class="now"></span>` : nothing}
+                <div class="time">${time}</div>`
         }
         <div class="title">${event.title}</div>
       </a>
