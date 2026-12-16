@@ -2,7 +2,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Web Awesome's components rely on browser features happy-dom lacks, so
 // leave them as plain unknown elements.
+vi.mock("@awesome.me/webawesome/dist/components/button/button.js", () => ({}));
+vi.mock(
+  "@awesome.me/webawesome/dist/components/dropdown/dropdown.js",
+  () => ({}),
+);
+vi.mock(
+  "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js",
+  () => ({}),
+);
+vi.mock(
+  "@awesome.me/webawesome/dist/components/divider/divider.js",
+  () => ({}),
+);
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
+vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 vi.mock(
   "@awesome.me/webawesome/dist/components/tooltip/tooltip.js",
   () => ({}),
@@ -27,22 +41,31 @@ async function render(events: AgendaEvent[], now = at(12)) {
   return panel.shadowRoot!;
 }
 
-/** The events' links, in order. */
+/** The Today and Tomorrow events' links, in order. */
 function links(root: ShadowRoot): HTMLAnchorElement[] {
-  return [...root.querySelectorAll<HTMLAnchorElement>("a:not(.join)")];
+  return [
+    ...root.querySelectorAll<HTMLAnchorElement>(".day a:is(.all-day, .timed)"),
+  ];
+}
+
+/** The events happening now. */
+function current(root: ShadowRoot): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(".current")];
+}
+
+function headings(root: ShadowRoot): string[] {
+  return [...root.querySelectorAll("h3")].map((h) => h.textContent!);
 }
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 describe("agenda-panel", () => {
   it("shows both days, saying when nothing's scheduled", async () => {
     let root = await render([]);
-    expect([...root.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
-      "Today",
-      "Tomorrow",
-    ]);
+    expect(headings(root)).toEqual(["Today", "Tomorrow"]);
     expect(
       [...root.querySelectorAll(".empty")].map((e) => e.textContent!.trim()),
     ).toEqual(["Nothing scheduled", "Nothing scheduled"]);
@@ -113,28 +136,135 @@ describe("agenda-panel", () => {
     expect(tooltipText(joins[0])).toBe("Join video call");
   });
 
-  it("marks the event happening now", async () => {
+  it("shows events happening now above today's", async () => {
     let root = await render([
-      makeEvent(at(11), at(13)),
-      makeEvent(at(14), at(15), { id: "e2" }),
+      makeEvent(at(11), at(12, 23), {
+        title: "Scheduler deep dive",
+        link: "https://calendar.example/chooser",
+        color: "#9fe1e7",
+      }),
+      makeEvent(at(14), at(15), { id: "e2", title: "Later" }),
     ]);
-    let [current, later] = links(root);
-    expect(current.classList.contains("current")).toBe(true);
-    expect(current.querySelector(".now")).not.toBeNull();
-    expect(current.querySelector(".time")!.textContent).toMatch(
-      /^Now · until /,
-    );
-    expect(later.classList.contains("current")).toBe(false);
+    expect(headings(root)).toEqual(["Now", "Today", "Tomorrow"]);
+    let [event] = current(root);
+    expect(current(root).length).toBe(1);
+    expect(event.style.getPropertyValue("--event-color")).toBe("#9fe1e7");
+    expect(event.querySelector(".now")).not.toBeNull();
+    expect(event.querySelector(".time")!.textContent).toBe("23 min left");
+    let title = event.querySelector<HTMLAnchorElement>(".current-title")!;
+    expect(title.textContent).toBe("Scheduler deep dive");
+    expect(title.getAttribute("href")).toBe("https://calendar.example/chooser");
+    expect(title.target).toBe("_blank");
+    expect(title.rel).toBe("noopener");
+    // Not under today as well.
+    let [later] = links(root);
+    expect(links(root).length).toBe(1);
+    expect(later.querySelector(".title")!.textContent).toBe("Later");
     expect(later.querySelector(".now")).toBeNull();
-    expect(later.querySelector(".time")!.textContent).not.toContain("Now");
   });
 
-  it("only marks an event over midnight as happening under today", async () => {
-    let root = await render([makeEvent(at(11), at(25))]);
+  it("shows events about to start as happening now", async () => {
+    let root = await render([makeEvent(at(12, 3), at(13))]);
+    let [event] = current(root);
+    expect(event.querySelector(".now")).not.toBeNull();
+    expect(event.querySelector(".time")!.textContent).toBe("In 3 minutes");
+    expect(links(root)).toEqual([]);
+  });
+
+  it("has no Now section without events happening now", async () => {
+    let root = await render([makeEvent(at(12, 30), at(25))]);
+    expect(headings(root)).toEqual(["Today", "Tomorrow"]);
+    expect(current(root)).toEqual([]);
     let [today, tomorrow] = links(root);
-    expect(today.querySelector(".now")).not.toBeNull();
-    expect(tomorrow.classList.contains("current")).toBe(false);
+    // Starting within the hour, so how long until it does, not its times.
+    expect(today.querySelector(".time")!.textContent).toBe("In 30 minutes");
+    expect(today.querySelector(".now")).toBeNull();
     expect(tomorrow.querySelector(".time")!.textContent).toMatch(/^Until /);
+  });
+
+  it("has a button joining the video call of an event happening now", async () => {
+    let root = await render([
+      makeEvent(at(11), at(13), {
+        conference_url: "https://meet.example/abc",
+      }),
+      makeEvent(at(11), at(13), { id: "e2" }),
+    ]);
+    let [joinable, plain] = current(root);
+    let button = joinable.querySelector("wa-button")!;
+    expect(button.getAttribute("href")).toBe("https://meet.example/abc");
+    expect(button.getAttribute("target")).toBe("_blank");
+    expect(button.getAttribute("rel")).toBe("noopener");
+    expect(button.getAttribute("variant")).toBe("brand");
+    expect(button.textContent!.trim()).toBe("Join");
+    expect(button.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "videocam",
+    );
+    expect(joinable.querySelector("a.join")).toBeNull();
+    expect(plain.querySelector("wa-button")).toBeNull();
+  });
+
+  it("links to what an event happening now is about", async () => {
+    let root = await render([
+      makeEvent(at(11), at(13), {
+        references: [
+          {
+            source: "google_drive",
+            id: "doc",
+            name: "Scheduler design doc",
+            url: "https://docs.example/doc",
+            icon: "https://docs.example/icon.png",
+          },
+          {
+            source: "bugzilla",
+            id: "1987654",
+            name: "Bug 1987654",
+            url: null,
+            icon: "symbol:bug_report",
+          },
+        ],
+      }),
+    ]);
+    let references = [...current(root)[0].querySelectorAll(".reference")];
+    expect(references.map((r) => r.textContent!.trim())).toEqual([
+      "Scheduler design doc",
+      "Bug 1987654",
+    ]);
+    let [doc, bug] = references;
+    expect(doc.tagName).toBe("A");
+    expect(doc.getAttribute("href")).toBe("https://docs.example/doc");
+    expect(doc.getAttribute("target")).toBe("_blank");
+    expect(doc.querySelector("img")!.getAttribute("src")).toBe(
+      "https://docs.example/icon.png",
+    );
+    expect(tooltipText(doc)).toBe("Scheduler design doc");
+    // Without a URL it isn't a link.
+    expect(bug.tagName).toBe("SPAN");
+    expect(bug.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "bug_report",
+    );
+    expect(tooltipText(bug)).toBe("Bug 1987654");
+  });
+
+  it("updates now on the minute", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 14, 12, 0, 30));
+    let panel = document.createElement("agenda-panel") as AgendaPanel;
+    panel.events = [makeEvent(at(12, 5), at(13))];
+    document.body.append(panel);
+    await panel.updateComplete;
+    expect(panel.now).toEqual(new Date(2026, 0, 14, 12, 0, 30));
+    vi.advanceTimersByTime(29999);
+    expect(panel.now).toEqual(new Date(2026, 0, 14, 12, 0, 30));
+    vi.advanceTimersByTime(1);
+    expect(panel.now).toEqual(at(12, 1));
+    await panel.updateComplete;
+    expect(current(panel.shadowRoot!)[0].textContent).toContain("In 4 minutes");
+    vi.advanceTimersByTime(60000);
+    expect(panel.now).toEqual(at(12, 2));
+    // Not after it's gone.
+    panel.remove();
+    vi.advanceTimersByTime(60000);
+    expect(panel.now).toEqual(at(12, 2));
   });
 
   it("shows events not accepted yet as tentative", async () => {
@@ -144,6 +274,13 @@ describe("agenda-panel", () => {
           makeEvent(at(13 + i), at(14 + i), { id: `e${i}`, response }),
       ),
     );
+    let root2 = await render([
+      makeEvent(at(11), at(13), { response: "tentative" }),
+      makeEvent(at(11), at(13), { id: "e2" }),
+    ]);
+    expect(
+      current(root2).map((e) => e.classList.contains("tentative")),
+    ).toEqual([true, false]);
     expect(links(root).map((a) => a.classList.contains("tentative"))).toEqual([
       false,
       true,

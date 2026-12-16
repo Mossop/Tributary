@@ -1,6 +1,9 @@
 //! Lists the events of one of a Google account's calendars for the agenda,
 //! from a day ago to three days ahead, so every time zone's today and
 //! tomorrow are covered.
+//!
+//! Each event refers to its attachments and to the links in its description
+//! and location, but not to its own page or its video call.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,7 +18,7 @@ use serde_json::Value;
 
 use super::{
     EventResponse, EventTime, Field, FieldKind, FieldOption, Source, SourceContext, SourceEntry,
-    SourceError, SourceEvent, SourceType,
+    SourceError, SourceEvent, SourceType, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -169,6 +172,22 @@ struct Event {
     /// The event's conference, Meet's or an add-on's (e.g. Zoom's).
     #[serde(rename = "conferenceData", default)]
     conference_data: Option<ConferenceData>,
+    /// HTML.
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+}
+
+/// A file attached to an event, usually from Drive.
+#[derive(Deserialize)]
+struct Attachment {
+    #[serde(rename = "fileId", default)]
+    file_id: Option<String>,
+    #[serde(rename = "fileUrl", default)]
+    file_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -252,7 +271,35 @@ impl Event {
             .flat_map(|data| data.entry_points)
             .find(|entry| entry.kind.as_deref() == Some("video"))
             .and_then(|entry| entry.uri)
-            .or(self.hangout_link);
+            .or(self.hangout_link.clone());
+
+        // Attached Drive files are referred to by id alone, so they're named
+        // by looking them up, as the same files linked elsewhere are.
+        let mut found = Vec::new();
+        for attachment in self.attachments {
+            match (attachment.file_id, attachment.file_url) {
+                (Some(id), _) => found.push(references::google_drive(&id)),
+                (None, Some(url)) => found.extend(references::in_text(&url)),
+                (None, None) => {}
+            }
+        }
+        for text in [&self.description, &self.location].into_iter().flatten() {
+            found.extend(references::in_text(text));
+        }
+        // Not the event's own page or its video call, which the agenda links
+        // to already. Compared as `web` references have them, normalised.
+        let own: Vec<String> = [&conference_url, &self.hangout_link, &self.html_link]
+            .into_iter()
+            .flatten()
+            .filter_map(|link| references::web(link)?.url())
+            .collect();
+        let mut event_references = Vec::new();
+        for reference in found {
+            if !reference.url().is_some_and(|url| own.contains(&url)) {
+                references::push(&mut event_references, reference);
+            }
+        }
+
         let url = self
             .html_link
             .unwrap_or_else(|| "https://calendar.google.com/calendar/".to_string());
@@ -265,6 +312,7 @@ impl Event {
             ical_uid: self.ical_uid,
             conference_url,
             response,
+            references: event_references,
             time,
         })
     }
@@ -438,6 +486,10 @@ impl GoogleCalendarSource {
 impl Source for GoogleCalendarSource {
     fn icon(&self) -> String {
         ICON.to_string()
+    }
+
+    fn google_account(&self) -> Option<&str> {
+        Some(&self.client.account)
     }
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {

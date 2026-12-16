@@ -7,6 +7,8 @@ use chrono::{Duration, TimeZone, Utc};
 use serde_json::{Value, json};
 
 use common::{TestApp, date, item, start};
+use tributary::db::{self, DriveFile};
+use tributary::sources::references::{bugzilla, google_drive, web};
 use tributary::sources::{EventResponse, EventTime, SourceEvent};
 
 /// An event starting `hour` hours into 5 January 2026, for an hour.
@@ -21,6 +23,7 @@ fn event(id: &str, hour: i64) -> SourceEvent {
         ical_uid: None,
         conference_url: None,
         response: EventResponse::None,
+        references: Vec::new(),
         time: EventTime::Timed {
             start,
             end: start + Duration::hours(1),
@@ -107,6 +110,7 @@ async fn lists_a_contexts_events_by_start() {
             "ical_uid": null,
             "conference_url": null,
             "response": "none",
+            "references": [],
             "all_day": true,
             "start": "2026-01-05",
             "end": "2026-01-06",
@@ -177,6 +181,108 @@ async fn leaves_out_declined_occurrences() {
     app.refresh("default").await;
     // Only the occurrence declined is left out.
     assert_eq!(agenda_ids(&app, "default").await, ["a/weekly-2"]);
+}
+
+#[tokio::test]
+async fn lists_events_references_described() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    db::save_drive_file(
+        &app.pool,
+        "doc",
+        Some(&DriveFile {
+            name: "Agenda notes".to_string(),
+            url: Some("https://docs.google.com/document/d/doc/edit".to_string()),
+            icon: Some("https://example.com/doc.png".to_string()),
+        }),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    app.source("a").set_events(vec![
+        SourceEvent {
+            references: vec![
+                google_drive("doc"),
+                google_drive("unknown-doc"),
+                bugzilla(5),
+                web("https://example.com/notes").unwrap(),
+            ],
+            ..event("meeting", 9)
+        },
+        // The user isn't an attendee of this copy, so b's is shown.
+        SourceEvent {
+            references: vec![bugzilla(1)],
+            ..copy("review", "review@x", 11, EventResponse::None)
+        },
+    ]);
+    app.source("b").set_events(vec![SourceEvent {
+        references: vec![bugzilla(2)],
+        ..copy("review-b", "review@x", 11, EventResponse::Accepted)
+    }]);
+    app.refresh("default").await;
+
+    let events = agenda(&app, "default").await;
+    assert_eq!(
+        events[0]["references"],
+        json!([
+            {
+                "source": "google_drive",
+                "id": "doc",
+                "name": "Agenda notes",
+                "url": "https://docs.google.com/document/d/doc/edit",
+                "icon": "https://example.com/doc.png",
+            },
+            {
+                "source": "google_drive",
+                "id": "unknown-doc",
+                "name": "Google Drive file",
+                "url": "https://drive.google.com/open?id=unknown-doc",
+                "icon": "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+            },
+            {
+                "source": "bugzilla",
+                "id": "5",
+                "name": "Bug 5",
+                "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=5",
+                "icon": events[0]["references"][2]["icon"],
+            },
+            {
+                "source": "web",
+                "id": "https://example.com/notes",
+                "name": "example.com",
+                "url": "https://example.com/notes",
+                "icon": "https://example.com/favicon.ico",
+            },
+        ])
+    );
+    // The kept copy's references alone.
+    assert_eq!(events[1]["id"], "review-b");
+    assert_eq!(events[1]["references"][0]["id"], "2");
+    assert_eq!(events[1]["references"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn resolves_short_links_in_events_references() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    // Resolved already, so nothing's requested.
+    db::save_short_link(
+        &app.pool,
+        "https://bit.ly/bug",
+        Some("https://bugzilla.mozilla.org/show_bug.cgi?id=7"),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    app.source("a").set_events(vec![SourceEvent {
+        references: vec![web("https://bit.ly/bug").unwrap()],
+        ..event("meeting", 9)
+    }]);
+    app.refresh("default").await;
+    let events = agenda(&app, "default").await;
+    assert_eq!(events[0]["references"][0]["source"], "bugzilla");
+    assert_eq!(events[0]["references"][0]["id"], "7");
 }
 
 #[tokio::test]

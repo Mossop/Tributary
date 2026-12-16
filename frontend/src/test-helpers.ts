@@ -59,6 +59,7 @@ export function makeEvent(
     all_day: false,
     start: start.toISOString(),
     end: end.toISOString(),
+    references: [],
     ...fields,
   };
 }

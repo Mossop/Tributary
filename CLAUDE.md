@@ -40,7 +40,10 @@ Remove what a change makes untrue as well as adding what's new.
   Events are placed relative to when `demo` starts: today's around now
   (over, happening, to come), tomorrow's at fixed local times, all-day ones
   on both days, with "Planning review" in both calendars (merged) and
-  "Vendor call" declined (hidden), and video calls on some. Items like real sources' have a
+  "Vendor call" declined (hidden), video calls on some, and references
+  on "Scheduler deep dive" (happening now) and work's "Planning review"
+  (a Drive file, not looked up, so "Google Drive file", a bug, a PR, web
+  links). Items like real sources' have a
   `context` worded as those sources word it, for group summaries. Both servers run under `mise
   watch`, plus `dev:ollama`; the database is only reset and seeded when
   `demo` starts, so server restarts keep it).
@@ -101,7 +104,9 @@ Remove what a change makes untrue as well as adding what's new.
   has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `conference_url`
   (its video call's address, if it has one), `response`
   (`EventResponse`: `accepted`, `tentative`, `unanswered`, `declined`,
-  `none` when the user isn't an attendee) and `time` (`EventTime::Timed`
+  `none` when the user isn't an attendee), `references` (what it links
+  to, without a self-reference unlike items'; `skip_serializing`, as the
+  API sends them described through `AgendaEvent`) and `time` (`EventTime::Timed`
   with instants, or `AllDay` with dates, the end exclusive), which is
   flattened in JSON to `all_day` plus `start`/`end` strings (RFC 3339 in
   UTC, or `YYYY-MM-DD`) through `EventTimeRepr`; `all_day` and `response`
@@ -198,8 +203,16 @@ Remove what a change makes untrue as well as adding what's new.
     attendee's `responseStatus` (`needsAction` is `unanswered`), `none`
     without one; `conference_url` is the `uri` of `conferenceData`'s first
     `video` entry point (Meet's, or an add-on's such as Zoom's), else
-    `hangoutLink`, and links only in the location or description aren't
-    looked for; `color` is the `colorId`'s palette colour, else the
+    `hangoutLink`, and video links only in the location or description
+    aren't taken for it; `references` are `attachments` (`google_drive` by
+    `fileId`, else `in_text` of `fileUrl`; their titles and icons are
+    ignored, so an attached Doc and a link to it are one reference, named
+    by the Drive lookup), then `in_text` of the HTML `description`, then of
+    `location`, deduplicated with `references::push`, leaving out those
+    whose `url()` is the `conference_url`, `hangoutLink` or `htmlLink`
+    (each normalised through `references::web`, so the fragment and the
+    scheme's and host's case don't matter). `google_account` is the
+    source's account, tried first for the Drive lookup; `color` is the `colorId`'s palette colour, else the
     calendar's; titles default to "(No title)"; `link` goes through the
     account chooser. Scopes are `calendar.calendarlist.readonly` (which
     Google documents as covering `calendarList.list`/`get` and
@@ -250,18 +263,21 @@ Remove what a change makes untrue as well as adding what's new.
   name, allowing gateway suffixes like `__abc123`.
 - `google.rs` — Google OAuth client (consent URL, code exchange, refresh,
   userinfo). Endpoints are configurable so tests use wiremock.
-- `drive.rs` — looks up the Drive files items refer to (`files.get`: name,
-  `webViewLink`, `iconLink`) after each fetch, before the items are stored,
+- `drive.rs` — looks up the Drive files items and events refer to
+  (`Drive::look_up` takes their references; `files.get`: name,
+  `webViewLink`, `iconLink`) after each fetch, before they're stored,
   trying the source's Google account (`Source::google_account`) first, then
   every other one with the `drive.metadata.readonly` scope, which the
   registry asks every Google account for. Results, including "no account
   can see it" (Drive's 404), are kept in `drive_files` for an hour;
-  other failures aren't, so they're retried next fetch. `list_groups`
-  describes `google_drive` references from it, falling back to "Google
-  Drive file" and an `open?id=` link.
+  other failures aren't, so they're retried next fetch. `list_groups` and
+  `agenda::list_events` describe `google_drive` references from it
+  (`db::referenced_drive_files` and `db::describe`), falling back to
+  "Google Drive file" and an `open?id=` link.
 - `short_links.rs` — resolves `web` references to link shorteners
-  (`references::SHORTENERS`: bit.ly, mzl.la, goo.gl, `*.gle` etc.) after
-  each fetch, before the Drive lookup: HEAD requests without automatic
+  (`references::SHORTENERS`: bit.ly, mzl.la, goo.gl, `*.gle` etc.) in
+  items' and events' references (`ShortLinks::resolve` takes each one's
+  list) after each fetch, before the Drive lookup: HEAD requests without automatic
   redirects, followed until one leads away from the shorteners (not to the
   final address, which for a private Doc is a sign in page). The target goes
   through `in_text` again, so it becomes a known reference if it can. Gmail's
@@ -404,8 +420,9 @@ Remove what a change makes untrue as well as adding what's new.
   on the same day.
 - `scheduler.rs` — one polling task per source, fetching as soon as it
   starts. It splits the fetched entries into items and events. After each
-  fetch it resolves short links, looks up Drive files and applies default
-  due dates to the items, in that order, then stores the events
+  fetch it resolves short links and looks up Drive files in the items' and
+  events' references, applies default due dates to the items, in that
+  order, then stores the events
   (`agenda::replace_events`) and the items (`db::replace_items`, which
   records the success). A failed fetch keeps both.
   `SourceHandle` forces
@@ -419,16 +436,18 @@ Remove what a change makes untrue as well as adding what's new.
 - `agenda.rs` — calendar events for the agenda in `agenda_events` (keyed
   by source and event id; timed events' `start_time`/`end_time` in epoch
   milliseconds, all-day events' `start_date`/`end_date` as `YYYY-MM-DD`
-  TEXT). `replace_events` replaces a source's; `list_events` returns those
+  TEXT, references as JSON in `refs`, like items'). `replace_events`
+  replaces a source's; `list_events` returns those
   of the given sources as `AgendaEvent` (`source_id` plus the flattened
-  `SourceEvent`), merging copies of an occurrence (same non-null
+  `SourceEvent`, and `references` described as `list_groups` describes
+  items', with Drive files' names from `drive_files`), merging copies of an occurrence (same non-null
   `ical_uid` and start, all-day and timed starts never equal): the first
-  copy with a `response` other than `none`, else the first by source order.
+  copy with a `response` other than `none`, else the first by source order,
+  with only that copy's references.
   An occurrence with any declined copy is left out, so declined events are
   never listed. Sorted by start, all-day events from midnight UTC, before
   timed ones starting then (the frontend splits by local day). Events
-  aren't items: no groups, snoozes, dates, summaries, short links or Drive
-  lookups.
+  aren't items: no groups, snoozes, dates or summaries.
 - `activity.rs` — active/idle tracking from client pings.
 - `events.rs` — broadcast events (`SourceUpdated`, `GroupStateChanged`,
   `SettingsChanged`; kebab-case in JSON) streamed over SSE at `/api/events`. The
@@ -504,14 +523,24 @@ Remove what a change makes untrue as well as adding what's new.
   `today.ts` — which groups are today's: those with a scheduled date
   on or before today's local date, even if overdue, and those without one
   due today or earlier (default due dates included); `agenda.ts` —
-  `splitAgenda` splits agenda events into today's and tomorrow's by the
-  browser's local date: a timed event is on a day it overlaps (so one over
-  midnight is on both), and left out once its end is at or before now
-  (`isFinished`; `finishedToday` says if any of today's were, for the
-  empty message); an all-day event is on `start <= day < end` (`end`
-  exclusive), compared as `YYYY-MM-DD` strings, and never finished. Each
-  day has its all-day events, then its timed ones by start. `isHappening`
-  is `start <= now < end`, and `timeRange` formats a timed event's times
+  `splitAgenda` splits agenda events into `current` (happening now) and
+  today's and tomorrow's by the browser's local date: a timed event is on
+  a day it overlaps (so one over midnight is on both), and left out once
+  its end is at or before now (`isFinished`, the real end); an all-day
+  event is on `start <= day < end` (`end` exclusive), compared as
+  `YYYY-MM-DD` strings, and never finished. Timed events with
+  `start − 5 min <= now < end` (`NOW_WINDOW`) are candidates for
+  `current`, and on neither day; one that has started and has 5 minutes
+  or less left is ending (one not yet started never is). If any
+  candidate isn't ending, `current` is those, and the ending ones are
+  displaced, shown nowhere; otherwise it's all of them, until they end.
+  `current` is by start. `finishedToday` says if any of today's events
+  are over or displaced, for the empty message. Each day has its all-day
+  events, then its timed ones by start. `startsIn` says "In 12 minutes" for a
+  timed event starting in less than an hour (minutes rounded up, null
+  otherwise), which the day lists show in place of its times on the day it starts; `nowLabel`
+  is that before the start and "23 min left" after, and
+  `timeRange` formats a timed event's times
   on a day ("From 23:00", "Until 01:00" or "All day" for one starting
   before or ending after it); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
@@ -543,8 +572,8 @@ Remove what a change makes untrue as well as adding what's new.
   960px. From a 64rem viewport `.layout` is a grid with the agenda in a
   19rem column on the right, sticky, at most the viewport's height and
   scrolling itself; below that it's a card above the lists. Otherwise the
-  page is as it was, without `.layout`. The agenda gets `now` on each
-  render, so the tick drops finished events. Titles show the item count and collapse or expand the
+  page is as it was, without `.layout`. The agenda keeps its own clock.
+  Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
   When only one card has items, neither collapses and their titles
@@ -592,21 +621,36 @@ Remove what a change makes untrue as well as adding what's new.
   dropdown items would need `.checked=${live(..)}`, because choosing one
   ticks it inside Web Awesome without Lit knowing.
 - `components/` — `app-shell` (shell), `item-row`, `group-drawer`,
-  `agenda-panel` (today's and tomorrow's events as a card of its own,
-  styled like `app-shell`'s cards, from its `events` and `now`: "Today"
-  and "Tomorrow" headings always, then each day's all-day events, a line
+  `agenda-panel` (the events happening now, and today's and tomorrow's,
+  as a card of its own, styled like `app-shell`'s cards, from its
+  `events` and `now`. `now` is a property, so tests can set it, but the
+  panel sets it itself: while connected and the page is visible a timer
+  for the next minute boundary sets `now = new Date()` and re-arms, it's
+  updated on becoming visible again, and the timer is cleared on
+  disconnect. A "Now" heading and section only when `current` isn't
+  empty, then "Today" and "Tomorrow" headings always, then each day's
+  all-day events, a line
   each with a dot of their colour, and timed ones in a thin bordered box
   (`--wa-color-surface-border`) with a 4px bar of their
   colour on the left, the `timeRange` above the title, cut off with an
   ellipsis and in full in a `wa-tooltip`. The colour is on the bar or dot
   (`--event-color`, else `--wa-color-neutral-border-loud`), and timed
   events have a light tint of it behind them (`--event-tint`, 12% of the
-  colour over the card), so text stays readable in both themes. The timed event
-  happening now, under today only (one over midnight is shown as usual
-  under tomorrow), has "Now · until 13:45" for its times, a semibold
-  title and a dot of its colour, the size of all-day events', in its top
-  right corner (`.now`), which fades and returns (its size is fixed)
-  unless the user prefers reduced motion. A hovered event has the
+  colour over the card), so text stays readable in both themes. Events
+  in the Now section are the same box (`.current`, a `div`, sharing the
+  timed events' CSS) with a dot of their colour, the size of all-day
+  events', in its top right corner (`.now`), which fades and returns
+  (its size is fixed) unless the user prefers reduced motion; then the
+  title (`.current-title`, a link to `link ?? url`, semibold, a size up,
+  at most two lines), `nowLabel` as its time, a full-width brand
+  `wa-button` "Join" (`.join-call`, `videocam` icon, `conference_url` in a
+  new tab; filled with 45% of the event's colour over the card's, by
+  overriding `--wa-color-fill-loud`, with normal text, so it's readable in
+  both themes) when it has a video call, and its `references` one per line
+  (`.reference`: a link when it has a `url`, else a `span`; icon from
+  `item-row`'s `renderReferenceIcon` with its failed-favicon fallback, the
+  name cut off with an ellipsis and in full in a `wa-tooltip`), all
+  siblings as links can't nest. A hovered event in the day lists has the
   neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
   kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a
@@ -614,7 +658,7 @@ Remove what a change makes untrue as well as adding what's new.
   `videocam` icon link to it (`a.join`, "Join video call" tooltip, new
   tab), a sibling of the event's link as links can't nest, laid over the
   end of the title's line, which is padded to leave it room. There are no
-  other controls. An empty day says "Nothing scheduled", or "Nothing else
+  other controls in the day lists. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,
@@ -690,7 +734,9 @@ Remove what a change makes untrue as well as adding what's new.
   registers a `test` source type; `add_source(key, context)` creates one via
   the API and `source(key)` returns its controllable `TestSource`
   (`set_items`, `set_events`; `set_error` fails fetches, events included).
-  `tests/agenda.rs` covers the agenda API.
+  `tests/agenda.rs` covers the agenda API, seeding `drive_files` and
+  `short_links` (`db::save_drive_file`, `db::save_short_link`) to test
+  events' references without requests.
 - Real sources are tested by intercepting HTTP with wiremock (see
   `tests/github.rs`, and `phabricator.rs`, `bugzilla.rs`, `slack.rs`);
   sources take a configurable API base URL for this.
@@ -706,8 +752,8 @@ Remove what a change makes untrue as well as adding what's new.
 - Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch`,
   fixtures, `tooltipText`/`withTooltip` for finding controls by tooltip, and
   `dragEvent` for drag and drop, and `makeEvent`/`makeAllDayEvent` agenda
-  events (tests build their times with local `Date`s, so they pass in any
-  time zone). Component tests `vi.mock` the Web Awesome component modules
+  events (with no `references` unless given; tests build their times with
+  local `Date`s, so they pass in any time zone). Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.
 
 ## Scope notes

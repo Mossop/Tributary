@@ -192,7 +192,7 @@ export function renderDescription(item: Item) {
 /** A reference's service icon, if it has one, optionally in a slot.
  * `onFailed` is called if it fails to load, to render it again with the
  * fallback. */
-function renderReferenceIcon(
+export function renderReferenceIcon(
   reference: Reference,
   onFailed: () => void,
   slot?: string,

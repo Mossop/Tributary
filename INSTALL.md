@@ -300,8 +300,14 @@ and the source has no default due date.
   event without guests).
 - Events are coloured with their own colour, else their calendar's.
 - An event with a video call attached (Google Meet, or one added by an
-  add-on such as Zoom's) has a link to join it. Links that are only in the
-  event's location or description aren't found.
+  add-on such as Zoom's) has a link to join it. Video call links that are
+  only in the event's location or description aren't taken for its call.
+- An event has links to its attachments, then to the links in its
+  description and location, each once. As with items' links, bugs,
+  revisions, GitHub issues and pull requests and Google Drive files are
+  recognised (Drive files are named by looking them up, so an attached Doc
+  and a link to it are one link) and shortened links are followed. Links
+  to the event's own page and to its video call are left out.
 - An event in several calendars of a context (the same event, starting at
   the same time) is shown once: the copy you're a guest of, else the one
   from the source first by name. An event you've declined isn't shown at
@@ -448,13 +454,25 @@ narrow ones. It isn't shown in the Snoozed view.
 Each day lists its all-day events first, then its timed events in order
 of their start, each with a bar of its colour, a light tint of it behind, and its times in the
 browser's time zone; an event going on past midnight is on both days
-("From 23:00", "Until 01:00"). Events are hidden once they're over, and
-the one happening now says "Now · until" its end and has a pulsing dot of
-its colour. Events you haven't answered, or
+("From 23:00", "Until 01:00"). One starting in less than an hour says
+how long until it does ("In 45 minutes") instead of its times. Events are
+hidden once they're over.
+Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
 Google Calendar, and one with a video call has a camera button beside its
 title that opens the call. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
+
+Above today, a "Now" section shows the events happening now, from five
+minutes before each starts until it ends, instead of under Today or
+Tomorrow. Each has a pulsing dot of its colour, its title in larger
+type, how long until it starts ("In 3 minutes") or how long it has left
+("23 min left"), a Join button for its video call if it has one, and links
+to what it's about (documents, bugs and other pages linked from it), one
+per line. In its last five minutes an event gives way to any other
+in the section that isn't ending too, so the next meeting takes its place;
+if all of them are ending they stay until they end. The agenda updates
+every minute while the page is visible.
 
 ### Groups
 

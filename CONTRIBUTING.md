@@ -180,11 +180,11 @@ registry of source types and the running sources.
   source, which calls `Source::fetch` for the complete list of its items
   and calendar events, on the active or idle interval (`activity.rs` tracks
   which from the browser's pings) or when woken. After a fetch it resolves
-  shortened links (`short_links.rs`), looks up the Drive files items refer
-  to (`drive.rs`), gives items without a due date their default (`due.rs`)
-  and stores them, replacing the source's previous items
-  (`db::replace_items`). Events are stored as they are, replacing the
-  source's previous ones (`agenda::replace_events`). A failed fetch keeps
+  shortened links (`short_links.rs`) and looks up the Drive files
+  (`drive.rs`) in items' and events' references, gives items without a due
+  date their default (`due.rs`) and stores them, replacing the source's
+  previous items (`db::replace_items`) and events
+  (`agenda::replace_events`). A failed fetch keeps
   the previous items and events and records the error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
@@ -364,9 +364,16 @@ occurrence of a recurring event its own), `title`, `url` and `time`, either
 `EventTime::Timed` (`start` and `end` instants) or `EventTime::AllDay`
 (`start` and `end` dates, the end exclusive), and optional `link` (as for
 items), `color` (a CSS colour such as `#7986cb`), `ical_uid`,
-`conference_url` (where to join its video call) and
+`conference_url` (where to join its video call),
 `response` (the user's answer: `Accepted`, `Tentative`, `Unanswered`,
-`Declined`, or `None` when they aren't an attendee). Copies of an
+`Declined`, or `None` when they aren't an attendee) and `references`, what
+it links to (e.g. its attachments and the links in its description, found
+with `references::in_text` as for items), deduplicated with
+`references::push`. Unlike items', they don't start with a reference to
+the event itself, and links the agenda shows already (the event's own
+page, its video call) are best left out. Shortened links are resolved and
+Drive files looked up as for items' references, and the API sends them
+described. Copies of an
 occurrence in several of a context's sources (the same `ical_uid` and
 start) are shown once, preferring one the user is an attendee of, so
 return declined events rather than leaving them out: declining any copy

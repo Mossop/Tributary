@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { isFinished, isHappening, splitAgenda, timeRange } from "./agenda.ts";
+import {
+  isFinished,
+  nowLabel,
+  splitAgenda,
+  startsIn,
+  timeRange,
+} from "./agenda.ts";
 import { makeAllDayEvent, makeEvent } from "./test-helpers.ts";
 
 /** Wednesday 14 January 2026, at `hour` local time (may be past 24). */
@@ -22,7 +28,7 @@ describe("splitAgenda", () => {
     expect(agenda.tomorrow.timed.map((e) => e.id)).toEqual(["tomorrow"]);
   });
 
-  it("shows an event over midnight on both days", () => {
+  it("shows a later event over midnight on both days", () => {
     let late = makeEvent(at(23), at(24 + 1));
     let agenda = splitAgenda([late], now);
     expect(agenda.today.timed).toEqual([late]);
@@ -39,9 +45,10 @@ describe("splitAgenda", () => {
   it("leaves out events that are over", () => {
     let over = makeEvent(at(9), at(10), { id: "over" });
     let endsNow = makeEvent(at(11), at(12), { id: "ends-now" });
-    let current = makeEvent(at(11), at(13), { id: "current" });
-    let agenda = splitAgenda([over, endsNow, current], now);
-    expect(agenda.today.timed.map((e) => e.id)).toEqual(["current"]);
+    let later = makeEvent(at(13), at(14), { id: "later" });
+    let agenda = splitAgenda([over, endsNow, later], now);
+    expect(agenda.today.timed.map((e) => e.id)).toEqual(["later"]);
+    expect(agenda.current).toEqual([]);
     expect(agenda.finishedToday).toBe(true);
   });
 
@@ -76,19 +83,107 @@ describe("splitAgenda", () => {
   });
 });
 
-describe("isHappening", () => {
-  it("is from the start until the end", () => {
+describe("splitAgenda's current events", () => {
+  let ids = (events: { id: string }[]) => events.map((e) => e.id);
+
+  it("are from 5 minutes before the start until the end", () => {
     let event = makeEvent(at(11), at(12));
-    expect(isHappening(event, at(10, 59))).toBe(false);
-    expect(isHappening(event, at(11))).toBe(true);
-    expect(isHappening(event, at(12))).toBe(false);
+    expect(splitAgenda([event], at(10, 54)).current).toEqual([]);
+    expect(splitAgenda([event], at(10, 54)).today.timed).toEqual([event]);
+    expect(splitAgenda([event], at(10, 55)).current).toEqual([event]);
+    expect(splitAgenda([event], at(11, 30)).current).toEqual([event]);
+    expect(splitAgenda([event], at(11, 59)).current).toEqual([event]);
+    expect(splitAgenda([event], at(12)).current).toEqual([]);
+    expect(isFinished(event, at(11, 59))).toBe(false);
     expect(isFinished(event, at(12))).toBe(true);
   });
 
-  it("is never for all-day events", () => {
+  it("are never all-day events", () => {
     let event = makeAllDayEvent("2026-01-14", "2026-01-15");
-    expect(isHappening(event, now)).toBe(false);
+    let agenda = splitAgenda([event], now);
+    expect(agenda.current).toEqual([]);
+    expect(agenda.today.allDay).toEqual([event]);
     expect(isFinished(event, now)).toBe(false);
+  });
+
+  it("are on neither day", () => {
+    let current = makeEvent(at(11), at(13), { id: "current" });
+    let soon = makeEvent(at(12, 3), at(13), { id: "soon" });
+    let overnight = makeEvent(at(11), at(24 + 1), { id: "overnight" });
+    let agenda = splitAgenda([current, soon, overnight], now);
+    expect(ids(agenda.current)).toEqual(["current", "overnight", "soon"]);
+    expect(agenda.today.timed).toEqual([]);
+    expect(agenda.tomorrow.timed).toEqual([]);
+    expect(agenda.finishedToday).toBe(false);
+  });
+
+  it("leave out ending ones while another isn't ending", () => {
+    let ending = makeEvent(at(11), at(12, 5), { id: "ending" });
+    let next = makeEvent(at(12, 4), at(13), { id: "next" });
+    let agenda = splitAgenda([ending, next], now);
+    expect(ids(agenda.current)).toEqual(["next"]);
+    expect(agenda.today.timed).toEqual([]);
+    expect(agenda.finishedToday).toBe(true);
+    // Six minutes left isn't ending.
+    agenda = splitAgenda([ending, next], at(11, 59));
+    expect(ids(agenda.current)).toEqual(["ending", "next"]);
+  });
+
+  it("keep ending ones when all are ending, until they end", () => {
+    let ending = makeEvent(at(11), at(12, 5), { id: "ending" });
+    let other = makeEvent(at(11, 30), at(12, 2), { id: "other" });
+    expect(ids(splitAgenda([other, ending], now).current)).toEqual([
+      "ending",
+      "other",
+    ]);
+    expect(ids(splitAgenda([other, ending], at(12, 3)).current)).toEqual([
+      "ending",
+    ]);
+    expect(splitAgenda([other, ending], at(12, 5)).current).toEqual([]);
+    expect(splitAgenda([ending], now).finishedToday).toBe(false);
+  });
+
+  it("don't count a short event that hasn't started as ending", () => {
+    let ending = makeEvent(at(11), at(12, 5), { id: "ending" });
+    let short = makeEvent(at(12, 2), at(12, 4), { id: "short" });
+    expect(ids(splitAgenda([ending, short], now).current)).toEqual(["short"]);
+  });
+});
+
+describe("nowLabel", () => {
+  it("says how long until the start, in minutes rounded up", () => {
+    let event = makeEvent(at(12, 5), at(13));
+    expect(nowLabel(event, now)).toBe("In 5 minutes");
+    expect(nowLabel(event, new Date(2026, 0, 14, 12, 4, 30))).toBe(
+      "In 1 minute",
+    );
+  });
+
+  it("says how long is left once it has started", () => {
+    let event = makeEvent(at(12), at(12, 23));
+    expect(nowLabel(event, now)).toBe("23 min left");
+    expect(nowLabel(event, new Date(2026, 0, 14, 12, 0, 30))).toBe(
+      "23 min left",
+    );
+    expect(nowLabel(event, new Date(2026, 0, 14, 12, 22, 59))).toBe(
+      "1 min left",
+    );
+  });
+});
+
+describe("startsIn", () => {
+  it("says how long until an event starting within the hour", () => {
+    expect(startsIn(makeEvent(at(12, 59), at(14)), now)).toBe("In 59 minutes");
+    expect(startsIn(makeEvent(at(12, 1), at(14)), now)).toBe("In 1 minute");
+  });
+
+  it("is null for events an hour or more off, started or all-day", () => {
+    expect(startsIn(makeEvent(at(13), at(14)), now)).toBeNull();
+    expect(startsIn(makeEvent(at(12), at(14)), now)).toBeNull();
+    expect(startsIn(makeEvent(at(11), at(14)), now)).toBeNull();
+    expect(
+      startsIn(makeAllDayEvent("2026-01-14", "2026-01-15"), now),
+    ).toBeNull();
   });
 });
 

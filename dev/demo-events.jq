@@ -2,7 +2,10 @@
 # the agenda. Today's are placed around now (some over, one happening now,
 # some to come), tomorrow's at fixed local times. "Planning review" is in
 # both calendars (the same `ical_uid` and start), so it's listed once, and
-# "Vendor call" is declined, so it isn't listed.
+# "Vendor call" is declined, so it isn't listed. "Scheduler deep dive",
+# happening now, and work's "Planning review" have references (their
+# attachments and links); the Drive file isn't looked up, so it's named
+# "Google Drive file".
 
 # Seconds the local time zone is ahead of UTC.
 def offset: (now | localtime | mktime) - (now | gmtime | mktime);
@@ -31,8 +34,18 @@ def all_day(id; title; days; color):
   work: [
     timed("standup"; "Team standup"; from_now(-3); from_now(-2.75); "#7986cb"; "accepted"),
     timed("one-on-one"; "1:1 with Alice"; from_now(-1.5); from_now(-1); "#33b679"; "accepted"),
-    timed("deep-dive"; "Scheduler deep dive"; from_now(-0.5); from_now(0.5); "#039be5"; "accepted"),
-    timed("planning"; "Planning review"; from_now(1); from_now(2); "#7986cb"; "accepted"),
+    timed("deep-dive"; "Scheduler deep dive"; from_now(-0.5); from_now(0.5); "#039be5"; "accepted")
+      + {references: [
+          {source: "google_drive", id: "1DemoSchedulerDesignDocument0000"},
+          {source: "bugzilla", id: "1900001"},
+          {source: "github_pr", id: "example/tributary#42"},
+          {source: "web", id: "https://docs.rs/tokio/latest/tokio/time/"}
+        ]},
+    timed("planning"; "Planning review"; from_now(1); from_now(2); "#7986cb"; "accepted")
+      + {references: [
+          {source: "google_drive", id: "1DemoQuarterlyPlanningSheet00000"},
+          {source: "web", id: "https://example.com/roadmap"}
+        ]},
     timed("interview"; "Interview: frontend engineer"; from_now(1.5); from_now(2.5); "#e67c73"; "unanswered"),
     timed("vendor"; "Vendor call"; from_now(3); from_now(3.5); "#f6bf26"; "declined"),
     timed("retro"; "Sprint retro"; from_now(4); from_now(5); "#8e24aa"; "tentative"),

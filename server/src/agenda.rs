@@ -2,6 +2,8 @@
 //!
 //! Each successful fetch replaces its source's events; a failed one keeps
 //! them. Events aren't items: they aren't grouped and have no user state.
+//! Their references are described as items' are, with what's known about
+//! the Drive files they refer to.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -10,6 +12,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
+use crate::db;
+use crate::sources::references::{Described, Reference};
 use crate::sources::{EventResponse, EventTime, SourceEvent};
 
 /// A stored event, with the source it came from.
@@ -18,6 +22,8 @@ pub struct AgendaEvent {
     pub source_id: String,
     #[serde(flatten)]
     pub event: SourceEvent,
+    /// The event's references, described for the API.
+    pub references: Vec<Described>,
 }
 
 #[derive(FromRow)]
@@ -30,6 +36,7 @@ struct EventRow {
     color: Option<String>,
     ical_uid: Option<String>,
     conference_url: Option<String>,
+    refs: String,
     response: String,
     all_day: bool,
     start_time: Option<i64>,
@@ -62,8 +69,11 @@ impl EventRow {
                 ical_uid: self.ical_uid,
                 conference_url: self.conference_url,
                 response: EventResponse::parse(&self.response).unwrap_or_default(),
+                references: serde_json::from_str(&self.refs).unwrap_or_default(),
                 time,
             },
+            // Described once the copies are merged.
+            references: Vec::new(),
         })
     }
 }
@@ -93,8 +103,8 @@ pub async fn replace_events(
             r#"
             INSERT OR REPLACE INTO agenda_events
                 (source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-                 start_time, end_time, start_date, end_date, conference_url)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 start_time, end_time, start_date, end_date, conference_url, refs)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
             "#,
         )
         .bind(source_id)
@@ -111,6 +121,7 @@ pub async fn replace_events(
         .bind(start_date)
         .bind(end_date)
         .bind(&event.conference_url)
+        .bind(serde_json::to_string(&event.references).expect("references serialize"))
         .execute(&mut *tx)
         .await?;
     }
@@ -135,14 +146,14 @@ fn start_midnight(date: NaiveDate) -> DateTime<Utc> {
 ///
 /// Copies of an occurrence (the same `ical_uid` and start, e.g. in several
 /// calendars) are listed once: the first copy the user is an attendee of,
-/// else the first. An occurrence the user declined in any copy isn't listed
-/// at all.
+/// else the first, with that copy's references. An occurrence the user
+/// declined in any copy isn't listed at all.
 pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result<Vec<AgendaEvent>> {
     let ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<EventRow> = sqlx::query_as(
         r#"
         SELECT source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-               start_time, end_time, start_date, end_date, conference_url
+               start_time, end_time, start_date, end_date, conference_url, refs
         FROM agenda_events
         WHERE source_id IN (SELECT value FROM json_each(?1))
         ORDER BY event_id
@@ -185,5 +196,16 @@ pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result
         .map(|(event, _)| event)
         .collect();
     events.sort_by_key(|e| start_key(&e.event.time));
+
+    let references: Vec<&Reference> = events.iter().flat_map(|e| &e.event.references).collect();
+    let files = db::referenced_drive_files(pool, references).await?;
+    for event in &mut events {
+        event.references = event
+            .event
+            .references
+            .iter()
+            .map(|reference| db::describe(reference.clone(), &files))
+            .collect();
+    }
     Ok(events)
 }

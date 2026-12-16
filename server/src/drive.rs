@@ -1,10 +1,11 @@
-//! Looks up the Google Drive files items refer to, for their names and icons.
+//! Looks up the Google Drive files items and events refer to, for their
+//! names and icons.
 //!
 //! References to files are only ids (see [`crate::sources::references`]), so
 //! after each fetch the scheduler looks up the files that weren't looked up
 //! in the last hour, trying the source's own Google account first and then
 //! every other one. What's found, or that no account can see a file, is kept
-//! in `drive_files` and used when items are listed.
+//! in `drive_files` and used when items and events are listed.
 
 use std::sync::Arc;
 
@@ -18,7 +19,8 @@ use tracing::warn;
 
 use crate::accounts::{self, Account, Accounts, GOOGLE};
 use crate::db::{self, DriveFile};
-use crate::sources::{ITEM_REQUESTS, SourceItem};
+use crate::sources::ITEM_REQUESTS;
+use crate::sources::references::Reference;
 
 /// Reading the names and icons of any file the account can see.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
@@ -58,26 +60,31 @@ impl Drive {
         })
     }
 
-    /// Looks up the files `items` refer to that weren't in the last hour,
-    /// trying the Google account `preferred` first. Failures are logged, and
-    /// those files are tried again after the next fetch.
-    pub async fn look_up(&self, items: &[SourceItem], preferred: Option<&str>, now: DateTime<Utc>) {
-        if let Err(error) = self.try_look_up(items, preferred, now).await {
+    /// Looks up the files `references` (a source's items' and events') refer
+    /// to that weren't in the last hour, trying the Google account
+    /// `preferred` first. Failures are logged, and those files are tried
+    /// again after the next fetch.
+    pub async fn look_up(
+        &self,
+        references: Vec<&Reference>,
+        preferred: Option<&str>,
+        now: DateTime<Utc>,
+    ) {
+        if let Err(error) = self.try_look_up(references, preferred, now).await {
             warn!(%error, "couldn't look up Drive files");
         }
     }
 
     async fn try_look_up(
         &self,
-        items: &[SourceItem],
+        references: Vec<&Reference>,
         preferred: Option<&str>,
         now: DateTime<Utc>,
     ) -> anyhow::Result<()> {
         let pool = self.accounts.pool();
-        let mut ids: Vec<&str> = items
-            .iter()
-            .flat_map(|item| &item.references)
-            .filter_map(|reference| reference.drive_file())
+        let mut ids: Vec<&str> = references
+            .into_iter()
+            .filter_map(Reference::drive_file)
             .collect();
         ids.sort_unstable();
         ids.dedup();

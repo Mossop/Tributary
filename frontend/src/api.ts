@@ -222,6 +222,8 @@ export interface AgendaEvent {
   start: string;
   /** Like `start`. For all-day events the day after the last day. */
   end: string;
+  /** What it's about, e.g. documents and bugs linked from it. */
+  references: Reference[];
 }
 
 /** Something an item is about, e.g. bug 123. */

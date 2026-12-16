@@ -1042,10 +1042,7 @@ export class AppShell extends LitElement {
     </div>`;
     if (this.showsAgenda()) {
       return html`<div class="layout">
-        <agenda-panel
-          .events=${this.state.agenda}
-          .now=${new Date()}
-        ></agenda-panel>
+        <agenda-panel .events=${this.state.agenda}></agenda-panel>
         ${cards}
       </div>`;
     }

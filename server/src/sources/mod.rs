@@ -266,6 +266,12 @@ pub struct SourceEvent {
     /// The user's answer to the invitation.
     #[serde(default)]
     pub response: EventResponse,
+    /// What the event links to, e.g. its attachments and the links in its
+    /// description (see [`references`]). Unlike items', there's no
+    /// reference to the event itself. Not serialized: the API sends them
+    /// described, through [`crate::agenda::AgendaEvent`].
+    #[serde(default, skip_serializing)]
+    pub references: Vec<references::Reference>,
     /// When the event happens: `all_day`, `start` and `end` in JSON.
     #[serde(flatten)]
     pub time: EventTime,
@@ -403,7 +409,7 @@ pub trait Source: Send + Sync {
     fn icon(&self) -> String;
 
     /// The Google account the source uses, if any, which is tried first when
-    /// looking up the Drive files its items refer to.
+    /// looking up the Drive files its items and events refer to.
     fn google_account(&self) -> Option<&str> {
         None
     }
@@ -957,6 +963,7 @@ mod tests {
             ical_uid: None,
             conference_url: None,
             response: EventResponse::Unanswered,
+            references: Vec::new(),
             time,
         };
         let start = DateTime::parse_from_rfc3339("2026-01-05T09:00:00+01:00")

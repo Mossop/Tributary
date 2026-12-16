@@ -25,6 +25,7 @@ async fn google_app(google: &MockServer) -> TestApp {
             client_secret = "shh"
             token_url = "{uri}/token"
             calendar_api_url = "{uri}/calendar/v3"
+            drive_api_url = "{uri}/drive/v3"
             "#
         ),
         db::connect_in_memory().await.unwrap(),
@@ -32,8 +33,8 @@ async fn google_app(google: &MockServer) -> TestApp {
     .await
 }
 
-/// Adds a Google account, with access tokens refreshed to `access-token`,
-/// returning its id.
+/// Adds a Google account that can look up Drive files, with access tokens
+/// refreshed to `access-token`, returning its id.
 async fn add_account(app: &TestApp, google: &MockServer) -> String {
     Mock::given(method("POST"))
         .and(path("/token"))
@@ -50,7 +51,7 @@ async fn add_account(app: &TestApp, google: &MockServer) -> String {
             subject: "1",
             name: "me@example.com",
             secret: "refresh-me",
-            scopes: "openid email",
+            scopes: "openid email https://www.googleapis.com/auth/drive.metadata.readonly",
             api_url: None,
             workspace_id: None,
         },
@@ -283,6 +284,7 @@ async fn fetches_events_around_now() {
             "conference_url": null,
             // The user's own event.
             "response": "none",
+            "references": [],
             "all_day": false,
             "start": "2026-01-05T09:00:00Z",
             "end": "2026-01-05T10:00:00Z",
@@ -489,6 +491,108 @@ async fn finds_video_calls() {
     assert_eq!(url("hangout"), "https://meet.google.com/xyz");
     assert_eq!(url("phone"), Value::Null);
     assert_eq!(url("none"), Value::Null);
+}
+
+/// A Drive file id, as long as real ones.
+const DOC: &str = "1AbCdEfGhIjKlMnOpQrStUvWxYz";
+
+#[tokio::test]
+async fn refers_to_attachments_and_links() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut event = timed("a", "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    event["hangoutLink"] = "https://meet.google.com/abc-defg-hij".into();
+    event["conferenceData"] = json!({
+        "entryPoints": [{ "entryPointType": "video", "uri": "https://example.zoom.us/j/123" }],
+    });
+    event["attachments"] = json!([
+        {
+            "fileId": DOC,
+            "fileUrl": format!("https://docs.google.com/document/d/{DOC}/edit"),
+            "title": "Not used",
+            "mimeType": "application/vnd.google-apps.document",
+            "iconLink": "https://example.com/not-used.png",
+        },
+        // Not in Drive.
+        { "fileUrl": "https://example.com/slides.pdf", "title": "Slides" },
+    ]);
+    event["description"] = format!(
+        "Notes: <a href=\"https://docs.google.com/document/d/{DOC}/edit?usp=sharing\">doc</a>, \
+         see https://bugzilla.mozilla.org/show_bug.cgi?id=5<br>\
+         Join: <a href=\"https://example.zoom.us/j/123\">Zoom</a> or \
+         https://MEET.google.com/abc-defg-hij#join. \
+         Event: https://www.google.com/calendar/event?eid=a"
+    )
+    .into();
+    event["location"] = "https://example.com/room, https://bugzilla.mozilla.org/5".into();
+    mock_events(&google, vec![event], vec![]).await;
+    add_calendar_source(&app, &account, false).await;
+
+    let events = agenda(&app).await;
+    let references: Vec<(String, String)> = events[0]["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["source"].as_str().unwrap().to_string(),
+                r["id"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let reference = |source: &str, id: &str| (source.to_string(), id.to_string());
+    assert_eq!(
+        references,
+        [
+            // Attachments, then the description's links, then the location's,
+            // each once, without the video calls or the event's own page.
+            reference("google_drive", DOC),
+            reference("web", "https://example.com/slides.pdf"),
+            reference("bugzilla", "5"),
+            reference("web", "https://example.com/room"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn looks_up_attached_drive_files() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut event = timed("a", "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    event["attachments"] = json!([{
+        "fileId": DOC,
+        "fileUrl": format!("https://docs.google.com/document/d/{DOC}/edit"),
+        "title": "Not used",
+    }]);
+    mock_events(&google, vec![event], vec![]).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/drive/v3/files/{DOC}")))
+        .and(header("authorization", "Bearer access-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "Plans",
+            "webViewLink": format!("https://docs.google.com/document/d/{DOC}/edit"),
+            "iconLink": "https://example.com/doc.png",
+        })))
+        .expect(1)
+        .mount(&google)
+        .await;
+    add_calendar_source(&app, &account, false).await;
+
+    let events = agenda(&app).await;
+    assert_eq!(
+        events[0]["references"],
+        json!([{
+            "source": "google_drive",
+            "id": DOC,
+            "name": "Plans",
+            "url": format!("https://docs.google.com/document/d/{DOC}/edit"),
+            "icon": "https://example.com/doc.png",
+        }])
+    );
 }
 
 #[tokio::test]

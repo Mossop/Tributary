@@ -92,9 +92,8 @@ pub struct Schedule {
 }
 
 /// Spawns the polling task for a source. Links to shorteners in its items'
-/// references are resolved before they're stored, and with `drive`, the
-/// Drive files they refer to are looked up. Its events are stored as they
-/// are.
+/// and events' references are resolved before they're stored, and with
+/// `drive`, the Drive files they refer to are looked up.
 pub fn spawn(
     schedule: Schedule,
     source: Arc<dyn Source>,
@@ -118,12 +117,22 @@ pub fn spawn(
 
             let mut result = fetch(id, source.as_ref()).await;
             // First, as links may lead to Drive files.
-            if let Ok((items, _)) = &mut result {
-                short_links.resolve(items, Utc::now()).await;
+            if let Ok((items, agenda_events)) = &mut result {
+                let lists = items
+                    .iter_mut()
+                    .map(|item| &mut item.references)
+                    .chain(agenda_events.iter_mut().map(|event| &mut event.references))
+                    .collect();
+                short_links.resolve(lists, Utc::now()).await;
             }
-            if let (Ok((items, _)), Some(drive)) = (&result, &drive) {
+            if let (Ok((items, agenda_events)), Some(drive)) = (&result, &drive) {
+                let references = items
+                    .iter()
+                    .flat_map(|item| &item.references)
+                    .chain(agenda_events.iter().flat_map(|event| &event.references))
+                    .collect();
                 drive
-                    .look_up(items, source.google_account(), Utc::now())
+                    .look_up(references, source.google_account(), Utc::now())
                     .await;
             }
             let mut defaulted = HashSet::new();

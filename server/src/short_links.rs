@@ -1,5 +1,6 @@
 //! Resolves links to link shorteners (bit.ly, mzl.la, forms.gle etc.) in
-//! items' references to where they lead, so they match other links there.
+//! items' and events' references to where they lead, so they match other
+//! links there.
 //!
 //! After each fetch, the scheduler sends a HEAD request to each link not
 //! resolved in the last week and follows its redirects until one leads
@@ -19,8 +20,8 @@ use sqlx::SqlitePool;
 use tracing::warn;
 
 use crate::db;
-use crate::sources::references::{self, SHORTENERS};
-use crate::sources::{ITEM_REQUESTS, SourceItem};
+use crate::sources::ITEM_REQUESTS;
+use crate::sources::references::{self, Reference, SHORTENERS};
 
 /// How long where a link leads is used before it's resolved again.
 const FRESH_FOR: TimeDelta = TimeDelta::weeks(1);
@@ -59,14 +60,14 @@ impl ShortLinks {
         }
     }
 
-    /// Replaces `items`' references to links to shorteners with references
-    /// to where they lead (see [`references::Reference::resolve`]).
-    /// Failures are logged, and those links are tried again after the next
-    /// fetch.
-    pub async fn resolve(&self, items: &mut [SourceItem], now: DateTime<Utc>) {
-        let mut urls: Vec<&str> = items
+    /// Replaces references to links to shorteners in each of `lists` (an
+    /// item's or event's references) with references to where they lead
+    /// (see [`Reference::resolve`]). Failures are logged, and those links are
+    /// tried again after the next fetch.
+    pub async fn resolve(&self, lists: Vec<&mut Vec<Reference>>, now: DateTime<Utc>) {
+        let mut urls: Vec<&str> = lists
             .iter()
-            .flat_map(|item| &item.references)
+            .flat_map(|references| references.iter())
             .filter_map(|reference| reference.short_link(&self.shorteners))
             .collect();
         if urls.is_empty() {
@@ -81,9 +82,9 @@ impl ShortLinks {
                 HashMap::new()
             }
         };
-        for item in items {
+        for references in lists {
             let mut resolved = Vec::new();
-            for reference in std::mem::take(&mut item.references) {
+            for reference in std::mem::take(references) {
                 let reference = match reference.short_link(&self.shorteners) {
                     Some(url) => {
                         let target = targets.get(url).cloned().flatten();
@@ -95,7 +96,7 @@ impl ShortLinks {
                     references::push(&mut resolved, reference);
                 }
             }
-            item.references = resolved;
+            *references = resolved;
         }
     }
 
@@ -166,29 +167,7 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::sources::ItemKind;
-    use crate::sources::references::{Reference, bugzilla, web};
-
-    fn item(references: Vec<Reference>) -> SourceItem {
-        SourceItem {
-            editable_description: None,
-            id: "1".to_string(),
-            kind: ItemKind::Task,
-            title: "Item".into(),
-            url: "https://example.com/item".to_string(),
-            icon: None,
-            modified: Utc.timestamp_opt(0, 0).unwrap(),
-            created: None,
-            description: None,
-            due: None,
-            actions: Vec::new(),
-            scheduled: None,
-            due_from: None,
-            references,
-            link: None,
-            context: None,
-        }
-    }
+    use crate::sources::references::{bugzilla, web};
 
     fn redirect(to: &str) -> ResponseTemplate {
         ResponseTemplate::new(301).insert_header("location", to)
@@ -240,24 +219,21 @@ mod tests {
         };
         let now = Utc.timestamp_opt(1_000_000, 0).unwrap();
 
-        let mut items = [
-            item(vec![
+        // Each an item's or event's references.
+        let mut lists = [
+            vec![
                 web("https://example.com/item").unwrap(),
                 short("/bug"),
                 bugzilla(5),
                 short("/page"),
                 short("/gone"),
                 short("/broken"),
-            ]),
-            item(vec![
-                candidate("/bug"),
-                candidate("/page"),
-                candidate("/gone"),
-            ]),
+            ],
+            vec![candidate("/bug"), candidate("/page"), candidate("/gone")],
         ];
-        links.resolve(&mut items, now).await;
+        links.resolve(lists.iter_mut().collect(), now).await;
         assert_eq!(
-            items[0].references,
+            lists[0],
             [
                 web("https://example.com/item").unwrap(),
                 bugzilla(5),
@@ -267,11 +243,11 @@ mod tests {
             ]
         );
         // Only kept if they lead to known places.
-        assert_eq!(items[1].references, [bugzilla(5)]);
+        assert_eq!(lists[1], [bugzilla(5)]);
 
         // Remembered, so resolving again doesn't ask (`expect(1)`).
-        let mut items = [item(vec![short("/bug")])];
-        links.resolve(&mut items, now).await;
-        assert_eq!(items[0].references, [bugzilla(5)]);
+        let mut references = vec![short("/bug")];
+        links.resolve(vec![&mut references], now).await;
+        assert_eq!(references, [bugzilla(5)]);
     }
 }

@@ -172,16 +172,7 @@ impl ItemRow {
             // next poll rewrites them.
             references: parse_references(&row.refs)
                 .into_iter()
-                .map(|reference| {
-                    let file = reference.drive_file().and_then(|id| files.get(id));
-                    let mut described = reference.describe();
-                    if let Some(file) = file {
-                        described.name = Some(file.name.clone());
-                        described.url = file.url.clone().or(described.url);
-                        described.icon = file.icon.clone().or(described.icon);
-                    }
-                    described
-                })
+                .map(|reference| describe(reference, files))
                 .collect(),
             manually_grouped: row.manually_grouped,
             editable_description: row.editable_description,
@@ -191,6 +182,34 @@ impl ItemRow {
 
 fn parse_references(json: &str) -> Vec<Reference> {
     serde_json::from_str(json).unwrap_or_default()
+}
+
+/// `reference` described, with what's known about it in `files` if it's a
+/// Drive file (see [`referenced_drive_files`]).
+pub(crate) fn describe(reference: Reference, files: &HashMap<String, DriveFile>) -> Described {
+    let file = reference.drive_file().and_then(|id| files.get(id));
+    let mut described = reference.describe();
+    if let Some(file) = file {
+        described.name = Some(file.name.clone());
+        described.url = file.url.clone().or(described.url);
+        described.icon = file.icon.clone().or(described.icon);
+    }
+    described
+}
+
+/// What's known about the Drive files `references` refer to, by id.
+pub(crate) async fn referenced_drive_files<'a>(
+    pool: &SqlitePool,
+    references: impl IntoIterator<Item = &'a Reference>,
+) -> sqlx::Result<HashMap<String, DriveFile>> {
+    let file_ids: Vec<&str> = references
+        .into_iter()
+        .filter_map(Reference::drive_file)
+        .collect();
+    if file_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    drive_files(pool, &file_ids).await
 }
 
 /// What's known about a Google Drive file.
@@ -369,15 +388,7 @@ pub async fn list_groups(
         .iter()
         .flat_map(|row| parse_references(&row.refs))
         .collect();
-    let file_ids: Vec<&str> = references
-        .iter()
-        .filter_map(Reference::drive_file)
-        .collect();
-    let files = if file_ids.is_empty() {
-        HashMap::new()
-    } else {
-        drive_files(pool, &file_ids).await?
-    };
+    let files = referenced_drive_files(pool, &references).await?;
 
     // Rows are in list order, so each group's first is its earliest due.
     let mut groups: Vec<Group> = Vec::new();
