@@ -1,4 +1,5 @@
-//! Items, their groups' state, refreshing and change events.
+//! Items, their groups' state, the agenda's events, refreshing and change
+//! events.
 
 use std::convert::Infallible;
 
@@ -14,6 +15,7 @@ use tracing::info;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
 use crate::Workspace;
+use crate::agenda::{self, AgendaEvent};
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::groups;
@@ -49,6 +51,17 @@ pub async fn context_snoozed(
     Path(context): Path<String>,
 ) -> ApiResult<Json<Vec<Group>>> {
     groups(&ws, &context, Filter::Snoozed).await
+}
+
+/// The events of a context's sources, without duplicates or declined ones.
+pub async fn context_agenda(
+    State(ws): State<AppState>,
+    Path(context): Path<String>,
+) -> ApiResult<Json<Vec<AgendaEvent>>> {
+    find_context(&ws, &context).await?;
+    let source_ids = settings::context_source_ids(&ws.pool, &context).await?;
+    let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+    Ok(Json(agenda::list_events(&ws.pool, &source_ids).await?))
 }
 
 #[derive(Deserialize)]

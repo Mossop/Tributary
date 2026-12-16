@@ -66,6 +66,7 @@ let tasks: SourceType = {
   id: "google-tasks",
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
+  events_only: false,
   fields: [
     {
       key: "account",
@@ -832,7 +833,13 @@ describe("settings-page", () => {
     });
     page.sourceTypes = [
       ...page.sourceTypes,
-      { id: "github", name: "GitHub", due_from: [], fields: [] },
+      {
+        id: "github",
+        name: "GitHub",
+        due_from: [],
+        events_only: false,
+        fields: [],
+      },
     ];
     await page.updateComplete;
     await dragTo(page, "PRs", tab(page, "Home"));

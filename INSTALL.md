@@ -179,8 +179,8 @@ client of your own:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
-   API and the Google Tasks MCP API, which changes tasks' deadlines, and the
-   Gmail API), and the Google Drive API, which names the Docs and other
+   API and the Google Tasks MCP API, which changes tasks' deadlines, the
+   Google Calendar API and the Gmail API), and the Google Drive API, which names the Docs and other
    Drive files items link to. Changes to the project can take a while to
    apply.
 2. Configure the OAuth consent screen. Choose the user type with the
@@ -205,11 +205,17 @@ headers.
 Then use "Add account" → Google on the Accounts tab of settings.
 
 Every account is asked for the access all of the Google source types need:
-read and write access to Google Tasks, `gmail.modify` for Gmail (which
-Google treats as a restricted scope) and `drive.metadata.readonly`, to name
-the Docs, Sheets and other Drive files that items link to. If an account's
-access is revoked or expires, or a later version of Tributary needs more
-access, the account is marked as needing reconnecting.
+read and write access to Google Tasks, read-only access to the list of
+calendars (`calendar.calendarlist.readonly`, which also covers Google's
+event colours) and to their events (`calendar.events.readonly`) for Google
+Calendar, `gmail.modify` for Gmail (which Google treats as a restricted
+scope) and `drive.metadata.readonly`, to name the Docs, Sheets and other
+Drive files that items link to. If an account's access is revoked or
+expires, or a later version of Tributary needs more access, the account is
+marked as needing reconnecting. Google Calendar's access was added after
+the other sources', so after upgrading to a version with it every Google
+account needs connecting again, whether or not it's used for a
+calendar.
 
 #### Staying connected past 7 days
 
@@ -223,7 +229,7 @@ days, so its accounts need reconnecting every week. To avoid that, either:
   to allow creating the OAuth client or the access it asks for.
 - **Publish the External app** ("Publish app" on the consent screen, moving
   it to production). The Gmail and Drive metadata scopes are restricted and
-  the Tasks scope sensitive, so Google wants the app verified, but for
+  the Tasks and Calendar scopes sensitive, so Google wants the app verified, but for
   personal use you can skip that: connecting shows "Google hasn't verified
   this app", which you get past with Advanced, then "Go to … (unsafe)".
   Unverified apps are limited to 100 users.
@@ -275,6 +281,30 @@ with all lists, each task's description starts with its list's name.
 - Tasks can be created from the dashboard (the `+` button), into the
   source's list, or your default list when it shows every list, and renamed
   there, description included.
+
+### Google Calendar
+
+A Google account, one of its calendars and whether to show all-day events
+(off unless "Show all-day events" is ticked). Add a source for each
+calendar you want to see. Its events go in the dashboard's agenda, not the
+list: they aren't items, so they aren't grouped, snoozed or given dates,
+and the source has no default due date.
+
+- Events from a day ago to three days ahead are fetched, which covers
+  today and tomorrow wherever the browser is. Each occurrence of a
+  recurring event is an event of its own.
+- Cancelled events are left out, as are working location, out of office
+  and focus time entries, and all-day events unless they're asked for.
+- Each event has your answer to its invitation: accepted, tentative,
+  unanswered, declined, or none when you aren't a guest (such as your own
+  event without guests).
+- Events are coloured with their own colour, else their calendar's.
+- An event in several calendars of a context (the same event, starting at
+  the same time) is shown once: the copy you're a guest of, else the one
+  from the source first by name. An event you've declined isn't shown at
+  all, even if another calendar's copy hasn't been declined.
+- If the calendar is removed from the account's calendar list, the source
+  fails to update until another is chosen.
 
 ### Gmail
 
@@ -341,7 +371,8 @@ results it can't parse are skipped and logged.
 
 ### Default due dates
 
-Any source can give items without a due date one, a number of days
+Any source with items (so not Google Calendar) can give items without a
+due date one, a number of days
 (optionally business days, Monday to Friday) after the date of one of the
 item's times, chosen in the source's settings. The date is the one in
 `[server] timezone`, so items whose times fall on the same day there are due
@@ -403,6 +434,22 @@ a dashed outline until the item has that date. Each opens a menu of dates
 (tomorrow, the weekend, next week or a picked date, and today for the
 scheduled date) and a way to clear the date. Dragging a row by its handle onto the Today section's title
 schedules it for today, and onto the Everything else title for tomorrow.
+
+### The agenda
+
+A context with a Google Calendar source shows an agenda of today's and
+tomorrow's events, by the browser's date and time: to the right of the
+list on wide windows, staying in view as the list scrolls, and above it on
+narrow ones. It isn't shown in the Snoozed view.
+
+Each day lists its all-day events first, then its timed events in order
+of their start, each with a bar of its colour and its times in the
+browser's time zone; an event going on past midnight is on both days
+("From 23:00", "Until 01:00"). Events are hidden once they're over, and
+the one happening now is highlighted. Events you haven't answered, or
+answered as tentative, are quieter, with a dashed bar. Each opens in
+Google Calendar. A day without events says "Nothing scheduled", or for
+today, once its events are over, "Nothing else today".
 
 ### Groups
 

@@ -34,8 +34,13 @@ Remove what a change makes untrue as well as adding what's new.
   `TRIBUTARY_SUMMARIES__*`),
   `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
   `demo` (the dev servers against a fresh `data/demo` database of stub items
-  from `dev/demo-items.jq`, seeded through the API by `dev/demo.sh` once
-  the server is up; for trying out layouts. Items like real sources' have a
+  from `dev/demo-items.jq`, and two stub calendars ("Work calendar" and
+  "Team calendar") of events from `dev/demo-events.jq`, seeded through the
+  API by `dev/demo.sh` once the server is up; for trying out layouts.
+  Events are placed relative to when `demo` starts: today's around now
+  (over, happening, to come), tomorrow's at fixed local times, all-day ones
+  on both days, with "Planning review" in both calendars (merged) and
+  "Vendor call" declined (hidden). Items like real sources' have a
   `context` worded as those sources word it, for group summaries. Both servers run under `mise
   watch`, plus `dev:ollama`; the database is only reset and seeded when
   `demo` starts, so server restarts keep it).
@@ -67,7 +72,8 @@ Remove what a change makes untrue as well as adding what's new.
 - `config.rs` — `[server]`, `[polling]`, `[google]` and `[summaries]` TOML + `TRIBUTARY_` env config via
   figment. `[google]` also takes Google's endpoint URLs (`auth_url`,
   `token_url`, `userinfo_url`, `tasks_api_url`, `tasks_mcp_url`,
-  `gmail_api_url`, `drive_api_url`), only overridden by tests. Polling intervals are global, not per source or UI configurable.
+  `gmail_api_url`, `drive_api_url`, `calendar_api_url`), only overridden by
+  tests. Polling intervals are global, not per source or UI configurable.
   `[server] timezone` (IANA name, `chrono-tz`, UTC when unset) reaches
   sources as `SourceContext.timezone` and the scheduler as
   `Schedule.timezone`.
@@ -82,25 +88,42 @@ Remove what a change makes untrue as well as adding what's new.
   `config` for type specific settings. Every source belongs to exactly one
   context (`sources.context_id`, with no delete cascade): deleting a context
   is refused (409, naming them: `context_source_names`) while it has
-  sources, as is deleting the last one. Migration 0025 replaced the old
+  sources, as is deleting the last one. `context_source_ids` lists a
+  context's sources by name, the order the agenda picks copies of an event
+  in. `delete_source` deletes its items, agenda events and status. Migration 0025 replaced the old
   many-to-many `source_contexts`, keeping each source's first context by
   position.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
   fn, secret handling, OAuth scopes, select options fn) and `Registry`.
+  `Source::fetch` returns `Vec<SourceEntry>`, each a `SourceEntry::Item`
+  (`SourceItem`) or `SourceEntry::Event` (`SourceEvent`, for the agenda):
+  one fetch method by the owner's choice, not one per kind. `SourceEvent`
+  has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `response`
+  (`EventResponse`: `accepted`, `tentative`, `unanswered`, `declined`,
+  `none` when the user isn't an attendee) and `time` (`EventTime::Timed`
+  with instants, or `AllDay` with dates, the end exclusive), which is
+  flattened in JSON to `all_day` plus `start`/`end` strings (RFC 3339 in
+  UTC, or `YYYY-MM-DD`) through `EventTimeRepr`; `all_day` and `response`
+  may be left out when deserializing. `SourceType::events_only` marks a
+  type whose sources only return events (`events_only` in
+  `/api/source-types`, so the frontend hides default due dates; there's
+  nothing for them to apply to). `FieldKind::Checkbox` is a JSON boolean,
+  missing meaning off, and is never checked as required.
   `Capabilities` (`EDIT_DUE`, `EDIT_SCHEDULED`, `CREATE`, `RENAME`) are
   declared per type, and a source can narrow its own with
   `Source::capabilities` (Slack's saved messages lack `EDIT_DUE`); the API
   checks `Workspace::capabilities`. Per item, `Source::set_scheduled`
   returns false for an item that can't store a scheduled date (an assigned
   Google task), which then gets the override.
-  `sources/github.rs`, `sources/google_tasks.rs`, `sources/gmail.rs`,
+  `sources/github.rs`, `sources/google_tasks.rs`,
+  `sources/google_calendar.rs`, `sources/gmail.rs`,
   `sources/phabricator/`
   (`conduit.rs` is the Conduit client; the review rules are in
   `review_reason`), `sources/bugzilla/` (`client.rs` is the REST client),
   `sources/slack/` (Slack's MCP tools through a gateway such as Runlayer;
   `results.rs` parses the search tool's LLM-oriented text output)
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
-  only). `sources/references.rs` builds and finds item references, which
+  only), returning the `items` and `events` arrays of its config. `sources/references.rs` builds and finds item references, which
   group related items. They name things in services, not Tributary
   sources: bugs, revisions, GitHub issues and PRs, Google Drive files
   (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), Slack
@@ -160,6 +183,23 @@ Remove what a change makes untrue as well as adding what's new.
     (`web_id`). The OAuth client needs "Use this client for an AI-powered
     agent" and the Tasks MCP API enabled, and those took a while to apply;
     until then calls failed with `invalid_token`.
+  - Google Calendar (`google-calendar`, events only) shows one calendar
+    per source (`calendar` select from `calendarList.list`, labelled by
+    `summaryOverride` else `summary`; `all_day` checkbox). Each fetch gets
+    the calendar's `calendarList` entry (for its `backgroundColor`; a 404
+    fails the fetch with "can't find the calendar"), the event palette
+    from `colors.get` once per source, and `events.list` with
+    `singleEvents=true`, `orderBy=startTime` and now − 1 day to now + 3
+    days (so any browser time zone's today and tomorrow are there), paged.
+    It drops cancelled events, `workingLocation`, `outOfOffice` and
+    `focusTime` types, and all-day events unless `all_day`; declined events
+    are kept for the agenda's merging. `response` is the `self: true`
+    attendee's `responseStatus` (`needsAction` is `unanswered`), `none`
+    without one; `color` is the `colorId`'s palette colour, else the
+    calendar's; titles default to "(No title)"; `link` goes through the
+    account chooser. Scopes are `calendar.calendarlist.readonly` (which
+    Google documents as covering `calendarList.list`/`get` and
+    `colors.get`) and `calendar.events.readonly` (`events.list`).
   - Gmail lists conversations (`threads`), not messages. Item ids are thread
     ids, and the quick actions modify the whole thread. Threads are fetched
     with `format=full` so every message's text and HTML bodies are scanned
@@ -352,14 +392,18 @@ Remove what a change makes untrue as well as adding what's new.
   frontend shows the user's `title`, else the summary when the group shows
   several items (`groups.ts` `defaultTitle`), else the lead's.
 - `due.rs` — default due dates (`DefaultDue`, `DueFrom`, business-day
-  arithmetic on dates). Every source type offers them; the scheduler gives
+  arithmetic on dates). Every source type offers them (events-only ones have
+  nothing to apply them to); the scheduler gives
   items without `due` one counted from the date, in `[server] timezone`, of
   their `due_from` (requested), `created` or `modified`, as the source's
   settings choose, so items whose times fall on the same day there are due
   on the same day.
 - `scheduler.rs` — one polling task per source, fetching as soon as it
-  starts. After each fetch it resolves short links, looks up Drive files
-  and applies default due dates, in that order, then stores the items.
+  starts. It splits the fetched entries into items and events. After each
+  fetch it resolves short links, looks up Drive files and applies default
+  due dates to the items, in that order, then stores the events
+  (`agenda::replace_events`) and the items (`db::replace_items`, which
+  records the success). A failed fetch keeps both.
   `SourceHandle` forces
   refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
   stale, finished (even if it failed) longer ago than half the active
@@ -368,11 +412,26 @@ Remove what a change makes untrue as well as adding what's new.
   load through `POST /api/contexts/{c}/refresh?if_stale=true`). The refresh
   button, quick actions and account changes force. Dropping all handles
   stops the task (results of an in-flight fetch are discarded).
+- `agenda.rs` — calendar events for the agenda in `agenda_events` (keyed
+  by source and event id; timed events' `start_time`/`end_time` in epoch
+  milliseconds, all-day events' `start_date`/`end_date` as `YYYY-MM-DD`
+  TEXT). `replace_events` replaces a source's; `list_events` returns those
+  of the given sources as `AgendaEvent` (`source_id` plus the flattened
+  `SourceEvent`), merging copies of an occurrence (same non-null
+  `ical_uid` and start, all-day and timed starts never equal): the first
+  copy with a `response` other than `none`, else the first by source order.
+  An occurrence with any declined copy is left out, so declined events are
+  never listed. Sorted by start, all-day events from midnight UTC, before
+  timed ones starting then (the frontend splits by local day). Events
+  aren't items: no groups, snoozes, dates, summaries, short links or Drive
+  lookups.
 - `activity.rs` — active/idle tracking from client pings.
 - `events.rs` — broadcast events (`SourceUpdated`, `GroupStateChanged`,
   `SettingsChanged`; kebab-case in JSON) streamed over SSE at `/api/events`. The
   streams end on `Workspace::shutdown` so graceful shutdown doesn't hang.
-- `api/` — HTTP routes, all listed in `mod.rs` (`items.rs`, `settings_api.rs`, `accounts_api.rs`
+- `api/` — HTTP routes, all listed in `mod.rs` (`items.rs`, which also has
+  `GET /api/contexts/{context}/agenda` (`agenda::list_events` for the
+  context's sources, 404 for an unknown context), `settings_api.rs`, `accounts_api.rs`
   including the OAuth connect/callback redirects: connecting takes an
   optional `return_to`, a local path kept with the pending OAuth state
   (`Accounts::begin_connect`; anything not on the dashboard, checked as
@@ -397,7 +456,11 @@ Remove what a change makes untrue as well as adding what's new.
   light/dark preference (`wa-dark`).
 - `api.ts` — typed API client; `store.ts` — state, SSE subscription, and a
   60 second tick while the page is visible that pings activity, reloads
-  the items (for snoozes that ended) and checks for a new build; kind and
+  the items (for snoozes that ended) and checks for a new build. In the
+  items view `fetchItems` loads the context's agenda (`State.agenda`,
+  `api.getAgenda`) alongside the items and snoozed groups, so it reloads
+  whenever they do (source updates, the tick) and fails the same way; the
+  Snoozed view and settings don't load it. Kind and
   section toggles are applied at once and rolled back if saving fails. It
   remembers the last context viewed (`lastContext`, also in
   `sessionStorage` so it survives reloads and connecting a Google account),
@@ -424,7 +487,7 @@ Remove what a change makes untrue as well as adding what's new.
   `kinds.ts` — the item kinds (`ITEM_KINDS`: labels and icons) and the kind
   filter (`visibleGroups`: a group shows if any of its items' kinds does);
   `format.ts` — date helpers, the date menus' presets (`datePresets`,
-  `snoozePresets`, `duePresets`) and `linkify` for links in descriptions. Due and scheduled dates are plain
+  `snoozePresets`, `duePresets`), `shortTime` for the agenda's times and `linkify` for links in descriptions. Due and scheduled dates are plain
   `YYYY-MM-DD` strings, compared with today's local date (`localDate`) as
   strings; an item is overdue from the day after its due date
   (`isOverdue`), and due badges count whole days ("Due today", "Due in 5
@@ -436,7 +499,17 @@ Remove what a change makes untrue as well as adding what's new.
   shown above them in `group-drawer` and each item's own shown in it;
   `today.ts` — which groups are today's: those with a scheduled date
   on or before today's local date, even if overdue, and those without one
-  due today or earlier (default due dates included); `update.ts` — spots a new frontend build by comparing the
+  due today or earlier (default due dates included); `agenda.ts` —
+  `splitAgenda` splits agenda events into today's and tomorrow's by the
+  browser's local date: a timed event is on a day it overlaps (so one over
+  midnight is on both), and left out once its end is at or before now
+  (`isFinished`; `finishedToday` says if any of today's were, for the
+  empty message); an all-day event is on `start <= day < end` (`end`
+  exclusive), compared as `YYYY-MM-DD` strings, and never finished. Each
+  day has its all-day events, then its timed ones by start. `isHappening`
+  is `start <= now < end`, and `timeRange` formats a timed event's times
+  on a day ("From 23:00", "Until 01:00" or "All day" for one starting
+  before or ending after it); `update.ts` — spots a new frontend build by comparing the
   page's hashed asset URLs with the server's `index.html` (checked on the
   activity tick, reloading the page when it finds one unless a `wa-dialog` is
   open, tracked from Web Awesome's composed show/hide events; never fires in
@@ -445,7 +518,9 @@ Remove what a change makes untrue as well as adding what's new.
   `needsReconnecting`, `sourcesNeedReconnecting` for the settings button's
   dot, `sourcesNeedFixing` for a context tab's dot, which leaves out
   sources whose account needs reconnecting, the source form's values and
-  the settings sent from them).
+  the settings sent from them: checkbox fields are booleans in the form
+  values and are always sent, as `true` or `false`; types with
+  `events_only` send no `default_due`).
 - `app-shell` lays the items view out as cards: the header with the kind
   filter bar below it (shift or middle click shows only that kind), then a
   "Today" card and an "Everything else" card. While any group is listed
@@ -455,7 +530,17 @@ Remove what a change makes untrue as well as adding what's new.
   that section). With nothing to list there is one card with a message,
   and the Snoozed view is one untitled card. On settings the header is the
   back arrow, "Settings" and, at the right, "Add context", which calls
-  `settings-page`'s `addContext` (found with `@query`). Titles show the item count and collapse or expand the
+  `settings-page`'s `addContext` (found with `@query`). In the items view,
+  once loaded, when the context has a source of an `events_only` type or
+  the agenda isn't empty (the demo's stub calendars aren't
+  `events_only`), `agenda-panel` is shown with the cards in `.layout`, and
+  the host gets an `agenda` attribute (set in `willUpdate`) that widens
+  its `max-width` by the agenda's 19rem and a gap, so the lists keep their
+  960px. From a 64rem viewport `.layout` is a grid with the agenda in a
+  19rem column on the right, sticky, at most the viewport's height and
+  scrolling itself; below that it's a card above the lists. Otherwise the
+  page is as it was, without `.layout`. The agenda gets `now` on each
+  render, so the tick drops finished events. Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
   When only one card has items, neither collapses and their titles
@@ -502,7 +587,20 @@ Remove what a change makes untrue as well as adding what's new.
   Checkbox
   dropdown items would need `.checked=${live(..)}`, because choosing one
   ticks it inside Web Awesome without Lit knowing.
-- `components/` — `app-shell` (shell), `item-row`, `group-drawer`, `date-dialog`,
+- `components/` — `app-shell` (shell), `item-row`, `group-drawer`,
+  `agenda-panel` (today's and tomorrow's events as a card of its own,
+  styled like `app-shell`'s cards, from its `events` and `now`: "Today"
+  and "Tomorrow" headings always, then each day's all-day events, a line
+  each with a dot of their colour, and timed ones with a 4px bar of their
+  colour on the left, the `timeRange` above the title, cut off with an
+  ellipsis and in full in a `wa-tooltip`. The colour is only on the bar
+  or dot (`--event-color`, else `--wa-color-neutral-border-loud`), so text
+  stays readable in both themes. The event happening now has
+  `--wa-color-brand-fill-quiet` behind it and a semibold title;
+  `unanswered` and `tentative` ones have quiet text and a dashed bar or
+  hollow dot. Each event is a link to `link ?? url` in a new tab, with no
+  other controls. An empty day says "Nothing scheduled", or "Nothing else
+  today" when today's events are over), `date-dialog`,
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,
   `settings-page` (a tab per context, icon and name, then Accounts, in a
@@ -527,7 +625,9 @@ Remove what a change makes untrue as well as adding what's new.
   `item-row`'s (the dragged source in a module variable): dropping one on
   another context's tab (highlighted while it's dragged over) moves it
   there with `updateSource`, staying on the tab shown and showing a
-  failure in the page's callout. A card's "Add source" menu disables a
+  failure in the page's callout. Deleting a source warns that its snoozes
+  and due dates will be lost, except for `events_only` types, which have
+  none. A card's "Add source" menu disables a
   type that needs an account when there's none to use and its provider
   isn't `configured` (`missingAccount`), with the Add account menu's
   "Set up in the server configuration first". It reopens the source
@@ -539,7 +639,9 @@ Remove what a change makes untrue as well as adding what's new.
   in its callout, where its own errors also go), `context-dialog`,
   `source-dialog` (form generated from the
   source type's fields, after the name and a required context select,
-  defaulting to the card it was added from), `confirm-dialog` (asks before an action and shows its
+  defaulting to the card it was added from; `checkbox` fields are
+  `wa-checkbox`es, and `events_only` types have no automatic due date
+  controls), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token
   entry).
 - Tooltips are `wa-tooltip`s, not `title` attributes, shown on hover only
@@ -571,12 +673,15 @@ Remove what a change makes untrue as well as adding what's new.
 
 - Server integration tests in `server/tests/` use `common::start`, which
   registers a `test` source type; `add_source(key, context)` creates one via
-  the API and `source(key)` returns its controllable `TestSource`.
+  the API and `source(key)` returns its controllable `TestSource`
+  (`set_items`, `set_events`; `set_error` fails fetches, events included).
+  `tests/agenda.rs` covers the agenda API.
 - Real sources are tested by intercepting HTTP with wiremock (see
   `tests/github.rs`, and `phabricator.rs`, `bugzilla.rs`, `slack.rs`);
   sources take a configurable API base URL for this.
   `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
-  endpoints end to end, and `tests/summaries.rs` the model. `tests/api.rs`
+  endpoints end to end, `tests/google_calendar.rs` the Calendar API (adding
+  the account directly with `accounts::save_account`), and `tests/summaries.rs` the model. `tests/api.rs`
   and `tests/settings.rs` cover the items and settings APIs.
 - Scheduler tests use real time with millisecond intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
@@ -585,7 +690,9 @@ Remove what a change makes untrue as well as adding what's new.
   polling intervals; `wait_for` waits for a condition.
 - Frontend tests are Vitest + happy-dom. `test-helpers.ts` has `mockFetch`,
   fixtures, `tooltipText`/`withTooltip` for finding controls by tooltip, and
-  `dragEvent` for drag and drop. Component tests `vi.mock` the Web Awesome component modules
+  `dragEvent` for drag and drop, and `makeEvent`/`makeAllDayEvent` agenda
+  events (tests build their times with local `Date`s, so they pass in any
+  time zone). Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.
 
 ## Scope notes

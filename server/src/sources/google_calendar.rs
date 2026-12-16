@@ -1,0 +1,421 @@
+//! Lists the events of one of a Google account's calendars for the agenda,
+//! from a day ago to three days ahead, so every time zone's today and
+//! tomorrow are covered.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context as _, anyhow};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, SecondsFormat, Utc};
+use reqwest::StatusCode;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::{
+    EventResponse, EventTime, Field, FieldKind, FieldOption, Source, SourceContext, SourceEntry,
+    SourceError, SourceEvent, SourceType,
+};
+use crate::accounts::{self, Accounts, GOOGLE};
+use crate::google;
+
+const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/calendar_2020q4_48dp.png";
+/// Listing calendars (`calendarList`), and the colour palette (`colors`).
+const CALENDAR_LIST_SCOPE: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
+const EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+/// Event types that aren't shown: they're more status than event.
+const HIDDEN_TYPES: &[&str] = &["workingLocation", "outOfOffice", "focusTime"];
+
+#[derive(Debug, Clone, Deserialize)]
+struct GoogleCalendarConfig {
+    account: String,
+    calendar: String,
+    #[serde(default)]
+    all_day: bool,
+}
+
+pub fn source_type() -> SourceType {
+    SourceType::new(
+        "google-calendar",
+        "Google Calendar",
+        vec![
+            Field {
+                key: "account",
+                label: "Google account",
+                kind: FieldKind::Account,
+                required: true,
+                placeholder: None,
+                help: None,
+                provider: Some(GOOGLE),
+                shown_when: None,
+            },
+            Field {
+                key: "calendar",
+                label: "Calendar",
+                kind: FieldKind::Select,
+                required: true,
+                placeholder: None,
+                help: None,
+                provider: None,
+                shown_when: None,
+            },
+            Field {
+                key: "all_day",
+                label: "Show all-day events",
+                kind: FieldKind::Checkbox,
+                required: false,
+                placeholder: None,
+                help: None,
+                provider: None,
+                shown_when: None,
+            },
+        ],
+        |config, context| {
+            let config: GoogleCalendarConfig = serde_json::from_value(config.clone())?;
+            Ok(Arc::new(GoogleCalendarSource::new(context, config)?))
+        },
+    )
+    .with_icon(ICON)
+    .with_scope(GOOGLE, CALENDAR_LIST_SCOPE)
+    .with_scope(GOOGLE, EVENTS_SCOPE)
+    .events_only()
+    .with_options(|_, config, context| {
+        Box::pin(async move {
+            let Some(account) = config.get("account").and_then(Value::as_str) else {
+                return Ok(Vec::new());
+            };
+            let client = CalendarClient::new(&context, account.to_string())?;
+            let token = client.accounts.access_token(&client.account).await?;
+            let calendars: Vec<CalendarListEntry> = client
+                .get_all(&token, "/users/me/calendarList", &[])
+                .await?;
+            Ok(calendars
+                .into_iter()
+                .map(|calendar| FieldOption {
+                    label: calendar.name(),
+                    value: calendar.id,
+                })
+                .collect())
+        })
+    })
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    #[serde(default = "Vec::new")]
+    items: Vec<T>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CalendarListEntry {
+    id: String,
+    #[serde(default)]
+    summary: String,
+    /// The name the user gave the calendar.
+    #[serde(rename = "summaryOverride", default)]
+    summary_override: Option<String>,
+    #[serde(rename = "backgroundColor", default)]
+    background_color: Option<String>,
+}
+
+impl CalendarListEntry {
+    fn name(&self) -> String {
+        self.summary_override
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| self.summary.clone())
+    }
+}
+
+#[derive(Deserialize)]
+struct Colors {
+    #[serde(default)]
+    event: HashMap<String, Color>,
+}
+
+#[derive(Deserialize)]
+struct Color {
+    background: String,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    id: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(rename = "htmlLink", default)]
+    html_link: Option<String>,
+    #[serde(rename = "colorId", default)]
+    color_id: Option<String>,
+    #[serde(rename = "iCalUID", default)]
+    ical_uid: Option<String>,
+    #[serde(rename = "eventType", default)]
+    event_type: Option<String>,
+    // Cancelled occurrences may have no times.
+    #[serde(default)]
+    start: Option<EventDate>,
+    #[serde(default)]
+    end: Option<EventDate>,
+    #[serde(default)]
+    attendees: Vec<Attendee>,
+}
+
+#[derive(Deserialize)]
+struct EventDate {
+    /// Set for all-day events.
+    #[serde(default)]
+    date: Option<NaiveDate>,
+    #[serde(rename = "dateTime", default)]
+    date_time: Option<DateTime<FixedOffset>>,
+}
+
+#[derive(Deserialize)]
+struct Attendee {
+    /// Whether this attendee is the calendar's owner.
+    #[serde(rename = "self", default)]
+    is_self: bool,
+    #[serde(rename = "responseStatus", default)]
+    response_status: Option<String>,
+}
+
+impl Event {
+    /// The event to show, if it should be: `palette` maps colour ids to
+    /// colours, and `calendar_color` is for events without one.
+    fn into_event(
+        self,
+        email: &str,
+        palette: &HashMap<String, String>,
+        calendar_color: Option<&str>,
+        all_day: bool,
+    ) -> Option<SourceEvent> {
+        if self.status.as_deref() == Some("cancelled") {
+            return None;
+        }
+        if HIDDEN_TYPES.contains(&self.event_type.as_deref().unwrap_or_default()) {
+            return None;
+        }
+        let (start, end) = (self.start?, self.end?);
+        let time = match (start.date_time, end.date_time, start.date, end.date) {
+            (Some(start), Some(end), _, _) => EventTime::Timed {
+                start: start.to_utc(),
+                end: end.to_utc(),
+            },
+            (_, _, Some(start), Some(end)) if all_day => EventTime::AllDay { start, end },
+            _ => return None,
+        };
+        let response = match self.attendees.iter().find(|a| a.is_self) {
+            None => EventResponse::None,
+            Some(attendee) => match attendee.response_status.as_deref() {
+                Some("accepted") => EventResponse::Accepted,
+                Some("tentative") => EventResponse::Tentative,
+                Some("declined") => EventResponse::Declined,
+                _ => EventResponse::Unanswered,
+            },
+        };
+        let color = self
+            .color_id
+            .and_then(|id| palette.get(&id).cloned())
+            .or_else(|| calendar_color.map(str::to_string));
+        let title = self
+            .summary
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "(No title)".to_string());
+        let url = self
+            .html_link
+            .unwrap_or_else(|| "https://calendar.google.com/calendar/".to_string());
+        Some(SourceEvent {
+            id: self.id,
+            title,
+            link: Some(google::account_chooser(email, &url)),
+            url,
+            color,
+            ical_uid: self.ical_uid,
+            response,
+            time,
+        })
+    }
+}
+
+/// Calls the Calendar API as an account.
+struct CalendarClient {
+    accounts: Arc<Accounts>,
+    account: String,
+    http: reqwest::Client,
+    api_url: String,
+}
+
+impl CalendarClient {
+    fn new(context: &SourceContext, account: String) -> anyhow::Result<Self> {
+        let google = context
+            .accounts
+            .google()
+            .ok_or_else(|| anyhow!("Google isn't configured on the server"))?;
+        Ok(Self {
+            accounts: context.accounts.clone(),
+            account,
+            http: google.http().clone(),
+            api_url: google
+                .config
+                .calendar_api_url
+                .trim_end_matches('/')
+                .to_string(),
+        })
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<T> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.api_url))
+            .bearer_auth(token)
+            .query(query)
+            .send()
+            .await?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(anyhow!(
+                "Google Calendar can't find the calendar; choose another in the source's settings"
+            ));
+        }
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Calendar returned {status}: {message}"));
+        }
+        response
+            .json()
+            .await
+            .context("unexpected response from Google Calendar")
+    }
+
+    /// Fetches every page of a list endpoint.
+    async fn get_all<T: DeserializeOwned>(
+        &self,
+        token: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<Vec<T>> {
+        let mut items = Vec::new();
+        let mut page_token: Option<String> = None;
+        loop {
+            let mut query = query.to_vec();
+            if let Some(page_token) = &page_token {
+                query.push(("pageToken", page_token));
+            }
+            let page: Page<T> = self.get(token, path, &query).await?;
+            items.extend(page.items);
+            match page.next_page_token {
+                Some(next) => page_token = Some(next),
+                None => return Ok(items),
+            }
+        }
+    }
+}
+
+fn urlencode(segment: &str) -> String {
+    let mut url = reqwest::Url::parse("http://x/").unwrap();
+    url.path_segments_mut().unwrap().push(segment);
+    url.path()[1..].to_string()
+}
+
+fn rfc3339(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+struct GoogleCalendarSource {
+    client: CalendarClient,
+    calendar: String,
+    all_day: bool,
+    /// Event colours by id, fetched once as they never change.
+    palette: Mutex<Option<HashMap<String, String>>>,
+}
+
+impl GoogleCalendarSource {
+    fn new(context: &SourceContext, config: GoogleCalendarConfig) -> anyhow::Result<Self> {
+        Ok(Self {
+            client: CalendarClient::new(context, config.account)?,
+            calendar: config.calendar,
+            all_day: config.all_day,
+            palette: Mutex::new(None),
+        })
+    }
+
+    async fn palette(&self, token: &str) -> anyhow::Result<HashMap<String, String>> {
+        if let Some(palette) = self.palette.lock().unwrap().clone() {
+            return Ok(palette);
+        }
+        let colors: Colors = self.client.get(token, "/colors", &[]).await?;
+        let palette: HashMap<String, String> = colors
+            .event
+            .into_iter()
+            .map(|(id, color)| (id, color.background))
+            .collect();
+        *self.palette.lock().unwrap() = Some(palette.clone());
+        Ok(palette)
+    }
+
+    async fn events(&self) -> anyhow::Result<Vec<SourceEvent>> {
+        let client = &self.client;
+        let token = client.accounts.access_token(&client.account).await?;
+        let account = accounts::get_account(client.accounts.pool(), &client.account)
+            .await?
+            .ok_or_else(|| anyhow!("unknown account `{}`", client.account))?;
+        let calendar = urlencode(&self.calendar);
+        let entry: CalendarListEntry = client
+            .get(&token, &format!("/users/me/calendarList/{calendar}"), &[])
+            .await?;
+        let palette = self.palette(&token).await?;
+        let now = Utc::now();
+        let (from, to) = (
+            rfc3339(now - Duration::days(1)),
+            rfc3339(now + Duration::days(3)),
+        );
+        let events: Vec<Event> = client
+            .get_all(
+                &token,
+                &format!("/calendars/{calendar}/events"),
+                &[
+                    ("singleEvents", "true"),
+                    ("orderBy", "startTime"),
+                    ("timeMin", &from),
+                    ("timeMax", &to),
+                ],
+            )
+            .await?;
+        Ok(events
+            .into_iter()
+            .filter_map(|event| {
+                event.into_event(
+                    &account.name,
+                    &palette,
+                    entry.background_color.as_deref(),
+                    self.all_day,
+                )
+            })
+            .collect())
+    }
+}
+
+#[async_trait]
+impl Source for GoogleCalendarSource {
+    fn icon(&self) -> String {
+        ICON.to_string()
+    }
+
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let events = self
+            .events()
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(events.into_iter().map(SourceEntry::Event).collect())
+    }
+}

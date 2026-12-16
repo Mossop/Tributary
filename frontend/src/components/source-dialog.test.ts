@@ -20,8 +20,8 @@ vi.mock("@awesome.me/webawesome/dist/components/input/input.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/option/option.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/select/select.js", () => ({}));
 
-import type { Account, SourceType } from "../api.ts";
-import { mockFetch } from "../test-helpers.ts";
+import type { Account, SourceSettings, SourceType } from "../api.ts";
+import { makeSource, mockFetch } from "../test-helpers.ts";
 import type { SourceDialog } from "./source-dialog.ts";
 import "./source-dialog.ts";
 
@@ -29,6 +29,7 @@ let tasks: SourceType = {
   id: "google-tasks",
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
+  events_only: false,
   fields: [
     {
       key: "account",
@@ -247,5 +248,58 @@ describe("source-dialog", () => {
     select.dispatchEvent(new Event("change"));
     await dialog.updateComplete;
     expect(root.querySelector("wa-input[type='number']")).toBeNull();
+  });
+
+  it("shows checkbox fields, sending them as booleans, and no default due date for calendars", async () => {
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let save = vi.fn(async () => {});
+    let calendar: SourceType = {
+      id: "google-calendar",
+      name: "Google Calendar",
+      due_from: [{ value: "modified", label: "Last modified" }],
+      events_only: true,
+      fields: [
+        {
+          key: "all_day",
+          label: "Show all-day events",
+          kind: "checkbox",
+          required: false,
+          placeholder: null,
+          help: null,
+          provider: null,
+          shown_when: null,
+        },
+      ],
+    };
+    dialog.show(
+      calendar,
+      makeSource({
+        type: "google-calendar",
+        name: "Work",
+        config: { all_day: true },
+      }),
+      [],
+      [],
+      null,
+      save,
+    );
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    expect(
+      root.querySelector("wa-select[label='Automatic due date']"),
+    ).toBeNull();
+    let checkbox = root.querySelector<HTMLInputElement>("wa-checkbox")!;
+    expect(checkbox.textContent).toBe("Show all-day events");
+    // Ticked from the stored settings.
+    expect(checkbox.checked).toBe(true);
+
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event("change"));
+    root.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+    await vi.waitFor(() => expect(save).toHaveBeenCalled());
+    let [settings] = save.mock.calls[0] as unknown as [SourceSettings];
+    expect(settings.config).toEqual({ all_day: false });
+    expect(settings.default_due).toBeUndefined();
   });
 });

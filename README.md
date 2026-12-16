@@ -12,7 +12,7 @@ prioritised list, so you can see everything you need to do in one place.
 ## Features
 
 - **Sources** for GitHub (issue and pull request searches), Google Tasks,
-  Gmail (conversation searches), Phabricator (patches to review, to work on
+  Google Calendar, Gmail (conversation searches), Phabricator (patches to review, to work on
   and ready to land), Bugzilla (bugs assigned to you, or with flags
   requested of you) and Slack (saved messages or to-dos, through an MCP
   gateway). Sources are polled in the background, more slowly while nobody
@@ -35,6 +35,9 @@ prioritised list, so you can see everything you need to do in one place.
 - The list is sorted by date, overdue items first, with **today's items**
   (scheduled for today or earlier, or due by today) in a section of their
   own.
+- An **agenda** shows today's and tomorrow's events from your Google
+  calendars beside the list, each event once even when it's in several of
+  them, leaving out the ones you've declined.
 - Items can be **snoozed** until a date and time, or forever.
 - **Quick actions**, such as completing a task or archiving an email, are
   done straight from the list, and tasks can be created and renamed in

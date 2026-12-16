@@ -92,6 +92,11 @@ export function absoluteTime(date: Date, locale?: string): string {
   });
 }
 
+/** Formats a time of day briefly in the locale's style, e.g. "10:30". */
+export function shortTime(date: Date, locale?: string): string {
+  return date.toLocaleTimeString(locale, { timeStyle: "short" });
+}
+
 export interface DatePreset {
   label: string;
   date: Date;

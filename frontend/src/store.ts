@@ -2,6 +2,7 @@ import * as api from "./api.ts";
 import type {
   Account,
   AccountProvider,
+  AgendaEvent,
   Context,
   Group,
   Item,
@@ -55,6 +56,9 @@ export interface State {
   items: Group[];
   /** The current context's snoozed groups, for counting them. */
   snoozed: Group[];
+  /** The current context's events for today and tomorrow, loaded with
+   * `items` in the items view. */
+  agenda: AgendaEvent[];
   route: Route;
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
@@ -89,6 +93,7 @@ export class Store extends EventTarget {
     providers: [],
     items: [],
     snoozed: [],
+    agenda: [],
     route: { view: "items", context: null },
     busy: [],
     loaded: false,
@@ -354,7 +359,7 @@ export class Store extends EventTarget {
     } else if (route.context != null) {
       this.setLastContext(route.context);
     }
-    this.update({ route, items: [], snoozed, itemsLoaded: false });
+    this.update({ route, items: [], snoozed, agenda: [], itemsLoaded: false });
     await this.loadItems();
   }
 
@@ -377,13 +382,23 @@ export class Store extends EventTarget {
     }
     let sequence = ++this.loadSequence;
     try {
-      let [items, snoozed] =
+      let [items, snoozed, agenda] =
         view == "snoozed"
-          ? await api.getSnoozed(context).then((items) => [items, items])
-          : await Promise.all([api.getItems(context), api.getSnoozed(context)]);
+          ? await api
+              .getSnoozed(context)
+              .then((items): [Group[], Group[], AgendaEvent[]] => [
+                items,
+                items,
+                [],
+              ])
+          : await Promise.all([
+              api.getItems(context),
+              api.getSnoozed(context),
+              api.getAgenda(context),
+            ]);
       // Ignore responses that were overtaken by a later load.
       if (sequence == this.loadSequence) {
-        this.update({ items, snoozed, itemsLoaded: true, error: null });
+        this.update({ items, snoozed, agenda, itemsLoaded: true, error: null });
       }
     } catch (error) {
       this.fail(error);

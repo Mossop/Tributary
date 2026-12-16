@@ -59,6 +59,8 @@ pub struct GoogleConfig {
     pub gmail_api_url: String,
     #[serde(default = "default_google_drive_api_url")]
     pub drive_api_url: String,
+    #[serde(default = "default_google_calendar_api_url")]
+    pub calendar_api_url: String,
 }
 
 fn default_google_auth_url() -> String {
@@ -87,6 +89,10 @@ fn default_google_gmail_api_url() -> String {
 
 fn default_google_drive_api_url() -> String {
     "https://www.googleapis.com/drive/v3".to_string()
+}
+
+fn default_google_calendar_api_url() -> String {
+    "https://www.googleapis.com/calendar/v3".to_string()
 }
 
 /// How often sources are polled. Applies to every source.

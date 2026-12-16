@@ -21,6 +21,7 @@ use crate::sources::{Capabilities, Registry, Source, SourceContext};
 
 pub mod accounts;
 pub mod activity;
+mod agenda;
 pub mod api;
 pub mod config;
 pub mod db;

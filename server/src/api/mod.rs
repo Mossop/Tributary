@@ -41,6 +41,7 @@ pub fn router(workspace: AppState) -> Router {
         )
         .route("/contexts/{context}/items", get(items::context_items))
         .route("/contexts/{context}/snoozed", get(items::context_snoozed))
+        .route("/contexts/{context}/agenda", get(items::context_agenda))
         .route("/contexts/{context}/refresh", post(items::refresh_context))
         .route("/source-types", get(settings_api::list_source_types))
         .route(

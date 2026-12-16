@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::{
     Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, QuickAction, Source, SourceContext,
-    SourceError, SourceItem, SourceType, references,
+    SourceEntry, SourceError, SourceItem, SourceType, references,
 };
 use crate::accounts::{Accounts, PHABRICATOR};
 
@@ -486,10 +486,12 @@ impl Source for PhabricatorSource {
         ICON.to_string()
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
-        self.items()
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let items = self
+            .items()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(items.into_iter().map(SourceEntry::Item).collect())
     }
 }
 

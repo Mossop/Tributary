@@ -156,7 +156,7 @@ export class SourceDialog extends LitElement {
     this.values = { ...this.values, ...changes };
   }
 
-  private setField(key: string, value: string) {
+  private setField(key: string, value: string | boolean) {
     this.set({ fields: { ...this.values.fields, [key]: value } });
   }
 
@@ -207,7 +207,7 @@ export class SourceDialog extends LitElement {
       accounts.length == 0 && !canAdd
         ? "Connect an account on the Accounts tab of settings first."
         : (field.help ?? "");
-    let value = this.values.fields[field.key] ?? "";
+    let value = String(this.values.fields[field.key] ?? "");
     let selected = !field.required && value == "" ? NO_ACCOUNT : value;
     let onChange = (e: Event) => {
       let select = e.target as HTMLInputElement;
@@ -250,7 +250,7 @@ export class SourceDialog extends LitElement {
 
   private renderSelectField(field: Field) {
     let options = this.options[field.key];
-    let value = this.values.fields[field.key] ?? "";
+    let value = String(this.values.fields[field.key] ?? "");
     let choices = options?.options ?? [];
     let hint = options?.error
       ? `Couldn't load the options: ${options.error}`
@@ -277,7 +277,8 @@ export class SourceDialog extends LitElement {
    * times. */
   private renderDefaultDue() {
     let type = this.type;
-    if (!type) {
+    // Calendars' sources have no items to give due dates.
+    if (!type || type.events_only) {
       return nothing;
     }
     let enabled = this.values.dueFrom != "";
@@ -329,6 +330,15 @@ export class SourceDialog extends LitElement {
     if (field.kind == "select") {
       return this.renderSelectField(field);
     }
+    if (field.kind == "checkbox") {
+      return html`<wa-checkbox
+        hint=${field.help ?? ""}
+        .checked=${this.values.fields[field.key] === true}
+        @change=${(e: Event) =>
+          this.setField(field.key, (e.target as HTMLInputElement).checked)}
+        >${field.label}</wa-checkbox
+      >`;
+    }
     let secretSet =
       field.kind == "secret" && this.source?.secrets_set.includes(field.key);
     let placeholder = secretSet
@@ -348,7 +358,7 @@ export class SourceDialog extends LitElement {
       ?required=${field.required && !secretSet}
       placeholder=${placeholder}
       autocomplete="off"
-      .value=${this.values.fields[field.key] ?? ""}
+      .value=${String(this.values.fields[field.key] ?? "")}
       @input=${(e: Event) =>
         this.setField(field.key, (e.target as HTMLInputElement).value)}
     ></wa-input>`;

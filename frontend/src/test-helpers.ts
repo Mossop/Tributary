@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-import type { Group, Item, Source } from "./api.ts";
+import type { AgendaEvent, Group, Item, Source } from "./api.ts";
 
 /** A group of one `makeItem()` by default. */
 export function makeGroup(fields: Partial<Group> = {}): Group {
@@ -37,6 +37,42 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     manually_grouped: false,
     editable_description: null,
     ...fields,
+  };
+}
+
+/** A timed event from `start` to `end`, accepted. */
+export function makeEvent(
+  start: Date,
+  end: Date,
+  fields: Partial<AgendaEvent> = {},
+): AgendaEvent {
+  return {
+    source_id: "cal",
+    id: "e1",
+    title: "Meeting",
+    url: "https://calendar.example/e1",
+    link: null,
+    color: null,
+    ical_uid: null,
+    response: "accepted",
+    all_day: false,
+    start: start.toISOString(),
+    end: end.toISOString(),
+    ...fields,
+  };
+}
+
+/** An all-day event from the date `start` up to, not including, `end`. */
+export function makeAllDayEvent(
+  start: string,
+  end: string,
+  fields: Partial<AgendaEvent> = {},
+): AgendaEvent {
+  return {
+    ...makeEvent(new Date(), new Date(), fields),
+    all_day: true,
+    start,
+    end,
   };
 }
 

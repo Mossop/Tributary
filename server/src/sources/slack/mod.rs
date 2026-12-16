@@ -12,8 +12,8 @@ use chrono_tz::Tz;
 use serde_json::{Value, json};
 
 use super::{
-    Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceError,
-    SourceItem, SourceType, SummarizableString, references,
+    Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceEntry,
+    SourceError, SourceItem, SourceType, SummarizableString, references,
 };
 use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
@@ -464,10 +464,12 @@ impl Source for SlackSource {
         })
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
-        self.items()
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let items = self
+            .items()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(items.into_iter().map(SourceEntry::Item).collect())
     }
 
     async fn perform(&self, item_id: &str, action: &str) -> Result<(), SourceError> {

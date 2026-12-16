@@ -30,7 +30,7 @@ every task. The main ones:
 
 ```sh
 mise run dev            # the server and Vite, restarted when their sources change, and Ollama
-mise run demo           # the same against a fresh database of stub items
+mise run demo           # the same against a fresh database of stub items and events
 mise run test           # Rust and frontend tests (test:server, test:frontend)
 mise run lint           # rustfmt, clippy, tsc, eslint and prettier checks
 mise run fmt            # format everything
@@ -61,8 +61,10 @@ dev:frontend` watches just one.
 `mise run demo` is for trying out layouts without real accounts. It runs
 the same servers against a database in `data/demo`, which is reset when it
 starts and then seeded through the API by `dev/demo.sh` with a "Demo"
-context holding one stub source of the items in `dev/demo-items.jq`. Server
-restarts keep the database. Browse `http://localhost:8080/c/demo`.
+context holding one stub source of the items in `dev/demo-items.jq` and two
+of the calendar events in `dev/demo-events.jq` (placed around the time the
+demo starts, with one event in both and one declined, to show the agenda
+merging them). Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 
 ### Running a build
 
@@ -123,17 +125,19 @@ tests in `server/tests/` drive the whole server through its API:
 - `common::start` starts a server on an in-memory database with a `test`
   source type registered. `add_source(key, context)` creates a source of
   it through the API and `source(key)` returns its controllable
-  `TestSource` (`set_items`, `set_error`, `fetches`, `performed`…).
+  `TestSource` (`set_items`, `set_events`, `set_error`, `fetches`,
+  `performed`…).
   `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
   and `start_polling(active, idle)` polling intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
   January 2026. Query functions in `db.rs` take `now` explicitly, so tests
   never depend on the clock.
 - Real sources are tested by intercepting their HTTP calls with wiremock
-  (`tests/github.rs`, `google.rs`, `phabricator.rs`, `bugzilla.rs`,
-  `slack.rs`), which is why every source takes a configurable API base URL.
-  `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
-  endpoints end to end, and `tests/summaries.rs` the language model.
+  (`tests/github.rs`, `google.rs`, `google_calendar.rs`, `phabricator.rs`,
+  `bugzilla.rs`, `slack.rs`), which is why every source takes a
+  configurable API base URL. `tests/google.rs` mocks Google's OAuth, Tasks,
+  Tasks MCP, Gmail and Drive endpoints end to end, `google_calendar.rs` the
+  Calendar API, and `tests/summaries.rs` the language model.
 - Scheduler tests use real time with millisecond intervals;
   `common::wait_for` waits for a condition.
 - Migrations that move data are tested by running the migrator up to the
@@ -173,13 +177,15 @@ registry of source types and the running sources.
 
 - **Sources.** A source type (`sources/`) describes its settings and builds
   sources from them. `scheduler.rs` runs one polling task per configured
-  source, which calls `Source::fetch` for the complete list of its items,
-  on the active or idle interval (`activity.rs` tracks which from the
-  browser's pings) or when woken. After a fetch it resolves shortened links
-  (`short_links.rs`), looks up the Drive files items refer to (`drive.rs`),
-  gives items without a due date their default (`due.rs`) and stores them,
-  replacing the source's previous items (`db::replace_items`). A failed
-  fetch keeps the previous items and records the error.
+  source, which calls `Source::fetch` for the complete list of its items
+  and calendar events, on the active or idle interval (`activity.rs` tracks
+  which from the browser's pings) or when woken. After a fetch it resolves
+  shortened links (`short_links.rs`), looks up the Drive files items refer
+  to (`drive.rs`), gives items without a due date their default (`due.rs`)
+  and stores them, replacing the source's previous items
+  (`db::replace_items`). Events are stored as they are, replacing the
+  source's previous ones (`agenda::replace_events`). A failed fetch keeps
+  the previous items and events and records the error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
   `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
@@ -196,6 +202,10 @@ registry of source types and the running sources.
   its items', unless the user set one that some item's source couldn't
   store, which becomes an override on the group. `db::list_groups` works
   out each group's dates and sorts the list.
+- **Agenda.** Calendar events (`agenda.rs`) aren't items: they have no
+  groups, user state or dates to change. `agenda::list_events` lists a
+  context's, each occurrence once (copies share an iCalendar UID and
+  start) and none the user declined.
 - **Summaries** (`summaries.rs`) asks the language model for group titles
   and item text in the background, remembering results by a hash of the
   request.
@@ -246,8 +256,8 @@ two methods are required:
 pub trait Source: Send + Sync {
     /// URL, or `symbol:<name>` for a Material Symbol.
     fn icon(&self) -> String;
-    /// The complete current list of items.
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError>;
+    /// The complete current list of items and events.
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError>;
     // Optional: capabilities, google_account, perform, set_due,
     // set_scheduled, rename, create.
 }
@@ -274,6 +284,8 @@ pub trait Source: Send + Sync {
    - `select`: a dropdown whose options come from the function given to
      `with_options`, which gets the rest of the config (e.g. the chosen
      account). See `google_tasks::source_type()`.
+   - `checkbox`: on or off, stored as a JSON boolean. Missing means off, so
+     it's never checked as required; read it with `#[serde(default)]`.
 3. Give the type an icon for the "Add source" menu with
    `SourceType::with_icon`, usually the same as its sources' `icon`.
 4. Register it in `Registry::builtin()`. (`SourceType::unlisted` keeps a
@@ -289,8 +301,9 @@ Also remember:
   `server/tests/settings.rs`) lists every registered type in registry order;
   add the new one.
 - For a Google source, add its API URL to `GoogleConfig` in
-  `server/src/config.rs` (like `gmail_api_url`) and set it in
-  `server/tests/google.rs`'s test config. OAuth scopes are asked of every
+  `server/src/config.rs` (like `gmail_api_url`) and set it in its tests'
+  config (`server/tests/google.rs`, or its own file like
+  `server/tests/google_calendar.rs`). OAuth scopes are asked of every
   account of the provider, so a new scope makes every existing Google
   account show "Needs reconnecting" until it's connected again.
 - Document it: the source list in README.md, a section under "Sources" in
@@ -310,8 +323,13 @@ Also remember:
 
 ### Fetching
 
-`fetch` returns every item the source currently has; items it no longer
-returns are dropped. When it makes a request per item, run them
+`fetch` returns every item and event the source currently has, as
+`SourceEntry::Item` and `SourceEntry::Event`; those it no longer returns
+are dropped. A source can return both, but types usually return one or
+the other: declare a type whose sources only return events with
+`SourceType::events_only`, which tells the settings page (`events_only` in
+`/api/source-types`) to leave out default due dates, as they'd have
+nothing to apply to. When it makes a request per item, run them
 concurrently but at most `ITEM_REQUESTS` (8) at once, with
 `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
 items, not references: borrowed ones fail to compile inside `async_trait`
@@ -338,6 +356,20 @@ its own, make one unique to it, e.g. by adding a fragment with its id to a
 generic page's URL (as Google Tasks does). To link somewhere other than the
 `url`, set `link`: Google items link through Google's account chooser
 (`google::account_chooser`) so they open as the right account.
+
+### Events
+
+Each `SourceEvent`, shown in the dashboard's agenda, has a stable `id` (each
+occurrence of a recurring event its own), `title`, `url` and `time`, either
+`EventTime::Timed` (`start` and `end` instants) or `EventTime::AllDay`
+(`start` and `end` dates, the end exclusive), and optional `link` (as for
+items), `color` (a CSS colour such as `#7986cb`), `ical_uid` and
+`response` (the user's answer: `Accepted`, `Tentative`, `Unanswered`,
+`Declined`, or `None` when they aren't an attendee). Copies of an
+occurrence in several of a context's sources (the same `ical_uid` and
+start) are shown once, preferring one the user is an attendee of, so
+return declined events rather than leaving them out: declining any copy
+hides them all.
 
 ### Quick actions
 

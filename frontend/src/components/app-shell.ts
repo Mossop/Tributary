@@ -1,4 +1,4 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, type PropertyValues, css, html, nothing } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import "@awesome.me/webawesome/dist/components/badge/badge.js";
@@ -26,6 +26,7 @@ import { parseIcon } from "../icons.ts";
 import { CONTROL_TOOLTIP_DELAY, toggleTriggerTooltip } from "../tooltips.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
+import "./agenda-panel.ts";
 import type { CreateItemDialog } from "./create-item-dialog.ts";
 import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
@@ -61,6 +62,43 @@ export class AppShell extends LitElement {
       max-width: 960px;
       margin: 0 auto;
       padding: var(--wa-space-m);
+    }
+
+    /* Wide enough for the agenda (19rem) beside lists as wide as without
+       it. */
+    :host([agenda]) {
+      max-width: calc(960px + 19rem + var(--wa-space-m));
+    }
+
+    /* The agenda above the lists, or on wide windows beside them, staying
+       in view as they scroll and scrolling itself if it's taller than the
+       window. */
+    .layout {
+      display: flex;
+      flex-direction: column;
+      gap: var(--wa-space-m);
+    }
+
+    @media (min-width: 64rem) {
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 19rem;
+        align-items: start;
+      }
+
+      .layout > .cards {
+        grid-row: 1;
+        grid-column: 1;
+      }
+
+      .layout > agenda-panel {
+        grid-row: 1;
+        grid-column: 2;
+        position: sticky;
+        top: var(--wa-space-m);
+        max-height: calc(100vh - 2 * var(--wa-space-m));
+        overflow-y: auto;
+      }
     }
 
     /* The header and the filter bar, together in a card. Not a .card, whose
@@ -962,6 +1000,27 @@ export class AppShell extends LitElement {
     ></group-drawer>`;
   }
 
+  /** Whether to show the agenda: in the items view, once loaded, when the
+   * context has a calendar or there are events anyway. */
+  private showsAgenda(): boolean {
+    let { route, itemsLoaded, agenda, sourceTypes } = this.state;
+    if (route.view != "items" || !itemsLoaded) {
+      return false;
+    }
+    return (
+      agenda.length > 0 ||
+      this.store
+        .contextSources()
+        .some((s) => sourceTypes.find((t) => t.id == s.type)?.events_only)
+    );
+  }
+
+  willUpdate(changed: PropertyValues<this>) {
+    super.willUpdate(changed);
+    // Widens the page for the agenda.
+    this.toggleAttribute("agenda", this.showsAgenda());
+  }
+
   private renderBody() {
     let { route } = this.state;
     if (route.view == "settings") {
@@ -978,11 +1037,20 @@ export class AppShell extends LitElement {
         @settings-tab=${(event: CustomEvent<Route>) => this.go(event.detail)}
       ></settings-page>`;
     }
+    let cards = html`<div class="cards" @item-action=${this.onItemAction}>
+      ${this.renderItems()}
+    </div>`;
+    if (this.showsAgenda()) {
+      return html`<div class="layout">
+        <agenda-panel
+          .events=${this.state.agenda}
+          .now=${new Date()}
+        ></agenda-panel>
+        ${cards}
+      </div>`;
+    }
     return html`
-      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing}
-      <div class="cards" @item-action=${this.onItemAction}>
-        ${this.renderItems()}
-      </div>
+      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing} ${cards}
     `;
   }
 

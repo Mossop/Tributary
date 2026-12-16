@@ -1,6 +1,7 @@
 //! Periodic polling of sources.
 //!
 //! Each running source gets its own task which fetches immediately on start,
+//! storing the items and events it returns,
 //! then waits for the source's `interval` (while the dashboard is active) or
 //! `idle_interval` (while idle) before fetching again. A fetch can be forced
 //! at any time through the source's [`SourceHandle`], or asked for only if
@@ -19,12 +20,12 @@ use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::activity::Activity;
-use crate::db;
 use crate::drive::Drive;
 use crate::due::DefaultDue;
 use crate::events::{Event, Events};
 use crate::short_links::ShortLinks;
-use crate::sources::Source;
+use crate::sources::{Source, SourceEntry, SourceEvent, SourceItem};
+use crate::{agenda, db};
 
 struct Request {
     /// Told when the fetch is done, or straight away if none is needed.
@@ -92,7 +93,8 @@ pub struct Schedule {
 
 /// Spawns the polling task for a source. Links to shorteners in its items'
 /// references are resolved before they're stored, and with `drive`, the
-/// Drive files they refer to are looked up.
+/// Drive files they refer to are looked up. Its events are stored as they
+/// are.
 pub fn spawn(
     schedule: Schedule,
     source: Arc<dyn Source>,
@@ -116,16 +118,16 @@ pub fn spawn(
 
             let mut result = fetch(id, source.as_ref()).await;
             // First, as links may lead to Drive files.
-            if let Ok(items) = &mut result {
+            if let Ok((items, _)) = &mut result {
                 short_links.resolve(items, Utc::now()).await;
             }
-            if let (Ok(items), Some(drive)) = (&result, &drive) {
+            if let (Ok((items, _)), Some(drive)) = (&result, &drive) {
                 drive
                     .look_up(items, source.google_account(), Utc::now())
                     .await;
             }
             let mut defaulted = HashSet::new();
-            if let (Ok(items), Some(default_due)) = (&mut result, schedule.default_due) {
+            if let (Ok((items, _)), Some(default_due)) = (&mut result, schedule.default_due) {
                 defaulted = apply_default_due(items, default_due, schedule.timezone);
             }
             // The source was removed or replaced while fetching; don't store
@@ -176,7 +178,7 @@ pub fn spawn(
 /// Gives items without a due date one counted from the date (in `timezone`)
 /// of the time `default_due` says, returning the ids of those items.
 fn apply_default_due(
-    items: &mut [crate::sources::SourceItem],
+    items: &mut [SourceItem],
     default_due: DefaultDue,
     timezone: Tz,
 ) -> HashSet<String> {
@@ -192,25 +194,46 @@ fn apply_default_due(
     defaulted
 }
 
-async fn fetch(id: &str, source: &dyn Source) -> Result<Vec<crate::sources::SourceItem>, String> {
+/// Fetches a source's items and events.
+async fn fetch(
+    id: &str,
+    source: &dyn Source,
+) -> Result<(Vec<SourceItem>, Vec<SourceEvent>), String> {
     debug!(source = id, "fetching");
-    source.fetch().await.map_err(|error| {
+    let entries = source.fetch().await.map_err(|error| {
         warn!(source = id, %error, "fetch failed");
         error.to_string()
-    })
+    })?;
+    let mut items = Vec::new();
+    let mut events = Vec::new();
+    for entry in entries {
+        match entry {
+            SourceEntry::Item(item) => items.push(item),
+            SourceEntry::Event(event) => events.push(event),
+        }
+    }
+    Ok((items, events))
 }
 
 async fn store(
     id: &str,
-    result: Result<Vec<crate::sources::SourceItem>, String>,
+    result: Result<(Vec<SourceItem>, Vec<SourceEvent>), String>,
     defaulted: &HashSet<String>,
     pool: &SqlitePool,
     events: &Events,
 ) {
     let stored = match result {
-        Ok(items) => {
-            debug!(source = id, count = items.len(), "fetched");
-            db::replace_items(pool, id, &items, defaulted, Utc::now()).await
+        Ok((items, agenda_events)) => {
+            debug!(
+                source = id,
+                items = items.len(),
+                events = agenda_events.len(),
+                "fetched"
+            );
+            match agenda::replace_events(pool, id, &agenda_events).await {
+                Ok(()) => db::replace_items(pool, id, &items, defaulted, Utc::now()).await,
+                Err(error) => Err(error),
+            }
         }
         Err(error) => db::record_failure(pool, id, &error, Utc::now()).await,
     };

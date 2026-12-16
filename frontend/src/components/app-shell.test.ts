@@ -53,18 +53,27 @@ vi.mock(
   () => ({}),
 );
 
-import type { Account, Context, Group, Source, SourceType } from "../api.ts";
+import type {
+  Account,
+  AgendaEvent,
+  Context,
+  Group,
+  Source,
+  SourceType,
+} from "../api.ts";
 import { contextSettings } from "../route.ts";
 import { Store } from "../store.ts";
 import {
   type Call,
   dragEvent,
+  makeEvent,
   makeGroup,
   makeItem,
   makeSource,
   mockFetch,
   withTooltip,
 } from "../test-helpers.ts";
+import type { AgendaPanel } from "./agenda-panel.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
@@ -115,6 +124,7 @@ async function render(
     "GET /api/account-providers": [],
     "GET /api/contexts/work/items": items,
     "GET /api/contexts/work/snoozed": snoozed,
+    "GET /api/contexts/work/agenda": [],
   });
   let shell = document.createElement("app-shell");
   shell.store = new Store({
@@ -311,6 +321,95 @@ describe("app-shell dragging", () => {
   });
 });
 
+describe("app-shell agenda", () => {
+  let calendar: SourceType = {
+    id: "google-calendar",
+    name: "Google Calendar",
+    due_from: [],
+    events_only: true,
+    fields: [],
+  };
+  let event = makeEvent(new Date(2026, 0, 14, 16), new Date(2026, 0, 14, 17));
+
+  /** Shows the shell at `path` with `sources` in the work context and
+   * `agenda` as its events, once it's loaded. */
+  async function show(
+    path: string,
+    sources: Source[],
+    agenda: AgendaEvent[],
+    items: Group[] = [rest],
+  ) {
+    history.replaceState(null, "", path);
+    mockFetch({
+      "GET /api/contexts": [context],
+      "GET /api/sources": sources,
+      "GET /api/source-types": [calendar],
+      "GET /api/accounts": [],
+      "GET /api/account-providers": [],
+      "GET /api/contexts/work/items": items,
+      "GET /api/contexts/work/snoozed": [rest],
+      "GET /api/contexts/work/agenda": agenda,
+    });
+    let shell = document.createElement("app-shell");
+    shell.store = new Store({
+      connect: () => ({ onmessage: null, close() {} }),
+    });
+    document.body.append(shell);
+    // Settings don't load items.
+    await vi.waitFor(() =>
+      expect(
+        shell.store.state.itemsLoaded || path.startsWith("/settings"),
+      ).toBe(true),
+    );
+    await vi.waitFor(() => expect(shell.store.state.loaded).toBe(true));
+    await shell.updateComplete;
+    return shell;
+  }
+
+  function agenda(shell: AppShell): AgendaPanel | null {
+    return shell.shadowRoot!.querySelector("agenda-panel");
+  }
+
+  let calendarSource = makeSource({
+    id: "cal",
+    type: "google-calendar",
+    context: "work",
+  });
+
+  it("shows the agenda when the context has a calendar", async () => {
+    let shell = await show("/c/work", [makeSource(), calendarSource], []);
+    expect(agenda(shell)!.events).toEqual([]);
+    expect(shell.hasAttribute("agenda")).toBe(true);
+  });
+
+  it("shows the agenda when there are events", async () => {
+    let shell = await show("/c/work", [makeSource()], [event]);
+    expect(agenda(shell)!.events).toEqual([event]);
+  });
+
+  it("shows the agenda beside an empty list", async () => {
+    let shell = await show("/c/work", [calendarSource], [event], []);
+    expect(agenda(shell)).not.toBeNull();
+    expect(shell.shadowRoot!.querySelector(".card.empty")).not.toBeNull();
+  });
+
+  it("has no agenda without a calendar or events", async () => {
+    let shell = await show("/c/work", [makeSource()], []);
+    expect(agenda(shell)).toBeNull();
+    expect(shell.shadowRoot!.querySelector(".layout")).toBeNull();
+    expect(shell.hasAttribute("agenda")).toBe(false);
+  });
+
+  it("has no agenda in the snoozed view or settings", async () => {
+    let shell = await show("/c/work/snoozed", [calendarSource], [event]);
+    expect(agenda(shell)).toBeNull();
+    document.body.replaceChildren();
+    shell = await show("/settings/c/work", [calendarSource], [event]);
+    expect(agenda(shell)).toBeNull();
+    expect(shell.hasAttribute("agenda")).toBe(false);
+  });
+});
+
 describe("app-shell group drawer", () => {
   function drawer(shell: AppShell): GroupDrawer {
     return shell.shadowRoot!.querySelector("group-drawer")!;
@@ -332,6 +431,7 @@ describe("app-shell group drawer", () => {
     mockFetch({
       "GET /api/contexts/work/items": [rest, { ...pair, items: [first] }],
       "GET /api/contexts/work/snoozed": [],
+      "GET /api/contexts/work/agenda": [],
     });
     drawer(shell).dispatchEvent(
       new ItemActionEvent({ action: "ungroup", item: second }),
@@ -361,6 +461,8 @@ describe("app-shell settings", () => {
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/home/items": [],
       "GET /api/contexts/home/snoozed": [],
+      "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/home/agenda": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -387,6 +489,7 @@ describe("app-shell settings", () => {
     id: "google-tasks",
     name: "Google Tasks",
     due_from: [],
+    events_only: false,
     fields: [
       {
         key: "account",

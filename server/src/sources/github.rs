@@ -15,8 +15,8 @@ use serde_json::json;
 use tracing::warn;
 
 use super::{
-    Field, FieldKind, ItemKind, Source, SourceContext, SourceError, SourceItem, SourceType,
-    references,
+    Field, FieldKind, ItemKind, Source, SourceContext, SourceEntry, SourceError, SourceItem,
+    SourceType, references,
 };
 use crate::accounts::{Accounts, GITHUB};
 
@@ -659,10 +659,12 @@ impl Source for GithubSource {
         ICON.to_string()
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
-        self.search()
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let items = self
+            .search()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(items.into_iter().map(SourceEntry::Item).collect())
     }
 }
 

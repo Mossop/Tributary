@@ -17,13 +17,16 @@ use tower::ServiceExt;
 
 use tributary::config::Config;
 use tributary::sources::{
-    Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceError, SourceItem, SourceType,
+    Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceEntry, SourceError,
+    SourceEvent, SourceItem, SourceType,
 };
 use tributary::{Workspace, api, db};
 
 /// A source whose results are controlled by the test.
 pub struct TestSource {
     result: Mutex<Result<Vec<SourceItem>, String>>,
+    /// Fetched along with the items, unless fetching fails.
+    events: Mutex<Vec<SourceEvent>>,
     fetches: AtomicUsize,
     /// `(item, action)` for each quick action performed.
     performed: Mutex<Vec<(String, String)>>,
@@ -34,6 +37,7 @@ impl TestSource {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             result: Mutex::new(Ok(Vec::new())),
+            events: Mutex::new(Vec::new()),
             fetches: AtomicUsize::new(0),
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
@@ -42,6 +46,10 @@ impl TestSource {
 
     pub fn set_items(&self, items: Vec<SourceItem>) {
         *self.result.lock().unwrap() = Ok(items);
+    }
+
+    pub fn set_events(&self, events: Vec<SourceEvent>) {
+        *self.events.lock().unwrap() = events;
     }
 
     pub fn set_error(&self, error: &str) {
@@ -67,13 +75,20 @@ impl Source for TestSource {
         "symbol:science".to_string()
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
-        self.result
+        let items = self
+            .result
             .lock()
             .unwrap()
             .clone()
-            .map_err(SourceError::Message)
+            .map_err(SourceError::Message)?;
+        let events = self.events.lock().unwrap().clone();
+        Ok(items
+            .into_iter()
+            .map(SourceEntry::Item)
+            .chain(events.into_iter().map(SourceEntry::Event))
+            .collect())
     }
 
     /// Records the action and, like completing a task, removes the item.

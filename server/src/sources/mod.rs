@@ -1,9 +1,10 @@
 //! The source API contract.
 //!
-//! A source is anything that can produce a list of items for the dashboard.
-//! Each configured source is polled periodically by the scheduler which calls
-//! [`Source::fetch`] and stores the result, replacing whatever items the source
-//! previously returned.
+//! A source is anything that can produce a list of items, or calendar events
+//! for the agenda, for the dashboard. Each configured source is polled
+//! periodically by the scheduler which calls [`Source::fetch`] and stores the
+//! result, replacing whatever items and events the source previously
+//! returned.
 //!
 //! Sources are configured at runtime through the settings UI. Settings common
 //! to all sources (name, context) are handled by the
@@ -34,6 +35,7 @@ use crate::due::DueFrom;
 pub mod bugzilla;
 pub mod github;
 pub mod gmail;
+mod google_calendar;
 pub mod google_tasks;
 pub mod phabricator;
 pub mod references;
@@ -217,6 +219,157 @@ pub struct SourceItem {
     pub editable_description: Option<String>,
 }
 
+/// What a source fetches: items for the dashboard's list, or events for its
+/// agenda.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceEntry {
+    Item(SourceItem),
+    Event(SourceEvent),
+}
+
+impl From<SourceItem> for SourceEntry {
+    fn from(item: SourceItem) -> Self {
+        SourceEntry::Item(item)
+    }
+}
+
+impl From<SourceEvent> for SourceEntry {
+    fn from(event: SourceEvent) -> Self {
+        SourceEntry::Event(event)
+    }
+}
+
+/// A calendar event produced by a source, shown in the dashboard's agenda.
+/// Events aren't items: they have no groups, snoozes or dates to change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceEvent {
+    /// Identifier, unique within the source and stable across fetches. Each
+    /// occurrence of a recurring event has its own.
+    pub id: String,
+    pub title: String,
+    /// Where to view the event.
+    pub url: String,
+    /// What the dashboard links to instead of `url`, if anything, e.g. `url`
+    /// through Google's account chooser.
+    #[serde(default)]
+    pub link: Option<String>,
+    /// A CSS colour, e.g. `#7986cb`.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// The iCalendar UID, shared by the copies of an event in several
+    /// calendars (and by every occurrence of a recurring event).
+    #[serde(default)]
+    pub ical_uid: Option<String>,
+    /// The user's answer to the invitation.
+    #[serde(default)]
+    pub response: EventResponse,
+    /// When the event happens: `all_day`, `start` and `end` in JSON.
+    #[serde(flatten)]
+    pub time: EventTime,
+}
+
+/// The user's answer to an event's invitation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventResponse {
+    Accepted,
+    Tentative,
+    /// Invited but not answered yet.
+    Unanswered,
+    Declined,
+    /// The user isn't an attendee, e.g. of their own event without guests.
+    #[default]
+    None,
+}
+
+impl EventResponse {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventResponse::Accepted => "accepted",
+            EventResponse::Tentative => "tentative",
+            EventResponse::Unanswered => "unanswered",
+            EventResponse::Declined => "declined",
+            EventResponse::None => "none",
+        }
+    }
+
+    pub fn parse(response: &str) -> Option<Self> {
+        match response {
+            "accepted" => Some(EventResponse::Accepted),
+            "tentative" => Some(EventResponse::Tentative),
+            "unanswered" => Some(EventResponse::Unanswered),
+            "declined" => Some(EventResponse::Declined),
+            "none" => Some(EventResponse::None),
+            _ => None,
+        }
+    }
+}
+
+/// When an event happens.
+///
+/// In JSON it's `all_day` with `start` and `end`: instants (RFC 3339) for
+/// timed events, `YYYY-MM-DD` dates for all-day ones, whose `end` is the day
+/// after their last, as Google gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "EventTimeRepr", try_from = "EventTimeRepr")]
+pub enum EventTime {
+    Timed {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+    /// `end` is exclusive.
+    AllDay { start: NaiveDate, end: NaiveDate },
+}
+
+#[derive(Serialize, Deserialize)]
+struct EventTimeRepr {
+    #[serde(default)]
+    all_day: bool,
+    start: String,
+    end: String,
+}
+
+impl From<EventTime> for EventTimeRepr {
+    fn from(time: EventTime) -> Self {
+        match time {
+            EventTime::Timed { start, end } => Self {
+                all_day: false,
+                start: start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                end: end.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            },
+            EventTime::AllDay { start, end } => Self {
+                all_day: true,
+                start: start.to_string(),
+                end: end.to_string(),
+            },
+        }
+    }
+}
+
+impl TryFrom<EventTimeRepr> for EventTime {
+    type Error = String;
+
+    fn try_from(repr: EventTimeRepr) -> Result<Self, String> {
+        if repr.all_day {
+            let date = |s: &str| s.parse::<NaiveDate>().map_err(|e| format!("{e}: `{s}`"));
+            Ok(EventTime::AllDay {
+                start: date(&repr.start)?,
+                end: date(&repr.end)?,
+            })
+        } else {
+            let time = |s: &str| {
+                DateTime::parse_from_rfc3339(s)
+                    .map(|t| t.to_utc())
+                    .map_err(|e| format!("{e}: `{s}`"))
+            };
+            Ok(EventTime::Timed {
+                start: time(&repr.start)?,
+                end: time(&repr.end)?,
+            })
+        }
+    }
+}
+
 /// Something that can be done to an item directly from the dashboard.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuickAction {
@@ -259,8 +412,8 @@ pub trait Source: Send + Sync {
         None
     }
 
-    /// Fetches the current complete list of items.
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError>;
+    /// Fetches the current complete list of items and events.
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError>;
 
     /// Performs one of an item's quick actions. The source is refreshed
     /// afterwards.
@@ -388,6 +541,9 @@ pub enum FieldKind {
     Account,
     /// One of the options returned by the source type's options function.
     Select,
+    /// On or off, stored as a JSON boolean. Missing means off, so it's never
+    /// required.
+    Checkbox,
 }
 
 /// A setting specific to a source type.
@@ -459,6 +615,9 @@ pub struct SourceType {
     pub requested: Option<&'static str>,
     /// Whether items have a `created` time.
     pub has_created: bool,
+    /// Whether sources only produce events, so default due dates have
+    /// nothing to apply to.
+    pub events_only: bool,
     pub capabilities: Capabilities,
     build: Arc<BuildFn>,
     options: Option<Arc<OptionsFn>>,
@@ -483,6 +642,7 @@ impl SourceType {
             scopes: Vec::new(),
             requested: None,
             has_created: true,
+            events_only: false,
             capabilities: Capabilities::default(),
             build: Arc::new(build),
             options: None,
@@ -509,6 +669,12 @@ impl SourceType {
     /// Items don't have a `created` time.
     pub fn without_created(mut self) -> Self {
         self.has_created = false;
+        self
+    }
+
+    /// Sources only produce events, not items.
+    pub fn events_only(mut self) -> Self {
+        self.events_only = true;
         self
     }
 
@@ -584,7 +750,11 @@ impl SourceType {
         config: &Value,
         context: &SourceContext,
     ) -> anyhow::Result<Arc<dyn Source>> {
-        for field in self.fields.iter().filter(|f| f.required) {
+        for field in self
+            .fields
+            .iter()
+            .filter(|f| f.required && f.kind != FieldKind::Checkbox)
+        {
             let present = match config.get(field.key) {
                 Some(Value::String(s)) => !s.trim().is_empty(),
                 Some(Value::Null) | None => false,
@@ -650,6 +820,7 @@ impl Registry {
         let mut registry = Self::default();
         registry.register(github::source_type());
         registry.register(google_tasks::source_type());
+        registry.register(google_calendar::source_type());
         registry.register(gmail::source_type());
         registry.register(phabricator::source_type());
         registry.register(bugzilla::source_type());
@@ -742,6 +913,87 @@ mod tests {
         let err = t.build(&json!({ "query": "q" }), &cx).err().unwrap();
         assert_eq!(err.to_string(), "Token is required");
         assert!(t.build(&json!({ "query": "q", "token": "x" }), &cx).is_ok());
+    }
+
+    #[tokio::test]
+    async fn checkboxes_are_never_required() {
+        let mut t = test_type();
+        t.fields.push(Field {
+            key: "flag",
+            label: "Flag",
+            kind: FieldKind::Checkbox,
+            required: true,
+            placeholder: None,
+            help: None,
+            provider: None,
+            shown_when: None,
+        });
+        let cx = context();
+        assert!(t.build(&json!({ "query": "q", "token": "x" }), &cx).is_ok());
+        assert!(
+            t.build(&json!({ "query": "q", "token": "x", "flag": false }), &cx)
+                .is_ok()
+        );
+        assert_eq!(json!(FieldKind::Checkbox), json!("checkbox"));
+    }
+
+    #[test]
+    fn types_can_be_events_only() {
+        assert!(!test_type().events_only);
+        assert!(test_type().events_only().events_only);
+    }
+
+    #[test]
+    fn event_times_serialize_with_all_day() {
+        let event = |time| SourceEvent {
+            id: "e".into(),
+            title: "E".into(),
+            url: "https://example.com/e".into(),
+            link: None,
+            color: None,
+            ical_uid: None,
+            response: EventResponse::Unanswered,
+            time,
+        };
+        let start = DateTime::parse_from_rfc3339("2026-01-05T09:00:00+01:00")
+            .unwrap()
+            .to_utc();
+        let timed = event(EventTime::Timed {
+            start,
+            end: start + chrono::Duration::hours(1),
+        });
+        let value = json!(timed);
+        assert_eq!(value["all_day"], false);
+        assert_eq!(value["start"], "2026-01-05T08:00:00Z");
+        assert_eq!(value["end"], "2026-01-05T09:00:00Z");
+        assert_eq!(value["response"], "unanswered");
+        assert_eq!(serde_json::from_value::<SourceEvent>(value).unwrap(), timed);
+
+        let day = |d| NaiveDate::from_ymd_opt(2026, 1, d).unwrap();
+        let all_day = event(EventTime::AllDay {
+            start: day(5),
+            end: day(6),
+        });
+        let value = json!(all_day);
+        assert_eq!(value["all_day"], true);
+        assert_eq!(value["start"], "2026-01-05");
+        assert_eq!(value["end"], "2026-01-06");
+        assert_eq!(
+            serde_json::from_value::<SourceEvent>(value).unwrap(),
+            all_day
+        );
+
+        // `all_day` and `response` can be left out, e.g. in a stub's config.
+        let parsed: SourceEvent = serde_json::from_value(json!({
+            "id": "e",
+            "title": "E",
+            "url": "https://example.com/e",
+            "start": "2026-01-05T08:00:00Z",
+            "end": "2026-01-05T09:00:00Z",
+        }))
+        .unwrap();
+        assert_eq!(parsed.response, EventResponse::None);
+        assert!(matches!(parsed.time, EventTime::Timed { .. }));
     }
 
     #[tokio::test]

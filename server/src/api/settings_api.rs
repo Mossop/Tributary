@@ -153,6 +153,9 @@ pub struct SourceTypeInfo {
     fields: Vec<Field>,
     /// The times a default due date can count from, the default first.
     due_from: Vec<FieldOption>,
+    /// Sources only produce events for the agenda, so default due dates
+    /// don't apply.
+    events_only: bool,
 }
 
 pub async fn list_source_types(State(ws): State<AppState>) -> Json<Vec<SourceTypeInfo>> {
@@ -172,6 +175,7 @@ pub async fn list_source_types(State(ws): State<AppState>) -> Json<Vec<SourceTyp
                         label: label.to_string(),
                     })
                     .collect(),
+                events_only: t.events_only,
             })
             .collect(),
     )

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "./api.ts";
-import { makeGroup, makeItem, mockFetch } from "./test-helpers.ts";
+import { makeEvent, makeGroup, makeItem, mockFetch } from "./test-helpers.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -64,6 +64,15 @@ describe("api", () => {
     expect(await api.getItems("work")).toEqual(groups);
     expect(calls).toEqual([
       { method: "GET", url: "/api/contexts/work/items", body: undefined },
+    ]);
+  });
+
+  it("fetches a context's agenda", async () => {
+    let events = [makeEvent(new Date(), new Date())];
+    let calls = mockFetch({ "GET /api/contexts/a%20b/agenda": events });
+    expect(await api.getAgenda("a b")).toEqual(events);
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/contexts/a%20b/agenda",
     ]);
   });
 

@@ -55,8 +55,9 @@ export interface Field {
   key: string;
   label: string;
   /** `account` holds the id of an account with `provider`; `select` holds
-   * one of the options from `getFieldOptions`. */
-  kind: "text" | "url" | "secret" | "account" | "select";
+   * one of the options from `getFieldOptions`; `checkbox` holds a
+   * boolean, false when missing. */
+  kind: "text" | "url" | "secret" | "account" | "select" | "checkbox";
   required: boolean;
   placeholder: string | null;
   help: string | null;
@@ -112,6 +113,9 @@ export interface SourceType {
   fields: Field[];
   /** The times a default due date can count from, the default first. */
   due_from: FieldOption[];
+  /** Its sources only give events for the agenda, not items, so default
+   * due dates don't apply. */
+  events_only: boolean;
 }
 
 /** A due date given to a source's items that don't have one. */
@@ -197,6 +201,27 @@ export interface Group {
   snoozed_forever: boolean;
 }
 
+/** A calendar event in a context's agenda. */
+export interface AgendaEvent {
+  source_id: string;
+  /** Unique within its source. */
+  id: string;
+  title: string;
+  url: string;
+  /** What to link to instead of `url`, if anything. */
+  link: string | null;
+  /** Its colour, e.g. "#9fe1e7". */
+  color: string | null;
+  ical_uid: string | null;
+  /** The user's answer to the invitation; declined events aren't listed. */
+  response: "accepted" | "tentative" | "unanswered" | "none";
+  all_day: boolean;
+  /** For timed events an instant; for all-day events a date "YYYY-MM-DD". */
+  start: string;
+  /** Like `start`. For all-day events the day after the last day. */
+  end: string;
+}
+
 /** Something an item is about, e.g. bug 123. */
 export interface Reference {
   source: string;
@@ -274,6 +299,11 @@ export function getItems(context: string) {
 
 export function getSnoozed(context: string) {
   return request<Group[]>("GET", `${contextPath(context)}/snoozed`);
+}
+
+/** Today's and tomorrow's events in a context's calendars, by start. */
+export function getAgenda(context: string) {
+  return request<AgendaEvent[]>("GET", `${contextPath(context)}/agenda`);
 }
 
 /**

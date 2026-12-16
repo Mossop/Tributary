@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Field, FieldKind, ITEM_REQUESTS, ItemKind, QuickAction, Source, SourceContext, SourceError,
-    SourceItem, SourceType, SummarizableString, references,
+    Field, FieldKind, ITEM_REQUESTS, ItemKind, QuickAction, Source, SourceContext, SourceEntry,
+    SourceError, SourceItem, SourceType, SummarizableString, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -480,10 +480,12 @@ impl Source for GmailSource {
         Some(&self.account)
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
-        self.items()
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let items = self
+            .items()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(items.into_iter().map(SourceEntry::Item).collect())
     }
 
     async fn perform(&self, item_id: &str, action: &str) -> Result<(), SourceError> {

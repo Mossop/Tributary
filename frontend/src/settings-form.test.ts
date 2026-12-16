@@ -21,6 +21,7 @@ let github: SourceType = {
   id: "github",
   name: "GitHub search",
   due_from: [{ value: "modified", label: "Last modified" }],
+  events_only: false,
   fields: [
     {
       key: "query",
@@ -147,17 +148,66 @@ describe("sourceSettings", () => {
   });
 });
 
+describe("checkbox fields", () => {
+  let calendar: SourceType = {
+    id: "google-calendar",
+    name: "Google Calendar",
+    due_from: [{ value: "modified", label: "Last modified" }],
+    events_only: true,
+    fields: [
+      {
+        key: "all_day",
+        label: "Show all-day events",
+        kind: "checkbox",
+        required: false,
+        placeholder: null,
+        help: null,
+        provider: null,
+        shown_when: null,
+      },
+    ],
+  };
+
+  it("keeps a stored checkbox as a boolean", () => {
+    let source = makeSource({
+      type: "google-calendar",
+      config: { all_day: true },
+    });
+    let values = initialValues(source, null);
+    expect(values.fields).toEqual({ all_day: true });
+    expect(sourceSettings(calendar, values, false).config).toEqual({
+      all_day: true,
+    });
+  });
+
+  it("sends an unticked checkbox as false", () => {
+    let values = initialValues(null, "work");
+    expect(sourceSettings(calendar, values, true).config).toEqual({
+      all_day: false,
+    });
+  });
+
+  it("sends no default due date for types only giving events", () => {
+    let values = { ...initialValues(null, "work"), dueFrom: "modified" };
+    let settings = sourceSettings(calendar, values, true);
+    expect(settings.type).toBe("google-calendar");
+    expect("default_due" in settings).toBe(false);
+  });
+});
+
 let githubType: SourceType = {
   id: "github",
   name: "GitHub",
   fields: [],
   due_from: [],
+  events_only: false,
 };
 
 let tasks: SourceType = {
   id: "google-tasks",
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
+  events_only: false,
   fields: [
     {
       key: "account",

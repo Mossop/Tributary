@@ -18,6 +18,8 @@ use tributary::{accounts, db};
 const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
+const CALENDAR_SCOPES: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly \
+                               https://www.googleapis.com/auth/calendar.events.readonly";
 
 async fn google_app(google: &MockServer) -> TestApp {
     google_app_at(google, Some("http://dash.test")).await
@@ -115,7 +117,7 @@ async fn mock_consent(google: &MockServer, scopes: &str) {
 async fn connect(app: &TestApp, google: &MockServer) -> String {
     mock_consent(
         google,
-        &format!("openid email {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}"),
+        &format!("openid email {CALENDAR_SCOPES} {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}"),
     )
     .await;
     let consent = redirect(app, "/api/accounts/google/connect").await;
@@ -237,7 +239,10 @@ async fn connect_redirects_to_google() {
     );
     assert_eq!(
         query(&consent, "scope").as_deref(),
-        Some(format!("openid email {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}").as_str())
+        Some(
+            format!("openid email {CALENDAR_SCOPES} {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}")
+                .as_str()
+        )
     );
     assert!(query(&consent, "state").is_some());
 }

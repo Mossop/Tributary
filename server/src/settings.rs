@@ -231,12 +231,13 @@ pub async fn get_source(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Sour
     Ok(row.map(SourceRecord::from))
 }
 
-/// Ids of the sources in a context.
+/// Ids of the sources in a context, by name.
 pub async fn context_source_ids(pool: &SqlitePool, context: &str) -> sqlx::Result<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM sources WHERE context_id = ?1")
-        .bind(context)
-        .fetch_all(pool)
-        .await?;
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT id FROM sources WHERE context_id = ?1 ORDER BY name, id")
+            .bind(context)
+            .fetch_all(pool)
+            .await?;
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
@@ -270,13 +271,14 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     Ok(())
 }
 
-/// Deletes a source along with its items and its status, then groups the
+/// Deletes a source along with its items, events and status, then groups the
 /// remaining items again, deleting the groups (and their state) only its
 /// items were in.
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     for query in [
         "DELETE FROM items WHERE source_id = ?1",
+        "DELETE FROM agenda_events WHERE source_id = ?1",
         "DELETE FROM source_status WHERE source_id = ?1",
     ] {
         sqlx::query(query).bind(id).execute(&mut *tx).await?;

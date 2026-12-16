@@ -22,8 +22,9 @@ export interface SourceFormValues {
   /** The id of the context the source is shown in; blank if none is
    * chosen. */
   context: string;
-  /** Type specific settings by field key, as entered. */
-  fields: Record<string, string>;
+  /** Type specific settings by field key, as entered: booleans for
+   * checkboxes, else strings. */
+  fields: Record<string, string | boolean>;
   /** What the default due date counts from, one of the type's `due_from`
    * values; blank for no default due date. */
   dueFrom: string;
@@ -47,9 +48,10 @@ export function initialValues(
       dueFrom: "",
     };
   }
-  let fields: Record<string, string> = {};
+  let fields: Record<string, string | boolean> = {};
   for (let [key, value] of Object.entries(source.config)) {
-    fields[key] = value == null ? "" : String(value);
+    fields[key] =
+      typeof value == "boolean" ? value : value == null ? "" : String(value);
   }
   return {
     name: source.name,
@@ -70,7 +72,8 @@ export function isShown(field: Field, values: SourceFormValues): boolean {
 /**
  * Builds the settings to send to the server. Empty optional fields and
  * fields that aren't shown are omitted, and so are empty secrets so that
- * the saved value is kept.
+ * the saved value is kept. Checkboxes are sent as booleans. Types whose
+ * sources only give events get no default due date.
  */
 export function sourceSettings(
   type: SourceType,
@@ -79,7 +82,11 @@ export function sourceSettings(
 ): SourceSettings {
   let config: Record<string, unknown> = {};
   for (let field of type.fields.filter((f) => isShown(f, values))) {
-    let value = (values.fields[field.key] ?? "").trim();
+    if (field.kind == "checkbox") {
+      config[field.key] = values.fields[field.key] === true;
+      continue;
+    }
+    let value = String(values.fields[field.key] ?? "").trim();
     if (value != "") {
       config[field.key] = value;
     }
@@ -89,6 +96,12 @@ export function sourceSettings(
     context: values.context,
     config,
   };
+  if (creating) {
+    settings.type = type.id;
+  }
+  if (type.events_only) {
+    return settings;
+  }
   // Anything that isn't a whole number (including nothing) is sent as 0 so
   // the server explains the allowed range.
   let days = values.dueDays.trim();
@@ -101,9 +114,6 @@ export function sourceSettings(
           business_days: values.businessDays,
           from: values.dueFrom,
         };
-  if (creating) {
-    settings.type = type.id;
-  }
   return settings;
 }
 

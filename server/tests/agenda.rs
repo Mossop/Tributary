@@ -1,0 +1,225 @@
+//! The agenda: events from a context's sources.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use chrono::{Duration, TimeZone, Utc};
+use serde_json::{Value, json};
+
+use common::{TestApp, date, item, start};
+use tributary::sources::{EventResponse, EventTime, SourceEvent};
+
+/// An event starting `hour` hours into 5 January 2026, for an hour.
+fn event(id: &str, hour: i64) -> SourceEvent {
+    let start = Utc.with_ymd_and_hms(2026, 1, 5, 0, 0, 0).unwrap() + Duration::hours(hour);
+    SourceEvent {
+        id: id.to_string(),
+        title: format!("Event {id}"),
+        url: format!("https://calendar.example/{id}"),
+        link: None,
+        color: None,
+        ical_uid: None,
+        response: EventResponse::None,
+        time: EventTime::Timed {
+            start,
+            end: start + Duration::hours(1),
+        },
+    }
+}
+
+/// A copy of an occurrence: `uid` names the event.
+fn copy(id: &str, uid: &str, hour: i64, response: EventResponse) -> SourceEvent {
+    SourceEvent {
+        ical_uid: Some(uid.to_string()),
+        response,
+        ..event(id, hour)
+    }
+}
+
+async fn agenda(app: &TestApp, context: &str) -> Value {
+    app.get(&format!("/api/contexts/{context}/agenda")).await
+}
+
+/// `source key/event id` of each event in a context's agenda.
+async fn agenda_ids(app: &TestApp, context: &str) -> Vec<String> {
+    agenda(app, context)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let source = e["source_id"].as_str().unwrap();
+            let key = ["a", "b", "c"]
+                .into_iter()
+                .find(|key| app.source_exists(key) && app.id(key) == source)
+                .unwrap_or(source);
+            format!("{key}/{}", e["id"].as_str().unwrap())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn lists_a_contexts_events_by_start() {
+    let app = start().await;
+    app.add_context("other").await;
+    app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.add_source("c", "other").await;
+    app.source("a").set_events(vec![
+        event("late", 15),
+        SourceEvent {
+            time: EventTime::AllDay {
+                start: date(5),
+                end: date(6),
+            },
+            ..event("all-day", 0)
+        },
+    ]);
+    app.source("b").set_events(vec![event("early", 9)]);
+    // Items and events can come from the same source.
+    app.source("b").set_items(vec![item("task", 1, None)]);
+    app.source("c").set_events(vec![event("elsewhere", 10)]);
+    app.refresh("default").await;
+    app.refresh("other").await;
+
+    assert_eq!(
+        agenda_ids(&app, "default").await,
+        ["a/all-day", "b/early", "a/late"]
+    );
+    assert_eq!(agenda_ids(&app, "other").await, ["c/elsewhere"]);
+    // Events aren't items.
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["b/task"]);
+
+    let events = agenda(&app, "default").await;
+    assert_eq!(
+        events[0],
+        json!({
+            "source_id": app.id("a"),
+            "id": "all-day",
+            "title": "Event all-day",
+            "url": "https://calendar.example/all-day",
+            "link": null,
+            "color": null,
+            "ical_uid": null,
+            "response": "none",
+            "all_day": true,
+            "start": "2026-01-05",
+            "end": "2026-01-06",
+        })
+    );
+    assert_eq!(events[1]["all_day"], false);
+    assert_eq!(events[1]["start"], "2026-01-05T09:00:00Z");
+    assert_eq!(events[1]["end"], "2026-01-05T10:00:00Z");
+}
+
+#[tokio::test]
+async fn lists_copies_of_an_occurrence_once() {
+    let app = start().await;
+    // Sources are in order of name: "Source a", then "Source b".
+    app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.source("a").set_events(vec![
+        // Not an attendee in a's copy.
+        copy("standup", "standup@x", 9, EventResponse::None),
+        copy("shared", "shared@x", 11, EventResponse::None),
+        // Occurrences of a recurring event share their uid.
+        copy("weekly-1", "weekly@x", 12, EventResponse::Accepted),
+        copy("weekly-2", "weekly@x", 12 + 24 * 7, EventResponse::Accepted),
+        // Without a uid, nothing's a copy.
+        event("plain", 13),
+    ]);
+    app.source("b").set_events(vec![
+        copy("standup-b", "standup@x", 9, EventResponse::Tentative),
+        copy("shared-b", "shared@x", 11, EventResponse::None),
+        event("plain", 13),
+    ]);
+    app.refresh("default").await;
+
+    assert_eq!(
+        agenda_ids(&app, "default").await,
+        [
+            // The copy the user is an attendee of.
+            "b/standup-b",
+            // Else the first source's.
+            "a/shared",
+            "a/weekly-1",
+            "a/plain",
+            "b/plain",
+            "a/weekly-2",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn leaves_out_declined_occurrences() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.source("a").set_events(vec![
+        copy("review", "review@x", 9, EventResponse::Accepted),
+        copy("lunch", "lunch@x", 12, EventResponse::Declined),
+        copy("weekly-1", "weekly@x", 14, EventResponse::Declined),
+        copy("weekly-2", "weekly@x", 14 + 24, EventResponse::Accepted),
+    ]);
+    // Declined in another calendar's copy.
+    app.source("b").set_events(vec![copy(
+        "review-b",
+        "review@x",
+        9,
+        EventResponse::Declined,
+    )]);
+    app.refresh("default").await;
+    // Only the occurrence declined is left out.
+    assert_eq!(agenda_ids(&app, "default").await, ["a/weekly-2"]);
+}
+
+#[tokio::test]
+async fn deleting_a_source_deletes_its_events() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.source("a").set_events(vec![event("one", 9)]);
+    app.source("b").set_events(vec![event("two", 10)]);
+    app.refresh("default").await;
+    assert_eq!(agenda_ids(&app, "default").await, ["a/one", "b/two"]);
+
+    let (status, _) = app
+        .request(Method::DELETE, &format!("/api/sources/{a}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(agenda_ids(&app, "default").await, ["b/two"]);
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agenda_events WHERE source_id = ?1")
+        .bind(&a)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[tokio::test]
+async fn fetches_replace_events_and_failures_keep_them() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![event("one", 9), event("two", 10)]);
+    app.refresh("default").await;
+    assert_eq!(agenda_ids(&app, "default").await, ["a/one", "a/two"]);
+
+    app.source("a").set_events(vec![event("two", 10)]);
+    app.refresh("default").await;
+    assert_eq!(agenda_ids(&app, "default").await, ["a/two"]);
+
+    app.source("a").set_error("calendar unavailable");
+    app.refresh("default").await;
+    assert_eq!(agenda_ids(&app, "default").await, ["a/two"]);
+}
+
+#[tokio::test]
+async fn unknown_contexts_have_no_agenda() {
+    let app = start().await;
+    let (status, body) = app
+        .request(Method::GET, "/api/contexts/nope/agenda", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({ "error": "unknown context `nope`" }));
+}

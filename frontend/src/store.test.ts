@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, AccountProvider, Context, SourceType } from "./api.ts";
 import { type Route, contextSettings } from "./route.ts";
 import { type EventSourceLike, Store } from "./store.ts";
-import { makeGroup, makeItem, makeSource, mockFetch } from "./test-helpers.ts";
+import {
+  makeEvent,
+  makeGroup,
+  makeItem,
+  makeSource,
+  mockFetch,
+} from "./test-helpers.ts";
 
 let contexts: Context[] = [
   {
@@ -23,7 +29,13 @@ let contexts: Context[] = [
 ];
 
 let sourceTypes: SourceType[] = [
-  { id: "github", name: "GitHub search", fields: [], due_from: [] },
+  {
+    id: "github",
+    name: "GitHub search",
+    fields: [],
+    due_from: [],
+    events_only: false,
+  },
 ];
 
 let accounts: Account[] = [
@@ -83,6 +95,8 @@ function routes(extra: Record<string, unknown> = {}) {
       makeGroup({ id: 2, snoozed_forever: true }),
     ],
     "GET /api/contexts/home/items": [],
+    "GET /api/contexts/work/agenda": [],
+    "GET /api/contexts/home/agenda": [],
     ...extra,
   });
 }
@@ -115,6 +129,31 @@ describe("Store", () => {
     expect(requests).toContain("POST /api/contexts/work/refresh?if_stale=true");
   });
 
+  it("loads the context's agenda with its items", async () => {
+    let event = makeEvent(new Date(2026, 0, 14, 9), new Date(2026, 0, 14, 10));
+    routes({ "GET /api/contexts/work/agenda": [event] });
+    await store.start(work);
+    expect(store.state.agenda).toEqual([event]);
+  });
+
+  it("reports a failed agenda load", async () => {
+    routes({
+      "GET /api/contexts/work/agenda": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.start(work);
+    expect(store.state.error).toBe("database error");
+  });
+
+  it("doesn't load the agenda for the snoozed view", async () => {
+    let calls = routes();
+    await store.start({ view: "snoozed", context: "work" });
+    expect(calls.map((c) => c.url)).not.toContain("/api/contexts/work/agenda");
+    expect(store.state.agenda).toEqual([]);
+  });
+
   it("loads snoozed items", async () => {
     routes();
     await store.start({ view: "snoozed", context: "work" });
@@ -135,7 +174,11 @@ describe("Store", () => {
     events.emit({ type: "source-updated", source_id: "gh" });
     await vi.waitFor(() =>
       expect(calls.map((c) => c.url)).toEqual(
-        expect.arrayContaining(["/api/sources", "/api/contexts/work/items"]),
+        expect.arrayContaining([
+          "/api/sources",
+          "/api/contexts/work/items",
+          "/api/contexts/work/agenda",
+        ]),
       ),
     );
   });
@@ -160,6 +203,7 @@ describe("Store", () => {
       expect(calls.map((c) => c.url)).toEqual([
         "/api/contexts/work/items",
         "/api/contexts/work/snoozed",
+        "/api/contexts/work/agenda",
       ]),
     );
   });
@@ -179,6 +223,7 @@ describe("Store", () => {
       "POST /api/items/gh/inbox%2Ft1/actions/complete",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
+      "GET /api/contexts/work/agenda",
     ]);
   });
 
@@ -369,6 +414,7 @@ describe("Store", () => {
       "PUT /api/groups/1/snooze",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
+      "GET /api/contexts/work/agenda",
     ]);
   });
 
@@ -383,9 +429,11 @@ describe("Store", () => {
       "POST /api/groups/1/join",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
+      "GET /api/contexts/work/agenda",
       "DELETE /api/items/gh/owner%2Frepo%231/group",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
+      "GET /api/contexts/work/agenda",
     ]);
   });
 
@@ -450,6 +498,7 @@ describe("Store", () => {
     id: "google-tasks",
     name: "Google Tasks",
     due_from: [],
+    events_only: false,
     fields: [
       {
         key: "account",

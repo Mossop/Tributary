@@ -1,0 +1,46 @@
+# Calendar events for the demo's two stub calendars, `work` and `team`, for
+# the agenda. Today's are placed around now (some over, one happening now,
+# some to come), tomorrow's at fixed local times. "Planning review" is in
+# both calendars (the same `ical_uid` and start), so it's listed once, and
+# "Vendor call" is declined, so it isn't listed.
+
+# Seconds the local time zone is ahead of UTC.
+def offset: (now | localtime | mktime) - (now | gmtime | mktime);
+# Local midnight today, as epoch seconds.
+def midnight: ((now + offset) / 86400 | floor) * 86400 - offset;
+# `hours` from now, rounded down to a quarter of an hour.
+def from_now(hours): ((now + hours * 3600) / 900 | floor) * 900 | todate;
+# `hours` into tomorrow, local time.
+def tomorrow(hours): midnight + 86400 + hours * 3600 | todate;
+# The local date `days` from today.
+def day(days): midnight + days * 86400 + 43200 | strflocaltime("%Y-%m-%d");
+def link(id): "https://calendar.google.com/calendar/event?eid=\(id)";
+def timed(id; title; from; to; color; response):
+  {id: id, title: title, url: link(id), color: color, ical_uid: "\(id)@google.com",
+   response: response, all_day: false, start: from, end: to};
+def all_day(id; title; days; color):
+  {id: id, title: title, url: link(id), color: color, ical_uid: "\(id)@google.com",
+   response: "none", all_day: true, start: day(days), end: day(days + 1)};
+
+{
+  work: [
+    timed("standup"; "Team standup"; from_now(-3); from_now(-2.75); "#7986cb"; "accepted"),
+    timed("one-on-one"; "1:1 with Alice"; from_now(-1.5); from_now(-1); "#33b679"; "accepted"),
+    timed("deep-dive"; "Scheduler deep dive"; from_now(-0.5); from_now(0.5); "#039be5"; "accepted"),
+    timed("planning"; "Planning review"; from_now(1); from_now(2); "#7986cb"; "accepted"),
+    timed("interview"; "Interview: frontend engineer"; from_now(1.5); from_now(2.5); "#e67c73"; "unanswered"),
+    timed("vendor"; "Vendor call"; from_now(3); from_now(3.5); "#f6bf26"; "declined"),
+    timed("retro"; "Sprint retro"; from_now(4); from_now(5); "#8e24aa"; "tentative"),
+    timed("tomorrow-standup"; "Team standup"; tomorrow(9.5); tomorrow(9.75); "#7986cb"; "accepted"),
+    timed("design"; "Design review: agenda"; tomorrow(11); tomorrow(12); "#039be5"; "unanswered"),
+    timed("lunch"; "Lunch with Bob"; tomorrow(12.5); tomorrow(13.5); null; "none"),
+    all_day("release"; "Release day"; 0; "#f4511e"),
+    all_day("offsite"; "Team offsite"; 1; "#33b679")
+  ],
+  team: [
+    # The same occurrence as work's, which the user is an attendee of.
+    timed("planning"; "Planning review"; from_now(1); from_now(2); "#e67c73"; "none"),
+    timed("all-hands"; "All hands"; tomorrow(16); tomorrow(17); "#f6bf26"; "accepted"),
+    all_day("holiday"; "Alice on holiday"; 0; "#e67c73")
+  ]
+}

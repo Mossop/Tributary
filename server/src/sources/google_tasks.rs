@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceContext,
-    SourceError, SourceItem, SourceType, references,
+    SourceEntry, SourceError, SourceItem, SourceType, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -653,10 +653,12 @@ impl Source for GoogleTasksSource {
         Some(&self.client.account)
     }
 
-    async fn fetch(&self) -> Result<Vec<SourceItem>, SourceError> {
-        self.items()
+    async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
+        let items = self
+            .items()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(items.into_iter().map(SourceEntry::Item).collect())
     }
 
     async fn perform(&self, item_id: &str, action: &str) -> Result<(), SourceError> {
