@@ -301,8 +301,9 @@ and the source has no default due date.
 - Events are coloured with their own colour, else their calendar's.
 - An event with a video call attached (Google Meet, or one added by an
   add-on such as Zoom's) has a Join button while it's in the agenda's Now
-  section. Video call links that are
-  only in the event's location or description aren't taken for its call.
+  section. An event without one attached takes the first link to a video
+  call in its description, else its location, as its call: Zoom, Google
+  Meet, Microsoft Teams and Webex meeting links are recognised.
 - An event has links to its attachments, then to the links in its
   description and location, each once. As with items' links, bugs,
   revisions, GitHub issues and pull requests and Google Drive files are

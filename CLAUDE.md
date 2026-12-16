@@ -206,8 +206,10 @@ Remove what a change makes untrue as well as adding what's new.
     attendee's `responseStatus` (`needsAction` is `unanswered`), `none`
     without one; `conference_url` is the `uri` of `conferenceData`'s first
     `video` entry point (Meet's, or an add-on's such as Zoom's), else
-    `hangoutLink`, and video links only in the location or description
-    aren't taken for it; `references` are `attachments` (`google_drive` by
+    `hangoutLink`, else the first `web` reference found in the
+    description, then location, that `is_video_call` (`VIDEO_CALLS`: hosts,
+    with subdomains, and call links' path prefixes for Zoom, Meet, Teams and
+    Webex); `references` are `attachments` (`google_drive` by
     `fileId`, else `in_text` of `fileUrl`; their titles and icons are
     ignored, so an attached Doc and a link to it are one reference, named
     by the Drive lookup), then `in_text` of the HTML `description`, then of

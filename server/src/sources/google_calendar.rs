@@ -29,6 +29,16 @@ const CALENDAR_LIST_SCOPE: &str = "https://www.googleapis.com/auth/calendar.cale
 const EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
 /// Event types that aren't shown: they're more status than event.
 const HIDDEN_TYPES: &[&str] = &["workingLocation", "outOfOffice", "focusTime"];
+/// Links that join video calls, for events whose call is only linked to in
+/// their description or location: a host (also matching its subdomains)
+/// and the path prefixes of its call links.
+const VIDEO_CALLS: &[(&str, &[&str])] = &[
+    ("zoom.us", &["/j/", "/my/", "/w/"]),
+    ("meet.google.com", &["/"]),
+    ("teams.microsoft.com", &["/l/meetup-join/", "/meet/"]),
+    ("teams.live.com", &["/meet/"]),
+    ("webex.com", &["/meet/", "/join/", "/wbxmjs/joinservice/"]),
+];
 
 #[derive(Debug, Clone, Deserialize)]
 struct GoogleCalendarConfig {
@@ -286,6 +296,14 @@ impl Event {
         for text in [&self.description, &self.location].into_iter().flatten() {
             found.extend(references::in_text(text));
         }
+        // Without a conference, the first link to a video call is its call.
+        let conference_url = conference_url.or_else(|| {
+            found
+                .iter()
+                .filter(|reference| reference.source == "web")
+                .find(|reference| is_video_call(&reference.id))
+                .map(|reference| reference.id.clone())
+        });
         // Not the event's own page or its video call, which the agenda links
         // to already. Compared as `web` references have them, normalised.
         let own: Vec<String> = [&conference_url, &self.hangout_link, &self.html_link]
@@ -316,6 +334,21 @@ impl Event {
             time,
         })
     }
+}
+
+/// Whether a `web` reference's URL joins a video call (`VIDEO_CALLS`).
+fn is_video_call(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let host_len = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (host, path) = rest.split_at(host_len);
+    VIDEO_CALLS.iter().any(|(call_host, paths)| {
+        references::is_shortened(host, &[call_host])
+            && paths
+                .iter()
+                .any(|prefix| path.starts_with(prefix) && path.len() > prefix.len())
+    })
 }
 
 /// Calls the Calendar API as an account.

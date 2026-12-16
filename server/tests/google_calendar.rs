@@ -477,20 +477,71 @@ async fn finds_video_calls() {
     phone["conferenceData"] = json!({
         "entryPoints": [{ "entryPointType": "phone", "uri": "tel:+1-555-0100" }],
     });
+    // Calls only linked to, the first in the description or else location.
+    let mut linked = event("linked");
+    linked["description"] = "Agenda: https://example.com/agenda<br>\
+        Join: <a href=\"https://example.zoom.us/j/456?pwd=abc\">Zoom</a> \
+        or https://meet.google.com/abc-defg-hij"
+        .into();
+    linked["location"] = "https://teams.microsoft.com/l/meetup-join/19%3ameeting".into();
+    let mut location = event("location");
+    location["location"] = "https://meet.google.com/abc-defg-hij".into();
+    // A conference beats a linked call.
+    let mut both = event("both");
+    both["hangoutLink"] = "https://meet.google.com/xyz".into();
+    both["description"] = "https://example.zoom.us/j/456".into();
+    // Not links to calls.
+    let mut other = event("other");
+    other["description"] = "https://zoom.us/rec/share/abc https://meet.google.com/ \
+        https://notzoom.us/j/456"
+        .into();
     mock_events(
         &google,
-        vec![meet, zoom, hangout, phone, event("none")],
+        vec![
+            meet,
+            zoom,
+            hangout,
+            phone,
+            event("none"),
+            linked,
+            location,
+            both,
+            other,
+        ],
         vec![],
     )
     .await;
     add_calendar_source(&app, &account, false).await;
     let events = agenda(&app).await;
-    let url = |id: &str| events.iter().find(|e| e["id"] == id).unwrap()["conference_url"].clone();
+    let event = |id: &str| events.iter().find(|e| e["id"] == id).unwrap().clone();
+    let url = |id: &str| event(id)["conference_url"].clone();
     assert_eq!(url("meet"), "https://meet.google.com/abc-defg-hij");
     assert_eq!(url("zoom"), "https://example.zoom.us/j/123");
     assert_eq!(url("hangout"), "https://meet.google.com/xyz");
     assert_eq!(url("phone"), Value::Null);
     assert_eq!(url("none"), Value::Null);
+    assert_eq!(url("linked"), "https://example.zoom.us/j/456?pwd=abc");
+    // The call isn't also a reference; the other links are.
+    let names = |id: &str| {
+        event(id)["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["url"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names("linked"),
+        [
+            "https://example.com/agenda",
+            "https://meet.google.com/abc-defg-hij",
+            "https://teams.microsoft.com/l/meetup-join/19%3ameeting",
+        ]
+    );
+    assert_eq!(url("location"), "https://meet.google.com/abc-defg-hij");
+    assert_eq!(url("both"), "https://meet.google.com/xyz");
+    assert_eq!(names("both"), ["https://example.zoom.us/j/456"]);
+    assert_eq!(url("other"), Value::Null);
 }
 
 /// A Drive file id, as long as real ones.
