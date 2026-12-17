@@ -67,6 +67,25 @@ async fn activity_after_idle_skips_recently_fetched_sources() {
 }
 
 #[tokio::test]
+async fn activity_soon_after_an_idle_fetch_polls_at_active_interval() {
+    // Fetches are stale after 200ms.
+    let app = start_polling("400ms", "1h").await;
+    app.add_source("a", "default").await;
+    wait_for(|| app.source("a").fetches() == 1).await;
+    let fetched = tokio::time::Instant::now();
+    // Let the poll finish storing, so its wait starts while idle.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // Not stale, so nothing is fetched now, but the next fetch is an active
+    // interval after the last rather than an idle one.
+    app.request(Method::POST, "/api/activity", None).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(app.source("a").fetches(), 1);
+    wait_for(|| app.source("a").fetches() >= 2).await;
+    assert!(fetched.elapsed() >= Duration::from_millis(300));
+}
+
+#[tokio::test]
 async fn refreshes_only_stale_sources_when_asked() {
     let app = start().await;
     app.add_source("a", "default").await;

@@ -634,8 +634,9 @@ Snoozing leaves the scheduled date alone.
 
 Sources are polled on the `[polling]` schedule. Opening a context refreshes
 those of its sources not fetched within half the active polling interval,
-as coming back to the dashboard after it was idle does for every source,
-and the refresh button refreshes all of the context's sources. A source is
+as coming back to the dashboard after it was idle does for every source;
+a source fetched more recently than that is fetched again one active
+interval after its last fetch, not an idle one. The refresh button refreshes all of the context's sources. A source is
 also refreshed after a quick action, or creating or renaming an item in it.
 A fetch that finds nothing changed since the last one only records that
 the source is up to date; the dashboard isn't told to reload.

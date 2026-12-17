@@ -5,7 +5,10 @@
 //! then waits for the source's `interval` (while the dashboard is active) or
 //! `idle_interval` (while idle) before fetching again. A fetch can be forced
 //! at any time through the source's [`SourceHandle`], or asked for only if
-//! the last one is stale: older than half of `interval`. Dropping every
+//! the last one is stale: older than half of `interval`. Asking while the
+//! dashboard is active, when the last fetch isn't stale, brings the next
+//! fetch forward to `interval` after the last, so a source waiting out
+//! `idle_interval` catches up when the dashboard becomes active. Dropping every
 //! handle stops the task. A fetch that takes longer than `fetch_timeout`
 //! fails, so a request that never finishes doesn't stop the polling, and a
 //! panic while fetching or storing counts as a failed fetch.
@@ -246,7 +249,7 @@ pub fn spawn(
             } else {
                 schedule.idle_interval
             };
-            let sleep = tokio::time::sleep(wait);
+            let sleep = tokio::time::sleep_until(fetched + wait);
             tokio::pin!(sleep);
             loop {
                 tokio::select! {
@@ -258,6 +261,12 @@ pub fn spawn(
                         {
                             if let Some(done) = done {
                                 let _ = done.send(());
+                            }
+                            // The dashboard may have become active since the
+                            // fetch (its first ping asks for one like this),
+                            // so the next one is due sooner.
+                            if activity.is_active() {
+                                sleep.as_mut().reset(fetched + schedule.interval);
                             }
                         }
                         Some(request) => {

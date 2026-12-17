@@ -190,7 +190,9 @@ registry of source types and the running sources.
   source, which calls `Source::fetch` for the complete list of its items,
   calendar events and jobs, on the active or idle interval (`activity.rs` tracks
   which from the browser's pings; events-only types have a shorter active
-  interval, `events_active`) or when woken. After a fetch it resolves
+  interval, `events_active`) or when woken; a wake that finds the last
+  fetch recent, as the dashboard becoming active sends, shortens an idle
+  wait to the active interval. After a fetch it resolves
   shortened links (`short_links.rs`) and looks up the Drive files
   (`drive.rs`) in items' and events' references, gives items without a due
   date their default (`due.rs`) and stores them, replacing the source's
