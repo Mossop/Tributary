@@ -22,13 +22,18 @@
 //! Links in an item's or event's [`SourceItem::links_text`] to places that
 //! can't otherwise be named (other web links, and Drive files no account can
 //! see) get labels saying what they are, from what the text says about
-//! them, in `link_labels`, which fetches don't replace.
+//! them, in `link_labels`, which fetches don't replace. The model is only
+//! shown a short snippet of plain text around each link ([`link_snippet`]),
+//! as a small model can't find a link in long HTML.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, SqlitePool};
@@ -65,14 +70,45 @@ const MAX_ITEM_DESCRIPTION: usize = 250;
 /// Links' labels are cut to this many characters.
 const MAX_LABEL: usize = 60;
 
-/// Text longer than this many characters is cut to this many around the
-/// link the model labels.
-const MAX_LINKS_TEXT: usize = 4000;
+/// The text before a link in its snippet is cut to this many characters.
+const MAX_BEFORE: usize = 200;
+
+/// The text after a link in its snippet is cut to this many characters.
+const MAX_AFTER: usize = 100;
 
 const GROUP_INSTRUCTIONS: &str = include_str!("prompts/group_titles.txt");
 const TITLE_INSTRUCTIONS: &str = include_str!("prompts/title.txt");
 const DESCRIPTION_INSTRUCTIONS: &str = include_str!("prompts/description.txt");
 const LINK_LABEL_INSTRUCTIONS: &str = include_str!("prompts/link_label.txt");
+/// Snippets and what the model should reply for them, shown to it before
+/// the snippet it's asked about.
+const LINK_LABEL_EXAMPLES: [(&str, &str); 8] = [
+    ("Agenda: [THIS LINK]", "Agenda"),
+    (
+        "Please read the design proposal [THIS LINK] before we meet, and add comments.",
+        "Design proposal",
+    ),
+    ("See you all there!\n[THIS LINK]", "none"),
+    (
+        "To sign up for the workshop, click here [THIS LINK].",
+        "Workshop signup",
+    ),
+    ("Also [THIS LINK]", "none"),
+    (
+        "Open bugs (last 30 days, P1 only): [THIS LINK]",
+        "Open P1 bugs",
+    ),
+    ("[THIS LINK]", "none"),
+    (
+        "and the recording is at [THIS LINK] for anyone who missed it",
+        "Recording",
+    ),
+];
+
+/// The link a snippet is about.
+const THIS_LINK: &str = "[THIS LINK]";
+/// Any other link in a snippet's text.
+const ANOTHER_LINK: &str = "[another link]";
 
 /// A group's item as the model is told about it.
 #[derive(Debug, FromRow)]
@@ -274,9 +310,6 @@ struct LinkOwner {
     owner: String,
     source_id: String,
     owner_id: String,
-    /// The title shown, which for items may be the model's: their original
-    /// may be the whole text, repeating `links_text`.
-    title: String,
     links_text: String,
     refs: String,
     /// The event's attachments as JSON, `{}` for items.
@@ -297,7 +330,7 @@ async fn label_links(
 ) -> anyhow::Result<()> {
     let pool = &summarizer.pool;
     let mut owners: Vec<LinkOwner> = sqlx::query_as(
-        "SELECT 'event' AS owner, source_id, event_id AS owner_id, title, links_text, refs,
+        "SELECT 'event' AS owner, source_id, event_id AS owner_id, links_text, refs,
                 attachments
          FROM agenda_events
          WHERE links_text IS NOT NULL AND response != 'declined'
@@ -310,7 +343,7 @@ async fn label_links(
     .await?;
     let items: Vec<LinkOwner> = sqlx::query_as(
         "SELECT 'item' AS owner, source_id, item_id AS owner_id,
-                title, links_text, refs, '{}' AS attachments
+                links_text, refs, '{}' AS attachments
          FROM items WHERE links_text IS NOT NULL
          ORDER BY source_id, item_id",
     )
@@ -336,9 +369,6 @@ async fn label_links(
     // The labels still wanted.
     let mut kept: HashSet<LabelKey> = HashSet::new();
     for owner in owners {
-        if references::only_links(&owner.links_text) {
-            continue;
-        }
         let stored_refs: Vec<Reference> = serde_json::from_str(&owner.refs).unwrap_or_default();
         let attachments: BTreeMap<String, EventAttachment> =
             serde_json::from_str(&owner.attachments).unwrap_or_default();
@@ -358,7 +388,7 @@ async fn label_links(
 
         let mut asked: Vec<Reference> = Vec::new();
         let mut updated = false;
-        for (position, link, reference) in written {
+        for (position, _, reference) in &written {
             let reference = match reference.short_link(&SHORTENERS) {
                 Some(url) => {
                     let target = targets.get(url).cloned().flatten();
@@ -367,7 +397,7 @@ async fn label_links(
                         None => continue,
                     }
                 }
-                None => reference,
+                None => reference.clone(),
             };
             let nameable = match reference.drive_file() {
                 Some(id) => !files.contains_key(id) && !attachments.contains_key(id),
@@ -384,9 +414,11 @@ async fn label_links(
                 reference.clone(),
             );
             let stored = stored_labels.get(&key);
-            let label = summarizer
-                .link_label(&owner.title, &owner.links_text, &link, position, now)
-                .await?;
+            // Text that says nothing about the link isn't asked about.
+            let label = match link_snippet(&owner.links_text, &written, *position) {
+                Some(snippet) => summarizer.link_label(&snippet, now).await?,
+                None => None,
+            };
             match label {
                 Some(label) => {
                     if Some(&label) != stored {
@@ -473,7 +505,7 @@ impl Summarizer {
     ) -> anyhow::Result<Option<String>> {
         self.generate(
             GROUP_INSTRUCTIONS,
-            &group_prompt(items),
+            &[("user", &group_prompt(items))],
             32,
             MAX_SUMMARY,
             now,
@@ -487,8 +519,14 @@ impl Summarizer {
         item: &ItemText,
         now: DateTime<Utc>,
     ) -> anyhow::Result<Option<String>> {
-        self.generate(TITLE_INSTRUCTIONS, &item_prompt(item), 32, MAX_SUMMARY, now)
-            .await
+        self.generate(
+            TITLE_INSTRUCTIONS,
+            &[("user", &item_prompt(item))],
+            32,
+            MAX_SUMMARY,
+            now,
+        )
+        .await
     }
 
     /// A description for an item, from its original description.
@@ -499,7 +537,7 @@ impl Summarizer {
     ) -> anyhow::Result<Option<String>> {
         self.generate(
             DESCRIPTION_INSTRUCTIONS,
-            &item_prompt(item),
+            &[("user", &item_prompt(item))],
             80,
             MAX_ITEM_DESCRIPTION,
             now,
@@ -507,45 +545,44 @@ impl Summarizer {
         .await
     }
 
-    /// A label for `link`, as it's written at byte `position` of `text`,
-    /// the text of an item or event called `title`. `None` if the model says the text doesn't
+    /// A label for the link in `snippet` (see [`link_snippet`]), after
+    /// [`LINK_LABEL_EXAMPLES`]. `None` if the model says the text doesn't
     /// say what it is, by replying `none`, or gives nothing.
     async fn link_label(
         &self,
-        title: &str,
-        text: &str,
-        link: &str,
-        position: usize,
+        snippet: &str,
         now: DateTime<Utc>,
     ) -> anyhow::Result<Option<String>> {
-        self.generate(
-            LINK_LABEL_INSTRUCTIONS,
-            &link_prompt(title, text, link, position),
-            16,
-            MAX_LABEL,
-            now,
-        )
-        .await
-        .map(|label| label.filter(|label| !label.eq_ignore_ascii_case("none")))
+        let mut messages = Vec::new();
+        for (example, reply) in LINK_LABEL_EXAMPLES {
+            messages.push(("user", example));
+            messages.push(("assistant", reply));
+        }
+        messages.push(("user", snippet));
+        self.generate(LINK_LABEL_INSTRUCTIONS, &messages, 16, MAX_LABEL, now)
+            .await
+            .map(|label| label.filter(|label| !label.eq_ignore_ascii_case("none")))
     }
 
-    /// What the model writes for `user` with the instructions `system`,
-    /// cut to `max_length` characters: what it wrote before for the same
-    /// request, or else its reply now. `None` if it gave nothing usable.
+    /// What the model writes after `messages` (each a role and its
+    /// content) with the instructions `system`, cut to `max_length`
+    /// characters: what it wrote before for the same request, or else its
+    /// reply now. `None` if it gave nothing usable.
     async fn generate(
         &self,
         system: &str,
-        user: &str,
+        messages: &[(&str, &str)],
         max_tokens: u32,
         max_length: usize,
         now: DateTime<Utc>,
     ) -> anyhow::Result<Option<String>> {
+        let mut all = vec![json!({ "role": "system", "content": system })];
+        for (role, content) in messages {
+            all.push(json!({ "role": role, "content": content }));
+        }
         let request = json!({
             "model": self.config.model,
-            "messages": [
-                { "role": "system", "content": system },
-                { "role": "user", "content": user },
-            ],
+            "messages": all,
             "temperature": 0,
             "max_tokens": max_tokens,
             "stream": false,
@@ -621,22 +658,156 @@ fn item_prompt(item: &ItemText) -> String {
     prompt
 }
 
-/// Asks the model about `link`, written at byte `position` of `text`, the
-/// text of an item or event called `title`: the whole text if it's short
-/// enough, else [`MAX_LINKS_TEXT`] characters around the link. The link comes last, so the model's server can
-/// reuse what it made of the rest for the text's other links.
-fn link_prompt(title: &str, text: &str, link: &str, position: usize) -> String {
-    let length = text.chars().count();
-    let text: String = if length <= MAX_LINKS_TEXT {
-        text.to_string()
-    } else {
-        let middle = text[..position].chars().count() + link.chars().count() / 2;
-        let start = middle
-            .saturating_sub(MAX_LINKS_TEXT / 2)
-            .min(length - MAX_LINKS_TEXT);
-        text.chars().skip(start).take(MAX_LINKS_TEXT).collect()
+/// The parts of a link's text that [`plain_text`] changes: HTML links (with
+/// their text), Slack's links (`<url|label>` or `<url>`) and mentions
+/// (`<@id|name>`, `<#id|name>`), tags that end a line, any other tag, and
+/// bare links (as `references` finds them).
+static LINKS_TEXT_PART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?is)(?P<anchor><a\s[^>]*\bhref\b[^>]*>(?P<inner>.*?)</a\s*>)",
+        r"|(?P<slack><https?://[^\s<>|]*(?:\|(?P<label>[^<>]*))?>)",
+        r"|(?P<mention><(?P<sigil>[@#])(?P<id>[^<>|]*)(?:\|(?P<name>[^<>]*))?>)",
+        r"|(?P<break><br\b[^>]*>|</(?:p|div|li|ul|ol|tr|table|h[1-6])\s*>)",
+        r"|<[^>]*>",
+        r#"|\b(?P<url>https?://[^\s<>"'|]+)"#,
+    ))
+    .unwrap()
+});
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
+static ONLY_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^https?://\S*$").unwrap());
+static ENTITY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);").unwrap());
+static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\S\n]+").unwrap());
+static NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*").unwrap());
+static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s").unwrap());
+
+/// What the model is asked about the link at byte `position` of `text`,
+/// whose links are `links` (as `references::written_links` gives them): a
+/// little plain text around it, with the link as [`THIS_LINK`]. Before it,
+/// the last sentence of its line since the previous link (or the line above
+/// when that's an introduction ending in `:`), and after it, only if that
+/// has fewer than three words, the rest of the sentence up to the next link.
+/// `None` if that says nothing about it.
+fn link_snippet(
+    text: &str,
+    links: &[(usize, String, Reference)],
+    position: usize,
+) -> Option<String> {
+    let plain = plain_text(text, links, position);
+    let (before, after) = plain.split_once(THIS_LINK)?;
+    let before = before.rsplit_once(ANOTHER_LINK).map_or(before, |(_, b)| b);
+    let after = after.split_once(ANOTHER_LINK).map_or(after, |(a, _)| a);
+
+    let mut lines = before.rsplit('\n');
+    let line = lines.next().unwrap_or_default();
+    let sentence = match SENTENCE_END.find_iter(line).last() {
+        Some(end) => &line[end.end()..],
+        None => line,
     };
-    format!("Title: {title}\nText:\n{text}\n\nLink: {link}\n")
+    let sentence = sentence.trim_start_matches(|c: char| c == ' ' || ".,;:!?)".contains(c));
+    let skip = sentence.chars().count().saturating_sub(MAX_BEFORE);
+    let mut before: String = sentence.chars().skip(skip).collect();
+    if !has_word(&before)
+        && let Some(above) = lines.next()
+        && above.trim_end().ends_with(':')
+    {
+        before = format!("{} ", above.trim());
+    }
+
+    let after = if before.split_whitespace().count() < 3 {
+        let end = after.find('\n').unwrap_or(after.len());
+        let end = SENTENCE_END
+            .find(&after[..end])
+            .map_or(end, |found| found.start() + 1);
+        let after: String = after[..end].chars().take(MAX_AFTER).collect();
+        after.trim_end().to_string()
+    } else {
+        String::new()
+    };
+    (has_word(&before) || has_word(&after)).then(|| format!("{before}{THIS_LINK}{after}"))
+}
+
+/// Whether `text` has any word characters.
+fn has_word(text: &str) -> bool {
+    text.chars().any(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// `text` (HTML, Slack's mrkdwn or plain text) as plain text, with the link
+/// at byte `position` as [`THIS_LINK`] and every other link as
+/// [`ANOTHER_LINK`]. An HTML or Slack link's text comes before its marker,
+/// unless it's only its URL.
+fn plain_text(text: &str, links: &[(usize, String, Reference)], position: usize) -> String {
+    let mark = |range: Range<usize>| {
+        if range.contains(&position) {
+            THIS_LINK
+        } else {
+            ANOTHER_LINK
+        }
+    };
+    let mut plain = String::new();
+    let mut last = 0;
+    for c in LINKS_TEXT_PART.captures_iter(text) {
+        let part = c.get(0).unwrap();
+        plain.push_str(&decode_entities(&text[last..part.start()]));
+        last = part.end();
+        if let Some(inner) = c.name("inner") {
+            let inner = decode_entities(&TAG.replace_all(inner.as_str(), ""));
+            let inner = inner.trim();
+            if !inner.is_empty() && !ONLY_URL.is_match(inner) {
+                plain.push_str(inner);
+                plain.push(' ');
+            }
+            plain.push_str(mark(part.range()));
+        } else if c.name("slack").is_some() {
+            if let Some(label) = c.name("label").filter(|l| !l.is_empty()) {
+                plain.push_str(&decode_entities(label.as_str()));
+                plain.push(' ');
+            }
+            plain.push_str(mark(part.range()));
+        } else if c.name("mention").is_some() {
+            let name = c.name("name").filter(|n| !n.is_empty());
+            plain.push_str(&c["sigil"]);
+            plain.push_str(&decode_entities(name.map_or(&c["id"], |n| n.as_str())));
+        } else if c.name("break").is_some() {
+            plain.push('\n');
+        } else if let Some(url) = c.name("url") {
+            // Without the punctuation after it, as it's written.
+            let end = links
+                .iter()
+                .find(|(start, ..)| *start == url.start())
+                .map_or(url.end(), |(start, link, _)| start + link.len());
+            plain.push_str(mark(url.start()..end));
+            plain.push_str(&decode_entities(&text[end..url.end()]));
+        }
+    }
+    plain.push_str(&decode_entities(&text[last..]));
+    let plain = SPACES.replace_all(&plain, " ");
+    NEWLINES.replace_all(&plain, "\n").trim().to_string()
+}
+
+/// `text` with HTML's character references decoded.
+fn decode_entities(text: &str) -> String {
+    ENTITY
+        .replace_all(text, |c: &regex::Captures| {
+            let name = &c[1];
+            let decoded = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => match name.strip_prefix('#') {
+                    Some(hex) if hex.starts_with(['x', 'X']) => u32::from_str_radix(&hex[1..], 16)
+                        .ok()
+                        .and_then(char::from_u32),
+                    Some(decimal) => decimal.parse().ok().and_then(char::from_u32),
+                    None => None,
+                },
+            };
+            decoded.map_or_else(|| c[0].to_string(), String::from)
+        })
+        .into_owned()
 }
 
 /// Describes a group's items to the model, one per line: by their context,
@@ -771,6 +942,127 @@ mod tests {
         forget(49).await;
         title("Hi\nPlease review", 49).await;
         assert_eq!(asked().await, 3);
+    }
+
+    /// The snippet for each link in `text`, as `label_links` asks.
+    fn snippets(text: &str) -> Vec<Option<String>> {
+        let links = references::written_links(text);
+        links
+            .iter()
+            .map(|(position, ..)| link_snippet(text, &links, *position))
+            .collect()
+    }
+
+    fn some(snippets: &[&str]) -> Vec<Option<String>> {
+        snippets.iter().map(|s| Some(s.to_string())).collect()
+    }
+
+    #[test]
+    fn snippets_calendar_html() {
+        let triage = concat!(
+            r#"<p><span>New sec-high (2 weeks): </span><a href="https://mzl.la/4BkZzp8">https://mzl.la/4BkZzp8</a><span> </span></p>"#,
+            r#"<p><span>New bugs (2 weeks, dupe triaged): </span><a href="https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20creation_ts%3E2w%20whiteboard%3Adeduped%20OR%20creation_ts%3C1d&list_id=18119286" target="_blank"><span><u>https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20creation_ts%3E2w%20whiteboard%3Adeduped%20OR%20creation_ts%3C1d&amp;list_id=18119286</u></span></a></p>"#,
+            r#"<span><span><p><br><span><br>New bugs (2 weeks): </span><a href="https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20creation_ts%3E2w" target="_blank"><span><u>https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20creation_ts%3E2w</u></span></a><span> </span></p>"#,
+            r#"<br><span>Updated bugs (2 weeks): </span><a href="https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20delta_ts%3E2w" target="_blank"><span><u>https://bugzilla.mozilla.org/buglist.cgi?quicksearch=group%3Asecurity%20group%3Afirefox%20delta_ts%3E2w</u></span></a></span></span>"#,
+        );
+        // Each link is written twice, as the href and its text; the first
+        // of each is asked about.
+        let all = snippets(triage);
+        let asked: Vec<Option<String>> = all.into_iter().step_by(2).collect();
+        assert_eq!(
+            asked,
+            some(&[
+                "New sec-high (2 weeks): [THIS LINK]",
+                "New bugs (2 weeks, dupe triaged): [THIS LINK]",
+                "New bugs (2 weeks): [THIS LINK]",
+                "Updated bugs (2 weeks): [THIS LINK]",
+            ])
+        );
+
+        let deep = "<p>Walking through how the scheduler polls sources.</p><p>Background reading on \
+             <a href=\"https://docs.rs/tokio/latest/tokio/time/\">Tokio's timers</a>, which the polling loop uses. \
+             For the whiteboard we'll sketch on, <a href=\"https://miro.com/app/board/uXjVDemoScheduler=/\">click here</a>.</p>";
+        assert_eq!(
+            snippets(deep),
+            some(&[
+                "Background reading on Tokio's timers [THIS LINK]",
+                "For the whiteboard we'll sketch on, click here [THIS LINK]",
+            ])
+        );
+
+        let planning = "<p>We'll go over the numbers in the \
+             <a href=\"https://drive.google.com/open?id=1DemoQuarterlyPlanningSheet00000\">quarterly planning sheet</a> \
+             and agree next quarter's priorities.</p><p>https://example.com/roadmap</p>";
+        assert_eq!(
+            snippets(planning),
+            [
+                Some(
+                    "We'll go over the numbers in the quarterly planning sheet [THIS LINK]"
+                        .to_string()
+                ),
+                None,
+            ]
+        );
+
+        let list = "<ul><li>Travel policy - <a href=\"https://example.com/t\">link</a></li>\
+             <li><a href=\"https://example.com/h\">Hotel booking</a></li></ul>";
+        assert_eq!(
+            snippets(list),
+            some(&[
+                "Travel policy - link [THIS LINK]",
+                "Hotel booking [THIS LINK]"
+            ])
+        );
+    }
+
+    #[test]
+    fn snippets_plain_text_and_mrkdwn() {
+        let task = "The ellipsis rules are documented at https://developer.mozilla.org/en-US/docs/Web/CSS/text-overflow \
+             and the work is tracked on our team's sprint board, https://github.com/orgs/example/projects/7/views/2. \
+             Also https://this-host.example.org/x";
+        assert_eq!(
+            snippets(task),
+            some(&[
+                "The ellipsis rules are documented at [THIS LINK]",
+                "and the work is tracked on our team's sprint board, [THIS LINK]",
+                "Also [THIS LINK]",
+            ])
+        );
+
+        let slack = "Could you fill in <https://forms.example.com/f/abc123|this form> before Friday? \
+             Details in <https://wiki.example.com/Offsite>";
+        assert_eq!(
+            snippets(slack),
+            some(&[
+                "Could you fill in this form [THIS LINK]",
+                "Details in [THIS LINK]"
+            ])
+        );
+
+        // The line above, when the link's own line says nothing.
+        assert_eq!(
+            snippets("Agenda:\nhttps://example.com/a\nBoard:\nhttps://example.com/b")[1],
+            Some("Board: [THIS LINK]".to_string())
+        );
+        // What follows, when what's before is short.
+        assert_eq!(
+            snippets("https://example.com/a is the agenda. Bring snacks."),
+            some(&["[THIS LINK] is the agenda."])
+        );
+        // Nothing to ask about.
+        assert_eq!(
+            snippets("Join Zoom Meeting\nhttps://example.com/j/123\nMeeting ID: 123"),
+            [None]
+        );
+        assert_eq!(
+            snippets("https://example.com/a, (https://example.com/b)"),
+            [None, None]
+        );
+        // A short link is asked about as it's written.
+        assert_eq!(
+            snippets("Sign up here: https://bit.ly/abc123."),
+            some(&["Sign up here: [THIS LINK]"])
+        );
     }
 
     #[test]

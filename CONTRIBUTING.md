@@ -464,10 +464,12 @@ found in with `references::in_text`, as the source wrote it (HTML, Slack's
 mrkdwn), e.g. a task's notes. With
 [`[summaries]`](INSTALL.md#group-summaries) set, the model labels each link
 there to a place that can't otherwise be named (a `web` reference, or a
-`google_drive` one no account can see) from the text and the owner's
-title, unless the text is only links. `references::written_links` finds
-the links as written beside their references, and short links are followed
-through `short_links` to the references they became. Labels are sent as
+`google_drive` one no account can see) from a short snippet of the text
+around it, made plain text, with few-shot examples
+(`summaries::link_snippet`); links with no words around them aren't
+asked about. `references::written_links` finds the links as written beside
+their references and where they are, and short links are followed through
+`short_links` to the references they became. Labels are sent as
 references' `label`. Leave it out for text with too many links (emails,
 which use `references::known_in_text`).
 

@@ -177,7 +177,9 @@ Remove what a change makes untrue as well as adding what's new.
   kept, a known link's whole URL rather than its match) after its byte
   offset in the text and beside the
   reference `in_text` makes of each, every time it's written; it shares
-  `found_links` with `in_text`.
+  `found_links` with `in_text`. `summaries::link_snippet` uses the offsets
+  to mark the link asked about, and the lengths to leave trailing
+  punctuation out of bare links' markers.
   - `SourceItem.links_text` and `SourceEvent.links_text` are the text
     their links were found in, as the source wrote it, for link labels
     (`items.links_text`, `agenda_events.links_text`): Google Calendar's
@@ -473,19 +475,29 @@ Remove what a change makes untrue as well as adding what's new.
   Link labels: after items and groups, each pass labels links in
   `links_text` (events by start, leaving out declined ones, which the
   agenda never lists, and timed ones that ended before the pass started,
-  but not all-day ones; then items; an owner whose text is
-  `only_links` is skipped). For each of `written_links` (the first of
+  but not all-day ones; then items). For each of `written_links` (the first of
   each reference), a short link is followed through `short_links` with
   `Reference::resolve`, as `ShortLinks::resolve` does; the result must be
   among the owner's stored references and nameable: `web` (published
   forms included), or `google_drive` not found in `drive_files` and, for
-  events, not in `attachments`. `link_label` asks with
-  `prompts/link_label.txt`: the owner's title (items' shown one, as their
-  original may be the whole text; `summarize_items` has run), the text
-  (whole up to 4,000 characters, else 4,000 centred on the link, by
-  `written_links`' offset), then the
-  link as written last, so the model server can reuse the prefix; 16
-  tokens, 60 characters. A label is upserted into `link_labels` (owner
+  events, not in `attachments`. `link_snippet` builds what the model sees,
+  as a small model can't find a link in long HTML: `plain_text` turns the
+  text into plain text (HTML links and Slack's `<url|label>` become their
+  text, unless it's only a URL, then a marker; Slack mentions their name;
+  line-ending tags newlines; other tags go; entities are decoded; bare
+  links become markers without their trailing punctuation), the link at
+  `written_links`' offset `[THIS LINK]` (decided by position, so an HTML
+  link's href and text give one marker) and every other `[another
+  link]`. The snippet is, since the previous link, the last sentence of
+  the link's line (or the line above if that says nothing and the line
+  above ends in `:`), at most 200 characters, then, only if that's under
+  three words, the rest of the sentence up to the next link or line end,
+  at most 100. One with no words besides the marker isn't asked about,
+  and gets no label, so text of only links never is. `link_label` sends
+  `prompts/link_label.txt`, the few-shot `LINK_LABEL_EXAMPLES` as user and
+  assistant messages, then the snippet (no title); 16 tokens, 60
+  characters. `generate` takes the messages after the system one, so the
+  examples are in the hashed request. A label is upserted into `link_labels` (owner
   `item` or `event`, source and owner id, reference; apart from `items`
   and `agenda_events` so refetches keep them), a reply of `none` (the
   prompt's word for a link the text doesn't explain, any case) or an empty
@@ -902,8 +914,8 @@ Remove what a change makes untrue as well as adding what's new.
   `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
   endpoints end to end, `tests/google_calendar.rs` the Calendar API (adding
   the account directly with `accounts::save_account`), and `tests/summaries.rs` the model
-  (link labels with `mock_labels`, which replies by the link the prompt
-  ends with). `tests/api.rs`
+  (link labels with `mock_labels`, which replies by the snippet, the
+  request's last message). `tests/api.rs`
   and `tests/settings.rs` cover the items and settings APIs.
 - Scheduler tests use real time with millisecond intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
