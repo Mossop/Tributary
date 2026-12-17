@@ -149,7 +149,8 @@ tests in `server/tests/` drive the whole server through its API:
 - Scheduler tests use real time with millisecond intervals;
   `common::wait_for` waits for a condition. `start_with_config` takes a
   `Config`, for settings that aren't configuration keys, such as
-  `polling.fetch_timeout`.
+  `polling.fetch_timeout`. `TestSource::set_hang` holds its fetches until
+  it's turned off, for what happens while one is in progress.
 - Migrations that move data are tested by running the migrator up to the
   one before (`migrator.run_to(n)`), adding rows, then running the rest
   (see the tests in `db.rs`).
@@ -238,7 +239,12 @@ registry of source types and the running sources.
   from the items and events a fetch replaces.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
   context), stored in SQLite and changed at runtime;
-  `Workspace::run`/`stop` start and stop sources as they change.
+  `Workspace::run`/`stop` start and stop sources as they change, aborting
+  the old polling task so a fetch in progress for a source that was
+  edited or deleted is never stored. Everything stored for a source
+  (items, events, jobs, status, links' labels) has a foreign key to its
+  row in `sources` that deletes it with the source, so a source's row is
+  updated in place, never replaced.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,

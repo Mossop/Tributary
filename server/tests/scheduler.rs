@@ -352,3 +352,88 @@ fn event(id: &str) -> SourceEvent {
         },
     }
 }
+
+/// What's stored for a source, in every table that holds something for one.
+async fn stored_rows(app: &TestApp, source_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM items WHERE source_id = ?1)
+                + (SELECT count(*) FROM agenda_events WHERE source_id = ?1)
+                + (SELECT count(*) FROM jobs WHERE source_id = ?1)
+                + (SELECT count(*) FROM source_status WHERE source_id = ?1)",
+    )
+    .bind(source_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn deleting_a_source_abandons_its_fetch() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.refresh("default").await;
+
+    // A request holds the source's handle while its fetch is in progress.
+    app.source("a").set_hang(true);
+    let handle = app.workspace.running(&id).unwrap().handle;
+    let fetches = app.source("a").fetches();
+    let refresh = tokio::spawn(async move { handle.refresh().await });
+    wait_for(|| app.source("a").fetches() > fetches).await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.source("a").set_events(vec![event("e")]);
+    app.source("a").set_jobs(vec![job(JobStatus::InProgress)]);
+
+    let (status, _) = app
+        .request(Method::DELETE, &format!("/api/sources/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The request returns although the fetch never finished.
+    tokio::time::timeout(Duration::from_secs(5), refresh)
+        .await
+        .expect("the refresh should finish")
+        .unwrap();
+
+    app.source("a").set_hang(false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(stored_rows(&app, &id).await, 0);
+}
+
+#[tokio::test]
+async fn editing_a_source_abandons_its_fetch() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.refresh("default").await;
+
+    app.source("a").set_hang(true);
+    let handle = app.workspace.running(&id).unwrap().handle;
+    let fetches = app.source("a").fetches();
+    let refresh = tokio::spawn(async move { handle.refresh().await });
+    wait_for(|| app.source("a").fetches() > fetches).await;
+    app.source("a").set_items(vec![item("old", 1, None)]);
+
+    // Edited to fetch from another test source.
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/sources/{id}"),
+            Some(serde_json::json!({
+                "name": "Source a",
+                "context": "default",
+                "config": { "key": "b" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    tokio::time::timeout(Duration::from_secs(5), refresh)
+        .await
+        .expect("the refresh should finish")
+        .unwrap();
+    app.source("b").set_items(vec![item("new", 1, None)]);
+    app.refresh("default").await;
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/new"]);
+
+    // The old configuration's fetch finishing doesn't store its results.
+    app.source("a").set_hang(false);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/new"]);
+}

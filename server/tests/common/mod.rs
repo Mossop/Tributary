@@ -30,7 +30,7 @@ pub struct TestSource {
     /// Fetched along with the items, unless fetching fails.
     jobs: Mutex<Vec<SourceJob>>,
     fetches: AtomicUsize,
-    /// Fetches never finish, like a request on a dead connection.
+    /// Fetches wait while this is set, like a request on a dead connection.
     hang: AtomicBool,
     /// Fetches panic.
     panic: AtomicBool,
@@ -72,7 +72,8 @@ impl TestSource {
         *self.result.lock().unwrap() = Err(error.to_string());
     }
 
-    /// Makes fetches never finish, or finish again.
+    /// Makes fetches wait until this is turned off again, when those waiting
+    /// finish.
     pub fn set_hang(&self, hang: bool) {
         self.hang.store(hang, Ordering::SeqCst);
     }
@@ -107,8 +108,8 @@ impl Source for TestSource {
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
-        if self.hang.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
+        while self.hang.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         if self.panic.load(Ordering::SeqCst) {
             panic!("test source panicked");

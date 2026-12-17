@@ -322,6 +322,20 @@ mod tests {
         }
     }
 
+    /// A database with the source "s", which jobs must belong to.
+    async fn pool() -> SqlitePool {
+        let pool = connect_in_memory().await.unwrap();
+        sqlx::query("INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sources (id, type, name, context_id) VALUES ('s', 's', 's', 'c')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
     async fn finished(pool: &SqlitePool, id: &str) -> Option<DateTime<Utc>> {
         let ms: Option<i64> = sqlx::query_scalar("SELECT finished FROM jobs WHERE job_id = ?1")
             .bind(id)
@@ -333,7 +347,7 @@ mod tests {
 
     #[tokio::test]
     async fn works_out_when_jobs_finished() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_jobs(
             &pool,
             "s",
@@ -383,7 +397,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_jobs_in_progress_or_finished_in_the_last_day() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_jobs(
             &pool,
             "s",
@@ -419,7 +433,7 @@ mod tests {
 
     #[tokio::test]
     async fn snoozes_until_the_status_changes() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let fetch = |status| {
             let pool = pool.clone();
             async move {

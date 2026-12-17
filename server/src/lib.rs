@@ -135,8 +135,9 @@ impl Workspace {
         }
     }
 
-    /// Starts polling a source, replacing it if it was already running. If
-    /// the source can't be built the failure is recorded in its status.
+    /// Starts polling a source, replacing it (and abandoning its fetch in
+    /// progress) if it was already running. If the source can't be built the
+    /// failure is recorded in its status.
     pub async fn run(&self, record: &SourceRecord) {
         let source_type = self.registry.get(&record.kind);
         let interval = match source_type {
@@ -172,10 +173,14 @@ impl Workspace {
                         self.short_links.clone(),
                     ),
                 };
-                self.running
+                let replaced = self
+                    .running
                     .lock()
                     .unwrap()
                     .insert(record.id.clone(), running);
+                if let Some(replaced) = replaced {
+                    replaced.handle.stop();
+                }
             }
             Err(error) => {
                 warn!(source = record.id, %error, "can't start source");
@@ -190,9 +195,12 @@ impl Workspace {
         }
     }
 
-    /// Stops polling a source.
+    /// Stops polling a source, abandoning any fetch in progress.
     pub fn stop(&self, id: &str) {
-        self.running.lock().unwrap().remove(id);
+        let removed = self.running.lock().unwrap().remove(id);
+        if let Some(removed) = removed {
+            removed.handle.stop();
+        }
     }
 
     pub fn running(&self, id: &str) -> Option<RunningSource> {

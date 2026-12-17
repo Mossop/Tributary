@@ -14,6 +14,9 @@ source contract and how the tests are set up.
   deferred transaction that reads before it writes fails at once with
   "database is locked" when another connection has written meanwhile; the
   busy timeout only applies to taking the write lock up front.
+- Never replace a row in `sources` (`INSERT OR REPLACE`, `REPLACE`, or a
+  delete and insert): what's stored for it cascades from it, so its items,
+  events, jobs, status and labels would all go. Update it in place.
 - Due and scheduled dates are plain dates everywhere (`NaiveDate`,
   `YYYY-MM-DD` TEXT in the database and strings in the API). Only
   `created`, `modified`, `due_from` and snoozes are instants, stored as

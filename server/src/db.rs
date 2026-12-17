@@ -991,6 +991,30 @@ mod tests {
         format!("https://example.com/{id}")
     }
 
+    /// Adds sources with these ids, which items must belong to.
+    async fn add_sources(pool: &SqlitePool, ids: &[&str]) {
+        sqlx::query("INSERT OR IGNORE INTO contexts (id, name, position) VALUES ('c', 'C', 0)")
+            .execute(pool)
+            .await
+            .unwrap();
+        for id in ids {
+            sqlx::query(
+                "INSERT INTO sources (id, type, name, context_id) VALUES (?1, 's', ?1, 'c')",
+            )
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// A database with the sources "a", "b" and "s".
+    async fn pool() -> SqlitePool {
+        let pool = connect_in_memory().await.unwrap();
+        add_sources(&pool, &["a", "b", "s"]).await;
+        pool
+    }
+
     fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         SourceItem {
             editable_description: None,
@@ -1063,6 +1087,7 @@ mod tests {
     async fn concurrent_stores_wait_for_each_other() {
         let dir = tempfile::tempdir().unwrap();
         let pool = connect(&dir.path().join("tributary.db")).await.unwrap();
+        add_sources(&pool, &["a", "b", "c", "d"]).await;
         let stores = ["a", "b", "c", "d"].map(|source| {
             let pool = pool.clone();
             tokio::spawn(async move {
@@ -1085,7 +1110,7 @@ mod tests {
 
     #[tokio::test]
     async fn stores_quick_actions() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let action = QuickAction {
             id: "complete".into(),
             label: "Mark complete".into(),
@@ -1119,7 +1144,7 @@ mod tests {
 
     #[tokio::test]
     async fn sorts_by_due_date_then_newest_modified() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1164,7 +1189,7 @@ mod tests {
 
     #[tokio::test]
     async fn filters_by_source() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
@@ -1177,7 +1202,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_items_several_sources_yield_once() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let described = |description: &str, due| SourceItem {
             description: Some(description.into()),
             ..item("bug", 1, due)
@@ -1223,7 +1248,7 @@ mod tests {
 
     #[tokio::test]
     async fn due_override_changes_order() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1258,7 +1283,7 @@ mod tests {
 
     #[tokio::test]
     async fn sorts_by_the_later_of_scheduled_and_due() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1318,7 +1343,7 @@ mod tests {
 
     #[tokio::test]
     async fn sets_and_clears_scheduled_overrides() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
@@ -1346,7 +1371,7 @@ mod tests {
 
     #[tokio::test]
     async fn snoozing_keeps_the_scheduled_date() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
@@ -1448,7 +1473,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        migrator.run(&pool).await.unwrap();
+        migrator.run_to(24, &pool).await.unwrap();
         let items: Vec<(Option<NaiveDate>, Option<NaiveDate>)> =
             sqlx::query_as("SELECT due, scheduled FROM items ORDER BY item_id")
                 .fetch_all(&pool)
@@ -1471,8 +1496,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_drops_rows_of_missing_sources() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(31, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0)",
+            "INSERT INTO sources (id, type, name, context_id) VALUES ('a', 's', 'A', 'c')",
+            // Every column has a value other than its default.
+            "INSERT INTO items
+                 (source_id, item_id, title, url, icon, description, modified, actions, kind,
+                  refs, link, due_is_default, context, title_original, title_summarizable,
+                  description_original, description_summarizable, editable_description, due,
+                  scheduled, links_text)
+             VALUES
+                 ('a', '1', 'One', 'u1', 'i', 'd', 5, '[1]', 'issue', '[2]', 'l', 1, 'c', 'to',
+                  1, 'do', 1, 'ed', '2026-01-02', '2026-01-03', 'lt'),
+                 ('gone', '1', 'One', 'u2', 'i', 'd', 5, '[1]', 'issue', '[2]', 'l', 1, 'c',
+                  'to', 1, 'do', 1, 'ed', '2026-01-02', '2026-01-03', 'lt')",
+            "INSERT INTO agenda_events
+                 (source_id, event_id, title, url, link, color, ical_uid, response, all_day,
+                  start_time, end_time, start_date, end_date, conference_url, refs, recurring,
+                  links_text, attachments)
+             VALUES
+                 ('a', 'e', 'E', 'u', 'l', 'red', 'ic', 'accepted', 1, 1, 2, '2026-01-02',
+                  '2026-01-03', 'cu', '[1]', 1, 'lt', '{\"f\": 1}'),
+                 ('gone', 'e', 'E', 'u', 'l', 'red', 'ic', 'accepted', 1, 1, 2, '2026-01-02',
+                  '2026-01-03', 'cu', '[1]', 1, 'lt', '{\"f\": 1}')",
+            "INSERT INTO jobs
+                 (source_id, job_id, name, url, status, started, finished, refs, hidden,
+                  snoozed_until, snoozed_status)
+             VALUES ('a', 'j', 'J', 'u', 'failed', 1, 2, '[1]', 1, 3, 'running'),
+                    ('gone', 'j', 'J', 'u', 'failed', 1, 2, '[1]', 1, 3, 'running')",
+            "INSERT INTO source_status (source_id, last_attempt, last_success, last_error)
+             VALUES ('a', 1, 2, 'e'), ('gone', 1, 2, 'e')",
+            "INSERT INTO link_labels (owner, source_id, owner_id, ref_source, ref_id, label)
+             VALUES ('item', 'a', '1', 'bugzilla', '1', 'L'),
+                    ('item', 'gone', '1', 'bugzilla', '1', 'L')",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        // What each table holds for the source that exists, to compare with.
+        for query in [
+            "CREATE TABLE before_items AS SELECT * FROM items WHERE source_id = 'a'",
+            "CREATE TABLE before_events AS SELECT * FROM agenda_events WHERE source_id = 'a'",
+            "CREATE TABLE before_jobs AS SELECT * FROM jobs WHERE source_id = 'a'",
+            "CREATE TABLE before_status AS SELECT * FROM source_status WHERE source_id = 'a'",
+            "CREATE TABLE before_labels AS SELECT * FROM link_labels WHERE source_id = 'a'",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run(&pool).await.unwrap();
+        let sources: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT (SELECT group_concat(source_id) FROM items),
+                    (SELECT group_concat(source_id) FROM agenda_events),
+                    (SELECT group_concat(source_id) FROM jobs),
+                    (SELECT group_concat(source_id) FROM source_status),
+                    (SELECT group_concat(source_id) FROM link_labels)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let a = || "a".to_string();
+        assert_eq!(sources, (a(), a(), a(), a(), a()));
+        // The rows kept are as they were, column for column.
+        let differing: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM (SELECT * FROM items EXCEPT SELECT * FROM before_items)),
+                    (SELECT count(*) FROM
+                        (SELECT * FROM agenda_events EXCEPT SELECT * FROM before_events)),
+                    (SELECT count(*) FROM (SELECT * FROM jobs EXCEPT SELECT * FROM before_jobs)),
+                    (SELECT count(*) FROM
+                        (SELECT * FROM source_status EXCEPT SELECT * FROM before_status)),
+                    (SELECT count(*) FROM
+                        (SELECT * FROM link_labels EXCEPT SELECT * FROM before_labels))",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(differing, (0, 0, 0, 0, 0));
+        // And what's stored for a source now goes with it.
+        sqlx::query("DELETE FROM sources")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM agenda_events)
+                    + (SELECT count(*) FROM jobs) + (SELECT count(*) FROM source_status)
+                    + (SELECT count(*) FROM link_labels)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
     async fn snooze_until_expires() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1519,7 +1643,7 @@ mod tests {
 
     #[tokio::test]
     async fn snooze_forever_and_unsnooze() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
             .await
             .unwrap();
@@ -1538,7 +1662,7 @@ mod tests {
 
     #[tokio::test]
     async fn refetch_keeps_summarized_text() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let fetched = |title: &str| SourceItem {
             title: SummarizableString::summarize(title, "First line"),
             description: Some(SummarizableString::summarize("Body", "Snippet")),
@@ -1592,7 +1716,7 @@ mod tests {
 
     #[tokio::test]
     async fn refetch_replaces_items_but_keeps_state() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1648,7 +1772,7 @@ mod tests {
 
     #[tokio::test]
     async fn lists_items_sharing_references_as_groups() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let bug = SourceItem {
             kind: ItemKind::Issue,
             ..referring("bug", 1, Some(20), &[1])
@@ -1712,7 +1836,7 @@ mod tests {
 
     #[tokio::test]
     async fn new_items_join_a_group_and_its_state() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1740,7 +1864,7 @@ mod tests {
 
     #[tokio::test]
     async fn merged_groups_combine_their_state() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -1789,7 +1913,7 @@ mod tests {
 
     #[tokio::test]
     async fn split_groups_keep_their_state() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let items = |patch: &[u32]| {
             [
                 referring("one", 1, None, &[1]),
@@ -1820,7 +1944,7 @@ mod tests {
 
     #[tokio::test]
     async fn groups_items_by_hand() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let items = [
             item("one", 1, None),
             item("two", 2, None),
@@ -1884,7 +2008,7 @@ mod tests {
 
     #[tokio::test]
     async fn joined_groups_are_scheduled_as_the_one_joined() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let items = [
             item("today", 1, None),
             item("rest", 1, None),
@@ -1927,7 +2051,7 @@ mod tests {
 
     #[tokio::test]
     async fn joined_groups_keep_a_title() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let items = [
             item("one", 1, None),
             item("two", 1, None),
@@ -2018,7 +2142,7 @@ mod tests {
 
     #[tokio::test]
     async fn groups_without_an_override_are_due_with_their_earliest_item() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         fetch_group(&pool, &[("x", Some(10)), ("y", Some(15))]).await;
         assert_eq!(group_of(&pool, "x").await.due, Some(date(10)));
         // It follows its items, later or earlier.
@@ -2033,7 +2157,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_override_ignores_the_items_there_were() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         // An email with a default due date that has passed.
         fetch_group(&pool, &[("email", Some(3)), ("task", None)]).await;
         let id = group(&pool, "email").await;
@@ -2062,7 +2186,7 @@ mod tests {
 
     #[tokio::test]
     async fn items_whose_dates_change_count_again() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         fetch_group(&pool, &[("x", Some(3)), ("y", Some(4))]).await;
         let id = group(&pool, "x").await;
         set_due_override(&pool, id, Some(date(25))).await.unwrap();
@@ -2081,7 +2205,7 @@ mod tests {
 
     #[tokio::test]
     async fn cleared_groups_only_count_new_items() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         fetch_group(&pool, &[("x", Some(3)), ("y", Some(4))]).await;
         let id = group(&pool, "x").await;
         set_due_override(&pool, id, Some(groups::NO_DATE))
@@ -2101,7 +2225,7 @@ mod tests {
 
     #[tokio::test]
     async fn setting_an_override_again_marks_everyone() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         fetch_group(&pool, &[("x", Some(3))]).await;
         let id = group(&pool, "x").await;
         set_due_override(&pool, id, Some(date(25))).await.unwrap();
@@ -2122,7 +2246,7 @@ mod tests {
 
     #[tokio::test]
     async fn items_that_return_are_new() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         fetch_group(&pool, &[("x", Some(3)), ("y", None)]).await;
         let id = group(&pool, "x").await;
         set_due_override(&pool, id, Some(date(25))).await.unwrap();
@@ -2138,7 +2262,7 @@ mod tests {
 
     #[tokio::test]
     async fn scheduled_dates_are_worked_out_like_due_dates() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         let fetch = |items: Vec<SourceItem>| {
             let pool = pool.clone();
             async move {
@@ -2186,7 +2310,7 @@ mod tests {
 
     #[tokio::test]
     async fn marks_move_with_their_items() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -2229,7 +2353,7 @@ mod tests {
 
     #[tokio::test]
     async fn joining_a_group_without_an_override_clears_marks() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         replace_items(
             &pool,
             "a",
@@ -2269,7 +2393,7 @@ mod tests {
 
     #[tokio::test]
     async fn records_status() {
-        let pool = connect_in_memory().await.unwrap();
+        let pool = pool().await;
         record_failure(&pool, "a", "boom", time(1)).await.unwrap();
         let status = &source_statuses(&pool).await.unwrap()["a"];
         assert_eq!(status.last_attempt, Some(time(1)));

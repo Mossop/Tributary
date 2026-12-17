@@ -8,8 +8,11 @@
 //! the last one is stale: older than half of `interval`. Asking while the
 //! dashboard is active, when the last fetch isn't stale, brings the next
 //! fetch forward to `interval` after the last, so a source waiting out
-//! `idle_interval` catches up when the dashboard becomes active. Dropping every
-//! handle stops the task. A fetch that takes longer than `fetch_timeout`
+//! `idle_interval` catches up when the dashboard becomes active.
+//! [`SourceHandle::stop`] stops the task straight away, even in the middle of
+//! a fetch, so a source that was removed or replaced stores nothing more.
+//! Dropping every handle also stops it, once any fetch in progress is done,
+//! without storing that fetch. A fetch that takes longer than `fetch_timeout`
 //! fails, so a request that never finishes doesn't stop the polling, and a
 //! panic while fetching or storing counts as a failed fetch.
 //!
@@ -31,6 +34,7 @@ use chrono_tz::Tz;
 use futures::FutureExt as _;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::{debug, error, warn};
 
@@ -49,13 +53,20 @@ struct Request {
     if_stale: bool,
 }
 
-/// Allows refreshing a running source.
+/// Allows refreshing and stopping a running source.
 #[derive(Clone)]
 pub struct SourceHandle {
     tx: mpsc::UnboundedSender<Request>,
+    task: AbortHandle,
 }
 
 impl SourceHandle {
+    /// Stops the task at once, abandoning a fetch in progress (and so
+    /// storing nothing more). Requests waiting for a fetch return.
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+
     /// Requests a fetch without waiting for it.
     pub fn wake(&self) {
         self.send(false);
@@ -123,7 +134,7 @@ pub fn spawn(
 ) -> SourceHandle {
     let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let id = schedule.source_id.as_str();
         let stale_after = schedule.interval / 2;
         let mut waiters = Vec::new();
@@ -177,8 +188,8 @@ pub fn spawn(
                 {
                     defaulted = apply_default_due(items, default_due, schedule.timezone);
                 }
-                // The source was removed or replaced while fetching; don't store
-                // stale results.
+                // Every handle was dropped (with the workspace) while
+                // fetching; don't store the results.
                 if rx.is_closed() {
                     return true;
                 }
@@ -214,7 +225,7 @@ pub fn spawn(
                 false
             };
             match AssertUnwindSafe(poll).catch_unwind().await {
-                // The source was removed or replaced while fetching.
+                // Every handle was dropped while fetching.
                 Ok(true) => break,
                 Ok(false) => {}
                 Err(panic) => {
@@ -281,7 +292,10 @@ pub fn spawn(
         debug!(source = id, "stopped");
     });
 
-    SourceHandle { tx }
+    SourceHandle {
+        tx,
+        task: task.abort_handle(),
+    }
 }
 
 /// Gives items without a due date one counted from the date (in `timezone`)

@@ -241,7 +241,8 @@ pub async fn context_source_ids(pool: &SqlitePool, context: &str) -> sqlx::Resul
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-/// Inserts or replaces a source.
+/// Inserts or updates a source. Never replace its row (`INSERT OR
+/// REPLACE`): deleting it would delete everything stored for it.
 pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Result<()> {
     sqlx::query(
         r#"
@@ -271,25 +272,16 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     Ok(())
 }
 
-/// Deletes a source along with its items, events, their links' labels and
-/// status, then groups the remaining items again, deleting the groups (and
-/// their state) only its items were in.
+/// Deletes a source along with (by the foreign keys' cascade) its items,
+/// events, jobs, their links' labels and status, then groups the remaining
+/// items again, deleting the groups (and their state) only its items were in.
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    for query in [
-        "DELETE FROM items WHERE source_id = ?1",
-        "DELETE FROM agenda_events WHERE source_id = ?1",
-        "DELETE FROM jobs WHERE source_id = ?1",
-        "DELETE FROM link_labels WHERE source_id = ?1",
-        "DELETE FROM source_status WHERE source_id = ?1",
-    ] {
-        sqlx::query(query).bind(id).execute(&mut *tx).await?;
-    }
-    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
     let result = sqlx::query("DELETE FROM sources WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
     tx.commit().await?;
     Ok(result.rows_affected() > 0)
 }
