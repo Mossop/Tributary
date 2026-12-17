@@ -1093,8 +1093,13 @@ export class AppShell extends LitElement {
 
   willUpdate(changed: PropertyValues<this>) {
     super.willUpdate(changed);
-    // Widens the page for the agenda.
-    this.toggleAttribute("agenda", this.showsAgenda());
+    // Widens the page for the agenda. Other views, and the items view while
+    // loading, keep the width the items view last had, so switching to
+    // them doesn't change it.
+    let { route, itemsLoaded } = this.state;
+    if (route.view == "items" && itemsLoaded) {
+      this.toggleAttribute("agenda", this.showsAgenda());
+    }
   }
 
   private renderBody() {

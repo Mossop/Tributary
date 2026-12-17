@@ -475,6 +475,18 @@ describe("app-shell agenda", () => {
     expect(agenda(shell)).toBeNull();
     expect(shell.hasAttribute("agenda")).toBe(false);
   });
+
+  it("keeps the agenda's width in the snoozed view and settings", async () => {
+    let shell = await show("/c/work", [calendarSource], []);
+    expect(shell.hasAttribute("agenda")).toBe(true);
+    await shell.store.navigate({ view: "snoozed", context: "work" });
+    await shell.updateComplete;
+    expect(agenda(shell)).toBeNull();
+    expect(shell.hasAttribute("agenda")).toBe(true);
+    await shell.store.navigate(contextSettings("work"));
+    await shell.updateComplete;
+    expect(shell.hasAttribute("agenda")).toBe(true);
+  });
 });
 
 describe("app-shell jobs", () => {

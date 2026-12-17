@@ -792,7 +792,9 @@ Remove what a change makes untrue as well as adding what's new.
   `events_only`), `agenda-panel` is shown with the cards in `.layout`, and
   the host gets an `agenda` attribute (set in `willUpdate`) that widens
   its `max-width` by the agenda's 19rem and a gap, so the lists keep their
-  960px. From a 64rem viewport `.layout` is a grid with the agenda in a
+  960px. Only the loaded items view sets or clears it: the Snoozed view
+  and settings (and the items view while loading) keep the width it last
+  had, so switching views doesn't change the page's width. From a 64rem viewport `.layout` is a grid with the agenda in a
   19rem column on the right, sticky, at most the viewport's height and
   scrolling itself; below that it's a card above the lists. Otherwise the
   page is as it was, without `.layout`. The agenda keeps its own clock.
