@@ -2,7 +2,6 @@
 rust = { version = "1.100", components = "clippy,rustfmt" }
 node = "26"
 watchexec = "2.8"
-ollama = "0.40.21"
 
 [tasks.install]
 description = "Install frontend dependencies"
@@ -55,8 +54,10 @@ outputs = []
 
 [tasks."dev:ollama"]
 description = "Run Ollama on :11434 with the model that summarizes groups, pulling it the first time"
+tools = { ollama = "0.40.21" }
 run = """
-ollama serve &
+mkdir -p data
+ollama serve >data/ollama.log 2>&1 &
 server=$!
 trap 'kill $server' EXIT
 until ollama list >/dev/null 2>&1; do sleep 0.5; done

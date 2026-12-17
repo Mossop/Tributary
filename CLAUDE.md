@@ -29,8 +29,9 @@ Remove what a change makes untrue as well as adding what's new.
 
 - Use mise tasks (`mise tasks`): `test`, `lint`, `fmt`, `build`, `dev` (both
   dev servers under `mise watch`, plus `dev:ollama`), `dev:server`,
-  `dev:frontend`, `dev:ollama` (Ollama on :11434, pulling `llama3.2:3b`,
-  which `dev:server` and `demo:server` use for group summaries through
+  `dev:frontend`, `dev:ollama` (Ollama on :11434, logging to
+  `data/ollama.log` rather than the terminal, pulling `llama3.2:3b`, which
+  `dev:server` and `demo:server` use for group summaries through
   `TRIBUTARY_SUMMARIES__*`),
   `docker:build` (skipped when its `sources` are unchanged), `docker:run`,
   `docker:push` (builds for `linux/amd64` and pushes
