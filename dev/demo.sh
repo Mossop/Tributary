@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Seeds the demo server (`mise run demo:server`, on :8081) with a "Demo"
-# context holding one stub source of the items in demo-items.jq and two of
-# the calendar events in demo-events.jq, once the server is up. Run from the
-# repository root against a fresh database, as `mise run demo` does.
+# context holding one stub source of the items in demo-items.jq, two of
+# the calendar events in demo-events.jq and one, "Try", of the jobs in
+# demo-jobs.jq, once the server is up. Run from the repository root against
+# a fresh database, as `mise run demo` does.
 set -euo pipefail
 
 api=http://127.0.0.1:8081/api
@@ -29,6 +30,11 @@ for calendar in work team; do
       config: {events: $events[$calendar]}}' |
     curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 done
+
+# A stub source of the try pushes in demo-jobs.jq, for the "Waiting on" card.
+jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
+  '{type: "stub", name: "Try", context: "demo", config: {jobs: $jobs[0]}}' |
+  curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # The user's state for some items' groups.
 groups=$(request GET /contexts/demo/items)

@@ -1,10 +1,10 @@
 //! The source API contract.
 //!
-//! A source is anything that can produce a list of items, or calendar events
-//! for the agenda, for the dashboard. Each configured source is polled
-//! periodically by the scheduler which calls [`Source::fetch`] and stores the
-//! result, replacing whatever items and events the source previously
-//! returned.
+//! A source is anything that can produce a list of items, calendar events
+//! for the agenda, or jobs the user is waiting on, for the dashboard. Each
+//! configured source is polled periodically by the scheduler which calls
+//! [`Source::fetch`] and stores the result, replacing whatever items, events
+//! and jobs the source previously returned.
 //!
 //! Sources are configured at runtime through the settings UI. Settings common
 //! to all sources (name, context) are handled by the
@@ -42,6 +42,7 @@ pub mod phabricator;
 pub mod references;
 pub mod slack;
 pub mod stub;
+mod treeherder;
 
 /// What kind of thing an item is. Every item is one of these, so the
 /// dashboard can show or hide each kind.
@@ -226,12 +227,13 @@ pub struct SourceItem {
     pub links_text: Option<String>,
 }
 
-/// What a source fetches: items for the dashboard's list, or events for its
-/// agenda.
+/// What a source fetches: items for the dashboard's list, events for its
+/// agenda, or jobs the user is waiting on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceEntry {
     Item(SourceItem),
     Event(SourceEvent),
+    Job(SourceJob),
 }
 
 impl From<SourceItem> for SourceEntry {
@@ -243,6 +245,67 @@ impl From<SourceItem> for SourceEntry {
 impl From<SourceEvent> for SourceEntry {
     fn from(event: SourceEvent) -> Self {
         SourceEntry::Event(event)
+    }
+}
+
+impl From<SourceJob> for SourceEntry {
+    fn from(job: SourceJob) -> Self {
+        SourceEntry::Job(job)
+    }
+}
+
+/// Something the user is waiting on rather than doing, e.g. a CI run or an
+/// AI task. Jobs aren't items: they have no groups, dates, kinds or
+/// summaries. While one is in progress, the items referring to what it
+/// refers to are left out of the dashboard's list (see [`crate::jobs`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceJob {
+    /// Identifier, unique within the source and stable across fetches.
+    pub id: String,
+    pub name: String,
+    /// Where to view the job.
+    pub url: String,
+    pub status: JobStatus,
+    pub started: DateTime<Utc>,
+    /// When it ended, if the source knows. When it doesn't, the dashboard
+    /// works it out (see [`crate::jobs::replace_jobs`]).
+    #[serde(default)]
+    pub finished: Option<DateTime<Utc>>,
+    /// What the job is about (see [`references`]). Unlike items', there's no
+    /// reference to the job itself. Not serialized: the API sends them
+    /// described, through [`crate::jobs::Job`].
+    #[serde(default, skip_serializing)]
+    pub references: Vec<references::Reference>,
+}
+
+/// How a job is getting on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    InProgress,
+    Complete,
+    Failed,
+    Cancelled,
+}
+
+impl JobStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::InProgress => "in_progress",
+            JobStatus::Complete => "complete",
+            JobStatus::Failed => "failed",
+            JobStatus::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(status: &str) -> Option<Self> {
+        match status {
+            "in_progress" => Some(JobStatus::InProgress),
+            "complete" => Some(JobStatus::Complete),
+            "failed" => Some(JobStatus::Failed),
+            "cancelled" => Some(JobStatus::Cancelled),
+            _ => None,
+        }
     }
 }
 
@@ -668,6 +731,10 @@ pub struct SourceType {
     /// Whether sources only produce events, so default due dates have
     /// nothing to apply to.
     pub events_only: bool,
+    /// Whether sources only produce jobs, so default due dates have nothing
+    /// to apply to. Unlike `events_only`, it doesn't change how often they're
+    /// polled.
+    pub jobs_only: bool,
     pub capabilities: Capabilities,
     build: Arc<BuildFn>,
     options: Option<Arc<OptionsFn>>,
@@ -693,6 +760,7 @@ impl SourceType {
             requested: None,
             has_created: true,
             events_only: false,
+            jobs_only: false,
             capabilities: Capabilities::default(),
             build: Arc::new(build),
             options: None,
@@ -725,6 +793,12 @@ impl SourceType {
     /// Sources only produce events, not items.
     pub fn events_only(mut self) -> Self {
         self.events_only = true;
+        self
+    }
+
+    /// Sources only produce jobs, not items.
+    pub fn jobs_only(mut self) -> Self {
+        self.jobs_only = true;
         self
     }
 
@@ -875,6 +949,7 @@ impl Registry {
         registry.register(phabricator::source_type());
         registry.register(bugzilla::source_type());
         registry.register(slack::source_type());
+        registry.register(treeherder::source_type());
         registry.register(stub::source_type());
         registry
     }
@@ -991,6 +1066,37 @@ mod tests {
     fn types_can_be_events_only() {
         assert!(!test_type().events_only);
         assert!(test_type().events_only().events_only);
+    }
+
+    #[test]
+    fn types_can_be_jobs_only() {
+        assert!(!test_type().jobs_only);
+        assert!(test_type().jobs_only().jobs_only);
+    }
+
+    #[test]
+    fn jobs_serialize_their_status_in_snake_case() {
+        let job: SourceJob = serde_json::from_value(json!({
+            "id": "j",
+            "name": "J",
+            "url": "https://example.com/j",
+            "status": "in_progress",
+            "started": "2026-01-05T08:00:00Z",
+        }))
+        .unwrap();
+        assert_eq!(job.status, JobStatus::InProgress);
+        assert_eq!(job.finished, None);
+        assert!(job.references.is_empty());
+        for status in [
+            JobStatus::InProgress,
+            JobStatus::Complete,
+            JobStatus::Failed,
+            JobStatus::Cancelled,
+        ] {
+            assert_eq!(json!(status), json!(status.as_str()));
+            assert_eq!(JobStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(JobStatus::parse("running"), None);
     }
 
     #[test]

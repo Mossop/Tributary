@@ -66,7 +66,8 @@ of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
-server restarts). Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
+server restarts), and a "Try" stub source of the try pushes in
+`dev/demo-jobs.jq`, for the "Waiting on" card. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 
 ### Running a build
 
@@ -130,8 +131,8 @@ tests in `server/tests/` drive the whole server through its API:
   source type registered, and an events-only `test-events` one.
   `add_source(key, context)` (or `add_events_source`) creates a source of
   it through the API and `source(key)` returns its controllable
-  `TestSource` (`set_items`, `set_events`, `set_error`, `fetches`,
-  `performed`…).
+  `TestSource` (`set_items`, `set_events`, `set_jobs`, `set_error`,
+  `fetches`, `performed`…).
   `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
   and `start_polling(active, idle)` polling intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
@@ -182,18 +183,19 @@ registry of source types and the running sources.
 
 - **Sources.** A source type (`sources/`) describes its settings and builds
   sources from them. `scheduler.rs` runs one polling task per configured
-  source, which calls `Source::fetch` for the complete list of its items
-  and calendar events, on the active or idle interval (`activity.rs` tracks
+  source, which calls `Source::fetch` for the complete list of its items,
+  calendar events and jobs, on the active or idle interval (`activity.rs` tracks
   which from the browser's pings; events-only types have a shorter active
   interval, `events_active`) or when woken. After a fetch it resolves
   shortened links (`short_links.rs`) and looks up the Drive files
   (`drive.rs`) in items' and events' references, gives items without a due
   date their default (`due.rs`) and stores them, replacing the source's
-  previous items (`db::replace_items`) and events
-  (`agenda::replace_events`). A fetch returning what the task last stored,
-  after one that succeeded, only records the success, so it doesn't
-  regroup or tell browsers to reload. A failed fetch keeps
-  the previous items and events and records the error.
+  previous items (`db::replace_items`), events
+  (`agenda::replace_events`) and jobs (`jobs::replace_jobs`, which keeps
+  the user's state for those still returned). A fetch returning what the
+  task last stored, after one that succeeded, only records the success, so
+  it doesn't regroup or tell browsers to reload. A failed fetch keeps
+  the previous items, events and jobs and records the error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
   `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
@@ -216,6 +218,14 @@ registry of source types and the running sources.
   start) and none the user declined. `PUT
   /api/agenda/{source}/{event}/response` accepts or declines one through
   `Source::respond`, then refreshes the source.
+- **Jobs.** Jobs (`jobs.rs`) are what the user is waiting on, such as CI
+  runs. They aren't items either: no groups, dates, kinds or summaries,
+  but they have the user's state (hidden, snoozed until a time or until
+  their status changes), kept while the source returns them.
+  `jobs::list_jobs` lists a context's that are in progress or finished in
+  the last 24 hours, and `db::list_groups` leaves out of the list (not
+  the Snoozed view) every group with an item referring to something an
+  in-progress, unhidden job of the context's sources refers to.
 - **Summaries** (`summaries.rs`) asks the language model for group titles,
   item text and labels for links in the background, remembering results by
   a hash of the request. Links' labels are kept in `link_labels`, apart
@@ -238,13 +248,15 @@ per-user state would go.
 A single page app of Lit components with no framework beyond that.
 
 - `api.ts` is the typed API client and `store.ts` the state: it loads the
-  current context's groups, subscribes to the event stream, pings activity
-  and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]`,
+  current context's groups (and its agenda and jobs), subscribes to the
+  event stream, pings activity and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]`,
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the
-  `group-drawer`, and the dialogs. Rows and the drawer don't call the API;
-  they fire an `item-action` event that `app-shell` handles.
+  `agenda-panel`, the `jobs-card` of jobs above them, the `group-drawer`,
+  and the dialogs. Rows, the drawer, the agenda and the jobs card don't
+  call the API; they fire events (`item-action`, `agenda-action`,
+  `job-action`) that `app-shell` handles.
 - `components/settings-page.ts` manages contexts and their sources, a tab
   for each, and accounts on a tab of their own.
   `source-dialog` builds its form from the source type's fields, so a new
@@ -267,7 +279,7 @@ two methods are required:
 pub trait Source: Send + Sync {
     /// URL, or `symbol:<name>` for a Material Symbol.
     fn icon(&self) -> String;
-    /// The complete current list of items and events.
+    /// The complete current list of items, events and jobs.
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError>;
     // Optional: capabilities, google_account, perform, respond, set_due,
     // set_scheduled, rename, create.
@@ -334,13 +346,16 @@ Also remember:
 
 ### Fetching
 
-`fetch` returns every item and event the source currently has, as
-`SourceEntry::Item` and `SourceEntry::Event`; those it no longer returns
-are dropped. A source can return both, but types usually return one or
-the other: declare a type whose sources only return events with
-`SourceType::events_only`, which tells the settings page (`events_only` in
+`fetch` returns every item, event and job the source currently has, as
+`SourceEntry::Item`, `SourceEntry::Event` and `SourceEntry::Job`; those it
+no longer returns are dropped. A source can return any mix, but types
+usually return one kind: declare a type whose sources only return events
+with `SourceType::events_only`, or only jobs with `SourceType::jobs_only`,
+which tells the settings page (`events_only` or `jobs_only` in
 `/api/source-types`) to leave out default due dates, as they'd have
-nothing to apply to. When it makes a request per item, run them
+nothing to apply to. `events_only` types also poll at the shorter
+`events_active` interval while the dashboard is in use; `jobs_only` ones
+don't. When it makes a request per item, run them
 concurrently but at most `ITEM_REQUESTS` (8) at once, with
 `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
 items, not references: borrowed ones fail to compile inside `async_trait`
@@ -400,6 +415,25 @@ response, note)`, which is only given `EventResponse::Accepted` or
 the dashboard only offers when declining); the default refuses. The agenda
 offers the buttons for any event the user is an attendee of, whatever its
 source, and the dashboard refreshes the source afterwards.
+
+### Jobs
+
+Each `SourceJob` is something the user is waiting on rather than doing,
+such as a CI run or an AI task. It has a stable `id`, a `name`, a `url`
+(where its row links), a `status` (`JobStatus::InProgress`, `Complete`,
+`Failed` or `Cancelled`), when it `started`, and optionally when it
+`finished` and its `references`, what it's about (e.g. the bug or patch
+being tested), without a reference to the job itself. Give `finished`
+when the service says; otherwise the dashboard uses the time it first saw
+the job finished, or its start for a job first seen already finished.
+References aren't resolved as short links or looked up in Drive, but the
+API sends them described. While a job is in progress and not hidden,
+groups with an item referring to any of them (items' references to
+themselves included) are left out of the context's list, so return a
+job's references in the same form as the items' (e.g.
+`references::bugzilla`). Return finished jobs for as long as the service
+lists them: the dashboard only shows those finished in the last 24 hours,
+and a job no longer returned loses the user's state for it.
 
 ### Quick actions
 
@@ -532,3 +566,7 @@ What the current sources reference:
 - Slack messages reference themselves and any links in their text. Slack
   to-dos that aren't messages (reminders) reference themselves
   (`slack_todo`) and any links in their title.
+- Try pushes (jobs) reference the bugs their tested commits' first lines
+  start with ("Bug N") and the links to known places in their messages
+  (e.g. "Differential Revision:"), leaving out shortened links, which
+  aren't resolved for jobs.

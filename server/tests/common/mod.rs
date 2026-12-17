@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use tributary::config::Config;
 use tributary::sources::{
     EventResponse, Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceEntry,
-    SourceError, SourceEvent, SourceItem, SourceType,
+    SourceError, SourceEvent, SourceItem, SourceJob, SourceType,
 };
 use tributary::{Workspace, api, db};
 
@@ -27,6 +27,8 @@ pub struct TestSource {
     result: Mutex<Result<Vec<SourceItem>, String>>,
     /// Fetched along with the items, unless fetching fails.
     events: Mutex<Vec<SourceEvent>>,
+    /// Fetched along with the items, unless fetching fails.
+    jobs: Mutex<Vec<SourceJob>>,
     fetches: AtomicUsize,
     /// `(item, action)` for each quick action performed.
     performed: Mutex<Vec<(String, String)>>,
@@ -40,6 +42,7 @@ impl TestSource {
         Arc::new(Self {
             result: Mutex::new(Ok(Vec::new())),
             events: Mutex::new(Vec::new()),
+            jobs: Mutex::new(Vec::new()),
             fetches: AtomicUsize::new(0),
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
@@ -53,6 +56,10 @@ impl TestSource {
 
     pub fn set_events(&self, events: Vec<SourceEvent>) {
         *self.events.lock().unwrap() = events;
+    }
+
+    pub fn set_jobs(&self, jobs: Vec<SourceJob>) {
+        *self.jobs.lock().unwrap() = jobs;
     }
 
     pub fn set_error(&self, error: &str) {
@@ -91,10 +98,12 @@ impl Source for TestSource {
             .clone()
             .map_err(SourceError::Message)?;
         let events = self.events.lock().unwrap().clone();
+        let jobs = self.jobs.lock().unwrap().clone();
         Ok(items
             .into_iter()
             .map(SourceEntry::Item)
             .chain(events.into_iter().map(SourceEntry::Event))
+            .chain(jobs.into_iter().map(SourceEntry::Job))
             .collect())
     }
 

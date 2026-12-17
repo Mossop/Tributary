@@ -277,8 +277,8 @@ export class SourceDialog extends LitElement {
    * times. */
   private renderDefaultDue() {
     let type = this.type;
-    // Calendars' sources have no items to give due dates.
-    if (!type || type.events_only) {
+    // Calendars' and jobs' sources have no items to give due dates.
+    if (!type || type.events_only || type.jobs_only) {
       return nothing;
     }
     let enabled = this.values.dueFrom != "";

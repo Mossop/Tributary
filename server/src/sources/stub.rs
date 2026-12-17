@@ -1,5 +1,5 @@
-//! A source with fixed items and events, given in its config as `items` and
-//! `events` arrays. Not offered in the settings UI; useful for tests and
+//! A source with fixed items, events and jobs, given in its config as
+//! `items`, `events` and `jobs` arrays. Not offered in the settings UI; useful for tests and
 //! development. Answers to events' invitations are kept in memory and
 //! applied to its events, until it's rebuilt.
 
@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::{EventResponse, Source, SourceEntry, SourceError, SourceEvent, SourceItem, SourceType};
+use super::{
+    EventResponse, Source, SourceEntry, SourceError, SourceEvent, SourceItem, SourceJob, SourceType,
+};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct StubConfig {
@@ -17,13 +19,17 @@ pub struct StubConfig {
     pub items: Vec<SourceItem>,
     #[serde(default)]
     pub events: Vec<SourceEvent>,
+    #[serde(default)]
+    pub jobs: Vec<SourceJob>,
 }
 
 pub fn source_type() -> SourceType {
     SourceType::new("stub", "Stub", Vec::new(), |config, _| {
         let config: StubConfig = serde_json::from_value(config.clone())?;
         Ok(Arc::new(
-            StubSource::new(config.items).with_events(config.events),
+            StubSource::new(config.items)
+                .with_events(config.events)
+                .with_jobs(config.jobs),
         ))
     })
     .unlisted()
@@ -32,6 +38,7 @@ pub fn source_type() -> SourceType {
 pub struct StubSource {
     items: Vec<SourceItem>,
     events: Vec<SourceEvent>,
+    jobs: Vec<SourceJob>,
     /// The user's answers to events' invitations, by event id.
     responses: Mutex<HashMap<String, EventResponse>>,
 }
@@ -41,12 +48,18 @@ impl StubSource {
         Self {
             items,
             events: Vec::new(),
+            jobs: Vec::new(),
             responses: Mutex::new(HashMap::new()),
         }
     }
 
     fn with_events(mut self, events: Vec<SourceEvent>) -> Self {
         self.events = events;
+        self
+    }
+
+    fn with_jobs(mut self, jobs: Vec<SourceJob>) -> Self {
+        self.jobs = jobs;
         self
     }
 }
@@ -66,7 +79,8 @@ impl Source for StubSource {
             }
             SourceEntry::Event(event)
         });
-        Ok(items.chain(events).collect())
+        let jobs = self.jobs.iter().cloned().map(SourceEntry::Job);
+        Ok(items.chain(events).chain(jobs).collect())
     }
 
     async fn respond(

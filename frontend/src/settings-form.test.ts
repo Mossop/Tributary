@@ -22,6 +22,7 @@ let github: SourceType = {
   name: "GitHub search",
   due_from: [{ value: "modified", label: "Last modified" }],
   events_only: false,
+  jobs_only: false,
   fields: [
     {
       key: "query",
@@ -154,6 +155,7 @@ describe("checkbox fields", () => {
     name: "Google Calendar",
     due_from: [{ value: "modified", label: "Last modified" }],
     events_only: true,
+    jobs_only: false,
     fields: [
       {
         key: "all_day",
@@ -193,6 +195,14 @@ describe("checkbox fields", () => {
     expect(settings.type).toBe("google-calendar");
     expect("default_due" in settings).toBe(false);
   });
+
+  it("sends no default due date for types only giving jobs", () => {
+    let jobs = { ...calendar, id: "try", events_only: false, jobs_only: true };
+    let values = { ...initialValues(null, "work"), dueFrom: "modified" };
+    let settings = sourceSettings(jobs, values, true);
+    expect(settings.type).toBe("try");
+    expect("default_due" in settings).toBe(false);
+  });
 });
 
 let githubType: SourceType = {
@@ -201,6 +211,7 @@ let githubType: SourceType = {
   fields: [],
   due_from: [],
   events_only: false,
+  jobs_only: false,
 };
 
 let tasks: SourceType = {
@@ -208,6 +219,7 @@ let tasks: SourceType = {
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
   events_only: false,
+  jobs_only: false,
   fields: [
     {
       key: "account",

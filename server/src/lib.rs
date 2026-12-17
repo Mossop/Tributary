@@ -30,6 +30,7 @@ pub mod due;
 pub mod events;
 pub mod google;
 pub mod groups;
+mod jobs;
 pub mod mcp;
 pub mod scheduler;
 pub mod settings;

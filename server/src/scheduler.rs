@@ -1,7 +1,7 @@
 //! Periodic polling of sources.
 //!
 //! Each running source gets its own task which fetches immediately on start,
-//! storing the items and events it returns,
+//! storing the items, events and jobs it returns,
 //! then waits for the source's `interval` (while the dashboard is active) or
 //! `idle_interval` (while idle) before fetching again. A fetch can be forced
 //! at any time through the source's [`SourceHandle`], or asked for only if
@@ -9,8 +9,10 @@
 //! handle stops the task.
 //!
 //! The task remembers what it last stored. A successful fetch returning the
-//! same items, events and default due dates, after a fetch that succeeded,
-//! only records the success: nothing is stored, regrouped or broadcast.
+//! same items, events, jobs and default due dates, after a fetch that
+//! succeeded, only records the success: nothing is stored, regrouped or
+//! broadcast. (So a job's status change, which makes the fetch differ, is
+//! always stored.)
 //! The memory isn't kept across restarts of the task, so the first fetch
 //! after starting, or after a source is edited, always stores.
 
@@ -30,8 +32,8 @@ use crate::drive::Drive;
 use crate::due::DefaultDue;
 use crate::events::{Event, Events};
 use crate::short_links::ShortLinks;
-use crate::sources::{Source, SourceEntry, SourceEvent, SourceItem};
-use crate::{agenda, db};
+use crate::sources::{Source, SourceEntry, SourceEvent, SourceItem, SourceJob};
+use crate::{agenda, db, jobs};
 
 struct Request {
     /// Told when the fetch is done, or straight away if none is needed.
@@ -126,7 +128,7 @@ pub fn spawn(
 
             let mut result = fetch(id, source.as_ref()).await;
             // First, as links may lead to Drive files.
-            if let Ok((items, agenda_events)) = &mut result {
+            if let Ok((items, agenda_events, _)) = &mut result {
                 let lists = items
                     .iter_mut()
                     .map(|item| &mut item.references)
@@ -134,7 +136,7 @@ pub fn spawn(
                     .collect();
                 short_links.resolve(lists, Utc::now()).await;
             }
-            if let (Ok((items, agenda_events)), Some(drive)) = (&result, &drive) {
+            if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
                 let references = items
                     .iter()
                     .flat_map(|item| &item.references)
@@ -145,7 +147,7 @@ pub fn spawn(
                     .await;
             }
             let mut defaulted = HashSet::new();
-            if let (Ok((items, _)), Some(default_due)) = (&mut result, schedule.default_due) {
+            if let (Ok((items, _, _)), Some(default_due)) = (&mut result, schedule.default_due) {
                 defaulted = apply_default_due(items, default_due, schedule.timezone);
             }
             // The source was removed or replaced while fetching; don't store
@@ -154,8 +156,8 @@ pub fn spawn(
                 break;
             }
             match result {
-                Ok((items, agenda_events)) => {
-                    let fetched = (items, agenda_events, defaulted);
+                Ok((items, agenda_events, jobs)) => {
+                    let fetched = (items, agenda_events, jobs, defaulted);
                     if succeeded && stored.as_ref() == Some(&fetched) {
                         debug!(source = id, "unchanged");
                         if let Err(error) = db::record_success(&pool, id, Utc::now()).await {
@@ -239,11 +241,11 @@ fn apply_default_due(
     defaulted
 }
 
-/// Fetches a source's items and events.
+/// Fetches a source's items, events and jobs.
 async fn fetch(
     id: &str,
     source: &dyn Source,
-) -> Result<(Vec<SourceItem>, Vec<SourceEvent>), String> {
+) -> Result<(Vec<SourceItem>, Vec<SourceEvent>, Vec<SourceJob>), String> {
     debug!(source = id, "fetching");
     let entries = source.fetch().await.map_err(|error| {
         warn!(source = id, %error, "fetch failed");
@@ -251,31 +253,44 @@ async fn fetch(
     })?;
     let mut items = Vec::new();
     let mut events = Vec::new();
+    let mut jobs = Vec::new();
     for entry in entries {
         match entry {
             SourceEntry::Item(item) => items.push(item),
             SourceEntry::Event(event) => events.push(event),
+            SourceEntry::Job(job) => jobs.push(job),
         }
     }
-    Ok((items, events))
+    Ok((items, events, jobs))
 }
 
-/// A successful fetch's items and events, and the ids of the items given
-/// default due dates.
-type Fetched = (Vec<SourceItem>, Vec<SourceEvent>, HashSet<String>);
+/// A successful fetch's items, events and jobs, and the ids of the items
+/// given default due dates.
+type Fetched = (
+    Vec<SourceItem>,
+    Vec<SourceEvent>,
+    Vec<SourceJob>,
+    HashSet<String>,
+);
 
 /// Stores a successful fetch's results and announces them, returning
 /// whether they were stored.
 async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) -> bool {
-    let (items, agenda_events, defaulted) = fetched;
+    let (items, agenda_events, fetched_jobs, defaulted) = fetched;
     debug!(
         source = id,
         items = items.len(),
         events = agenda_events.len(),
+        jobs = fetched_jobs.len(),
         "fetched"
     );
+    let now = Utc::now();
     let stored = match agenda::replace_events(pool, id, agenda_events).await {
-        Ok(()) => db::replace_items(pool, id, items, defaulted, Utc::now()).await,
+        Ok(()) => jobs::replace_jobs(pool, id, fetched_jobs, now).await,
+        Err(error) => Err(error),
+    };
+    let stored = match stored {
+        Ok(()) => db::replace_items(pool, id, items, defaulted, now).await,
         Err(error) => Err(error),
     };
     if let Err(error) = &stored {

@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-import type { AgendaEvent, Group, Item, Source } from "./api.ts";
+import type { AgendaEvent, Group, Item, Job, Source } from "./api.ts";
 
 /** A group of one `makeItem()` by default. */
 export function makeGroup(fields: Partial<Group> = {}): Group {
@@ -76,6 +76,23 @@ export function makeAllDayEvent(
     all_day: true,
     start,
     end,
+  };
+}
+
+/** A try push in progress, not snoozed. */
+export function makeJob(fields: Partial<Job> = {}): Job {
+  return {
+    source_id: "try",
+    id: "j1",
+    name: "Bug 1234567 - Fix the thing",
+    url: "https://treeherder.example/jobs?revision=abc",
+    status: "in_progress",
+    started: "2026-01-01T10:00:00Z",
+    finished: null,
+    references: [],
+    snoozed: false,
+    snoozed_until: null,
+    ...fields,
   };
 }
 

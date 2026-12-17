@@ -495,16 +495,17 @@ export class SettingsPage extends LitElement {
   }
 
   private deleteSource(source: Source) {
-    // A calendar's events have no snoozes or dates of the user's to lose.
-    let eventsOnly = this.sourceTypes.find(
-      (t) => t.id == source.type,
-    )?.events_only;
+    // A calendar's events and a source's jobs have no snoozes or dates of
+    // the user's worth warning about.
+    let type = this.sourceTypes.find((t) => t.id == source.type);
+    let message = `Delete the source “${source.name}”?`;
+    if (!type?.events_only && !type?.jobs_only) {
+      message += " Its snoozes and due dates will be lost.";
+    }
     this.confirmDialog.ask(
       {
         title: "Delete source",
-        message: eventsOnly
-          ? `Delete the source “${source.name}”?`
-          : `Delete the source “${source.name}”? Its snoozes and due dates will be lost.`,
+        message,
         confirm: "Delete",
         danger: true,
       },

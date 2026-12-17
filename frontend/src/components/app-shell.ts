@@ -10,7 +10,7 @@ import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
-import type { Group, Section, Source } from "../api.ts";
+import type { Group, Job, Section, Source } from "../api.ts";
 import {
   type Route,
   contextSettings,
@@ -37,6 +37,8 @@ import "./decline-dialog.ts";
 import type { TitleDialog } from "./title-dialog.ts";
 import "./title-dialog.ts";
 import "./group-drawer.ts";
+import type { JobActionEvent } from "./jobs-card.ts";
+import "./jobs-card.ts";
 import {
   type ItemActionEvent,
   SCHEDULED_ICON,
@@ -339,7 +341,8 @@ export class AppShell extends LitElement {
       color: var(--wa-color-text-quiet);
     }
 
-    wa-callout {
+    wa-callout,
+    jobs-card {
       margin-bottom: var(--wa-space-m);
     }
 
@@ -420,6 +423,32 @@ export class AppShell extends LitElement {
         "declined",
         note || undefined,
       );
+    }
+  }
+
+  private async onJobAction(event: JobActionEvent) {
+    let detail = event.detail;
+    switch (detail.action) {
+      case "snooze":
+        await this.store.snoozeJob(detail.job, detail.until);
+        break;
+      case "snooze-status":
+        await this.store.snoozeJob(detail.job, null);
+        break;
+      case "snooze-custom": {
+        let tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+        let until = await this.dateDialog.pick("Snooze until", tomorrow);
+        if (until) {
+          await this.store.snoozeJob(detail.job, until);
+        }
+        break;
+      }
+      case "unsnooze":
+        await this.store.unsnoozeJob(detail.job);
+        break;
+      case "hide":
+        await this.store.hideJob(detail.job);
+        break;
     }
   }
 
@@ -848,6 +877,10 @@ export class AppShell extends LitElement {
       </div>`;
     }
     if (items.length == 0) {
+      // The snoozed jobs are shown above instead.
+      if (snoozed && this.shownJobs().length > 0) {
+        return nothing;
+      }
       if (!snoozed && this.store.contextSources().length == 0) {
         return html`<div class="card empty">
           No sources are shown in this context yet. Add one in
@@ -1021,6 +1054,28 @@ export class AppShell extends LitElement {
     ></group-drawer>`;
   }
 
+  /** The jobs to show in the current view: snoozed ones in the Snoozed
+   * view, the others in the items view. */
+  private shownJobs(): Job[] {
+    let snoozed = this.state.route.view == "snoozed";
+    return this.state.jobs.filter((job) => job.snoozed == snoozed);
+  }
+
+  /** The "Waiting on" card, when there are jobs to show. */
+  private renderJobs() {
+    let jobs = this.shownJobs();
+    if (this.state.route.view == "settings" || jobs.length == 0) {
+      return nothing;
+    }
+    return html`<jobs-card
+      .jobs=${jobs}
+      .sources=${this.sourcesById()}
+      .now=${new Date()}
+      ?snoozed=${this.state.route.view == "snoozed"}
+      @job-action=${this.onJobAction}
+    ></jobs-card>`;
+  }
+
   /** Whether to show the agenda: in the items view, once loaded, when the
    * context has a calendar or there are events anyway. */
   private showsAgenda(): boolean {
@@ -1062,16 +1117,18 @@ export class AppShell extends LitElement {
       ${this.renderItems()}
     </div>`;
     if (this.showsAgenda()) {
-      return html`<div class="layout">
-        <agenda-panel
-          .events=${this.state.agenda}
-          @agenda-action=${this.onAgendaAction}
-        ></agenda-panel>
-        ${cards}
-      </div>`;
+      return html`${this.renderJobs()}
+        <div class="layout">
+          <agenda-panel
+            .events=${this.state.agenda}
+            @agenda-action=${this.onAgendaAction}
+          ></agenda-panel>
+          ${cards}
+        </div>`;
     }
     return html`
-      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing} ${cards}
+      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing}
+      ${this.renderJobs()} ${cards}
     `;
   }
 

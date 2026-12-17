@@ -58,6 +58,7 @@ import type {
   AgendaEvent,
   Context,
   Group,
+  Job,
   Source,
   SourceType,
 } from "../api.ts";
@@ -69,6 +70,7 @@ import {
   makeEvent,
   makeGroup,
   makeItem,
+  makeJob,
   makeSource,
   mockFetch,
   withTooltip,
@@ -77,6 +79,7 @@ import { type AgendaPanel, AgendaActionEvent } from "./agenda-panel.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
+import { type JobsCard, JobActionEvent } from "./jobs-card.ts";
 import { type ItemRow, ItemActionEvent } from "./item-row.ts";
 import type { SettingsPage } from "./settings-page.ts";
 
@@ -125,6 +128,7 @@ async function render(
     "GET /api/contexts/work/items": items,
     "GET /api/contexts/work/snoozed": snoozed,
     "GET /api/contexts/work/agenda": [],
+    "GET /api/contexts/work/jobs": [],
   });
   let shell = document.createElement("app-shell");
   shell.store = new Store({
@@ -327,6 +331,7 @@ describe("app-shell agenda", () => {
     name: "Google Calendar",
     due_from: [],
     events_only: true,
+    jobs_only: false,
     fields: [],
   };
   let event = makeEvent(new Date(2026, 0, 14, 16), new Date(2026, 0, 14, 17));
@@ -349,6 +354,7 @@ describe("app-shell agenda", () => {
       "GET /api/contexts/work/items": items,
       "GET /api/contexts/work/snoozed": [rest],
       "GET /api/contexts/work/agenda": agenda,
+      "GET /api/contexts/work/jobs": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -406,6 +412,7 @@ describe("app-shell agenda", () => {
       "GET /api/contexts/work/items": [rest],
       "GET /api/contexts/work/snoozed": [rest],
       "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [],
     });
   }
 
@@ -470,6 +477,190 @@ describe("app-shell agenda", () => {
   });
 });
 
+describe("app-shell jobs", () => {
+  let running = makeJob({ id: "running" });
+  let snoozedJob = makeJob({
+    id: "snoozed",
+    snoozed: true,
+    snoozed_until: null,
+  });
+
+  /** Shows the shell at `path` with `jobs` in the work context, and
+   * `agenda` as its events, once it's loaded. */
+  async function show(
+    path: string,
+    jobs: Job[],
+    items: Group[] = [rest],
+    snoozed: Group[] = [],
+    agenda: AgendaEvent[] = [],
+  ) {
+    history.replaceState(null, "", path);
+    mockFetch({
+      "GET /api/contexts": [context],
+      "GET /api/sources": [makeSource({ context: "work" })],
+      "GET /api/source-types": [],
+      "GET /api/accounts": [],
+      "GET /api/account-providers": [],
+      "GET /api/contexts/work/items": items,
+      "GET /api/contexts/work/snoozed": snoozed,
+      "GET /api/contexts/work/agenda": agenda,
+      "GET /api/contexts/work/jobs": jobs,
+    });
+    let shell = document.createElement("app-shell");
+    shell.store = new Store({
+      connect: () => ({ onmessage: null, close() {} }),
+    });
+    document.body.append(shell);
+    await vi.waitFor(() => expect(shell.store.state.itemsLoaded).toBe(true));
+    await vi.waitFor(() => expect(shell.store.state.loaded).toBe(true));
+    await shell.updateComplete;
+    return shell;
+  }
+
+  function card(shell: AppShell): JobsCard | null {
+    return shell.shadowRoot!.querySelector("jobs-card");
+  }
+
+  it("shows the jobs not snoozed above the lists", async () => {
+    let shell = await show("/c/work", [running, snoozedJob]);
+    let jobs = card(shell)!;
+    expect(jobs.jobs).toEqual([running]);
+    expect(jobs.snoozed).toBe(false);
+    expect(jobs.nextElementSibling!.classList.contains("cards")).toBe(true);
+    expect(jobs.sources.get("gh")).toBeDefined();
+  });
+
+  it("shows the jobs above the agenda too, across the page", async () => {
+    let event = makeEvent(new Date(2026, 0, 14, 16), new Date(2026, 0, 14, 17));
+    let shell = await show("/c/work", [running], [rest], [], [event]);
+    let jobs = card(shell)!;
+    expect(jobs.parentElement).toBeNull();
+    expect(jobs.nextElementSibling!.classList.contains("layout")).toBe(true);
+  });
+
+  it("has no card without jobs to show", async () => {
+    let shell = await show("/c/work", []);
+    expect(card(shell)).toBeNull();
+    document.body.replaceChildren();
+    // Snoozed ones are in the Snoozed view.
+    shell = await show("/c/work", [snoozedJob]);
+    expect(card(shell)).toBeNull();
+  });
+
+  it("still says there's nothing to do beside jobs", async () => {
+    let shell = await show("/c/work", [running], []);
+    expect(card(shell)).not.toBeNull();
+    expect(
+      shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
+    ).toBe("Nothing to do.");
+  });
+
+  it("shows the snoozed jobs in the Snoozed view", async () => {
+    let snoozedGroup = group(5, { snoozed_forever: true });
+    let shell = await show(
+      "/c/work/snoozed",
+      [running, snoozedJob],
+      [],
+      [snoozedGroup],
+    );
+    let jobs = card(shell)!;
+    expect(jobs.jobs).toEqual([snoozedJob]);
+    expect(jobs.snoozed).toBe(true);
+    expect(jobs.previousElementSibling!.localName).toBe("h2");
+    expect(jobs.nextElementSibling!.classList.contains("cards")).toBe(true);
+    expect(rows(shell)).toHaveLength(1);
+  });
+
+  it("doesn't say nothing is snoozed when jobs are", async () => {
+    let shell = await show("/c/work/snoozed", [snoozedJob], [], []);
+    expect(card(shell)).not.toBeNull();
+    expect(shell.shadowRoot!.querySelector(".card.empty")).toBeNull();
+    document.body.replaceChildren();
+    shell = await show("/c/work/snoozed", [running], [], []);
+    expect(card(shell)).toBeNull();
+    expect(
+      shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
+    ).toBe("Nothing is snoozed.");
+  });
+
+  it("snoozes, unsnoozes and hides jobs", async () => {
+    let shell = await show("/c/work", [running]);
+    let calls = mockFetch({
+      "GET /api/contexts/work/items": [rest],
+      "GET /api/contexts/work/snoozed": [],
+      "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [running],
+    });
+    let until = new Date(2026, 0, 15, 9);
+    let fire = async (event: JobActionEvent, count: number) => {
+      card(shell)!.dispatchEvent(event);
+      await vi.waitFor(() => expect(changes(calls)).toHaveLength(count));
+    };
+    await fire(
+      new JobActionEvent({ action: "snooze", job: running, until }),
+      1,
+    );
+    await fire(
+      new JobActionEvent({ action: "snooze-status", job: running }),
+      2,
+    );
+    await fire(new JobActionEvent({ action: "unsnooze", job: running }), 3);
+    await fire(new JobActionEvent({ action: "hide", job: running }), 4);
+    expect(changes(calls)).toEqual([
+      {
+        method: "PUT",
+        url: "/api/jobs/try/running/snooze",
+        body: { until: until.toISOString() },
+      },
+      {
+        method: "PUT",
+        url: "/api/jobs/try/running/snooze",
+        body: { until_status_changes: true },
+      },
+      {
+        method: "DELETE",
+        url: "/api/jobs/try/running/snooze",
+        body: undefined,
+      },
+      { method: "POST", url: "/api/jobs/try/running/hide", body: undefined },
+    ]);
+  });
+
+  it("asks when to snooze a job until", async () => {
+    let shell = await show("/c/work", [running]);
+    let dialog = shell.shadowRoot!.querySelector("date-dialog")!;
+    let pick = vi.spyOn(dialog, "pick");
+    let calls = mockFetch({
+      "GET /api/contexts/work/items": [rest],
+      "GET /api/contexts/work/snoozed": [],
+      "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [running],
+    });
+
+    pick.mockResolvedValueOnce(null);
+    card(shell)!.dispatchEvent(
+      new JobActionEvent({ action: "snooze-custom", job: running }),
+    );
+    await vi.waitFor(() =>
+      expect(pick).toHaveBeenCalledWith("Snooze until", expect.any(Date)),
+    );
+    let until = new Date(2026, 0, 20, 9);
+    pick.mockResolvedValueOnce(until);
+    card(shell)!.dispatchEvent(
+      new JobActionEvent({ action: "snooze-custom", job: running }),
+    );
+    await vi.waitFor(() => expect(changes(calls)).toHaveLength(1));
+    // Not when cancelled.
+    expect(changes(calls)).toEqual([
+      {
+        method: "PUT",
+        url: "/api/jobs/try/running/snooze",
+        body: { until: until.toISOString() },
+      },
+    ]);
+  });
+});
+
 describe("app-shell group drawer", () => {
   function drawer(shell: AppShell): GroupDrawer {
     return shell.shadowRoot!.querySelector("group-drawer")!;
@@ -492,6 +683,7 @@ describe("app-shell group drawer", () => {
       "GET /api/contexts/work/items": [rest, { ...pair, items: [first] }],
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [],
     });
     drawer(shell).dispatchEvent(
       new ItemActionEvent({ action: "ungroup", item: second }),
@@ -522,7 +714,9 @@ describe("app-shell settings", () => {
       "GET /api/contexts/home/items": [],
       "GET /api/contexts/home/snoozed": [],
       "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [],
       "GET /api/contexts/home/agenda": [],
+      "GET /api/contexts/home/jobs": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -550,6 +744,7 @@ describe("app-shell settings", () => {
     name: "Google Tasks",
     due_from: [],
     events_only: false,
+    jobs_only: false,
     fields: [
       {
         key: "account",

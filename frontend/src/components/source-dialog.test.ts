@@ -30,6 +30,7 @@ let tasks: SourceType = {
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
   events_only: false,
+  jobs_only: false,
   fields: [
     {
       key: "account",
@@ -259,6 +260,7 @@ describe("source-dialog", () => {
       name: "Google Calendar",
       due_from: [{ value: "modified", label: "Last modified" }],
       events_only: true,
+      jobs_only: false,
       fields: [
         {
           key: "all_day",
@@ -301,5 +303,25 @@ describe("source-dialog", () => {
     let [settings] = save.mock.calls[0] as unknown as [SourceSettings];
     expect(settings.config).toEqual({ all_day: false });
     expect(settings.default_due).toBeUndefined();
+  });
+
+  it("has no default due date for types only giving jobs", async () => {
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let save = vi.fn(async () => {});
+    let jobs: SourceType = {
+      id: "try",
+      name: "Try pushes",
+      due_from: [{ value: "modified", label: "Last modified" }],
+      events_only: false,
+      jobs_only: true,
+      fields: [],
+    };
+    dialog.show(jobs, null, [], [], "work", save);
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    expect(
+      root.querySelector("wa-select[label='Automatic due date']"),
+    ).toBeNull();
   });
 });

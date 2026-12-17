@@ -188,6 +188,7 @@ async fn is_listed_as_an_events_only_type() {
         .find(|t| t["id"] == "google-tasks")
         .unwrap();
     assert_eq!(tasks["events_only"], false);
+    assert_eq!(tasks["jobs_only"], false);
 }
 
 #[tokio::test]

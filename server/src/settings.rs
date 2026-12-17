@@ -279,6 +279,7 @@ pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     for query in [
         "DELETE FROM items WHERE source_id = ?1",
         "DELETE FROM agenda_events WHERE source_id = ?1",
+        "DELETE FROM jobs WHERE source_id = ?1",
         "DELETE FROM link_labels WHERE source_id = ?1",
         "DELETE FROM source_status WHERE source_id = ?1",
     ] {

@@ -99,7 +99,7 @@ export function sourceSettings(
   if (creating) {
     settings.type = type.id;
   }
-  if (type.events_only) {
+  if (type.events_only || type.jobs_only) {
     return settings;
   }
   // Anything that isn't a whole number (including nothing) is sent as 0 so

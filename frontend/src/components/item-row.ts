@@ -103,9 +103,10 @@ const GROUP_ICON = "stacks";
 /** Reference icon URLs that failed to load, so they aren't tried again. */
 let failedIcons = new Set<string>();
 
-/** An item's icon, or its source's, in an element with `className`. */
+/** An item's icon, or its source's, in an element with `className`. Jobs,
+ * which have no icon of their own, pass `{ icon: null }`. */
 export function renderItemIcon(
-  item: Item,
+  item: Pick<Item, "icon">,
   source: Source | undefined,
   className: string,
 ) {

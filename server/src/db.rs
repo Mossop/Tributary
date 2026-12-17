@@ -389,6 +389,9 @@ pub enum Filter {
 ///
 /// Items are identified by their URL: when several sources yield the same
 /// one, only the copy that would be listed first is.
+///
+/// Active groups any of whose items refers to something an in-progress job
+/// of the given sources refers to (see [`crate::jobs`]) are left out.
 pub async fn list_groups(
     pool: &SqlitePool,
     source_ids: &[&str],
@@ -396,6 +399,10 @@ pub async fn list_groups(
     now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<Group>> {
     let labels = link_labels(pool, "item", source_ids).await?;
+    let suppressing = match filter {
+        Filter::Active => crate::jobs::suppressing_references(pool, source_ids).await?,
+        Filter::Snoozed => HashSet::new(),
+    };
     let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
@@ -434,8 +441,17 @@ pub async fn list_groups(
     // Rows are in list order, so each group's first is its earliest due.
     let mut groups: Vec<Group> = Vec::new();
     let mut positions: HashMap<i64, usize> = HashMap::new();
+    // Groups with an item an in-progress job refers to.
+    let mut suppressed: HashSet<i64> = HashSet::new();
     for row in rows {
         let id = row.group_id;
+        if !suppressing.is_empty()
+            && parse_references(&row.refs)
+                .iter()
+                .any(|reference| suppressing.contains(reference))
+        {
+            suppressed.insert(id);
+        }
         let state = row.state();
         let summary = row.summary.clone();
         let (due_overridden, scheduled_overridden) = (row.due_overridden, row.scheduled_overridden);
@@ -463,6 +479,7 @@ pub async fn list_groups(
         group.items.push(item);
     }
     groups.retain(|group| group.state.is_snoozed(now) == (filter == Filter::Snoozed));
+    groups.retain(|group| !suppressed.contains(&group.id));
     for group in &mut groups {
         // The first of the best kind leads.
         let lead = (0..group.items.len())

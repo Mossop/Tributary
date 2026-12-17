@@ -9,7 +9,7 @@ use chrono::Utc;
 use tokio::sync::broadcast;
 use tributary::db::{self, SourceStatus};
 use tributary::events::Event;
-use tributary::sources::{EventResponse, EventTime, SourceEvent};
+use tributary::sources::{EventResponse, EventTime, JobStatus, SourceEvent, SourceJob};
 
 use common::{TestApp, item, start, start_polling, start_with, wait_for};
 
@@ -177,6 +177,31 @@ async fn changed_fetches_are_stored() {
     assert_eq!(updates(&mut events, &id), 1);
     let agenda = app.get("/api/contexts/default/agenda").await;
     assert_eq!(agenda.as_array().unwrap().len(), 1);
+
+    // And jobs, a change of status included.
+    app.source("a").set_jobs(vec![job(JobStatus::InProgress)]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 0);
+    app.source("a").set_jobs(vec![job(JobStatus::Complete)]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    let jobs = app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs[0]["status"], "complete");
+}
+
+/// A job started on 1 January 2026.
+fn job(status: JobStatus) -> SourceJob {
+    SourceJob {
+        id: "j".to_string(),
+        name: "Job".to_string(),
+        url: "https://example.com/jobs/j".to_string(),
+        status,
+        started: common::time(1),
+        finished: None,
+        references: Vec::new(),
+    }
 }
 
 #[tokio::test]

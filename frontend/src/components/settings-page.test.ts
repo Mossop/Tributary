@@ -67,6 +67,7 @@ let tasks: SourceType = {
   name: "Google Tasks",
   due_from: [{ value: "modified", label: "Last modified" }],
   events_only: false,
+  jobs_only: false,
   fields: [
     {
       key: "account",
@@ -454,6 +455,36 @@ describe("settings-page", () => {
     buttons.find((b) => b.textContent!.trim() == "Cancel")!.click();
     expect(calls).toEqual([]);
   });
+
+  it("warns what deleting a source loses, by its type", async () => {
+    mockFetch();
+    let jobsType: SourceType = {
+      ...tasks,
+      id: "try",
+      name: "Try pushes",
+      events_only: false,
+      jobs_only: true,
+    };
+    let { page } = await render([
+      makeSource({ id: "t", type: "google-tasks", name: "Tasks" }),
+      makeSource({ id: "j", type: "try", name: "Try" }),
+    ]);
+    page.sourceTypes = [tasks, jobsType];
+    await page.updateComplete;
+    let message = async (name: string) => {
+      clickInRow(page, name, "Delete");
+      let dialog = page.shadowRoot!.querySelector("confirm-dialog")!;
+      await dialog.updateComplete;
+      return dialog.shadowRoot!.textContent!.replace(/\s+/g, " ");
+    };
+    expect(await message("Tasks")).toContain(
+      "Delete the source “Tasks”? Its snoozes and due dates will be lost.",
+    );
+    // Jobs-only sources get no warning.
+    let jobs = await message("Try");
+    expect(jobs).toContain("Delete the source “Try”?");
+    expect(jobs).not.toContain("will be");
+  });
   /** The tab group says a tab was shown, as when it's picked or `active`
    * changes. */
   function showTab(page: SettingsPage, name: string) {
@@ -838,6 +869,7 @@ describe("settings-page", () => {
         name: "GitHub",
         due_from: [],
         events_only: false,
+        jobs_only: false,
         fields: [],
       },
     ];

@@ -294,6 +294,7 @@ async fn lists_offered_source_types() {
             "phabricator",
             "bugzilla",
             "slack",
+            "try",
             "test"
         ]
     );

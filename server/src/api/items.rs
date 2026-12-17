@@ -1,5 +1,5 @@
-//! Items, their groups' state, the agenda's events, refreshing and change
-//! events.
+//! Items, their groups' state, the agenda's events, jobs, refreshing and
+//! change events.
 
 use std::convert::Infallible;
 
@@ -19,6 +19,7 @@ use crate::agenda::{self, AgendaEvent};
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::groups;
+use crate::jobs::{self, Job, Snooze};
 use crate::settings;
 use crate::sources::{Capabilities, EventResponse};
 
@@ -62,6 +63,20 @@ pub async fn context_agenda(
     let source_ids = settings::context_source_ids(&ws.pool, &context).await?;
     let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
     Ok(Json(agenda::list_events(&ws.pool, &source_ids).await?))
+}
+
+/// The jobs of a context's sources that are in progress or recently
+/// finished, and not hidden.
+pub async fn context_jobs(
+    State(ws): State<AppState>,
+    Path(context): Path<String>,
+) -> ApiResult<Json<Vec<Job>>> {
+    find_context(&ws, &context).await?;
+    let source_ids = settings::context_source_ids(&ws.pool, &context).await?;
+    let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+    Ok(Json(
+        jobs::list_jobs(&ws.pool, &source_ids, Utc::now()).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -492,6 +507,74 @@ pub async fn respond_to_event(
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
     running.handle.refresh().await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn find_job(ws: &Workspace, source: &str, job: &str) -> ApiResult<()> {
+    find_source(ws, source).await?;
+    if jobs::has_job(&ws.pool, source, job).await? {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound(format!("unknown job `{job}`")))
+    }
+}
+
+/// Tells open dashboards a job's state changed, through its source.
+fn job_changed(ws: &Workspace, source: String) -> StatusCode {
+    let _ = ws.events.send(Event::SourceUpdated { source_id: source });
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobSnoozeBody {
+    until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    until_status_changes: bool,
+}
+
+/// Snoozes a job until a time (`{"until": ...}`) or until its status changes
+/// (`{"until_status_changes": true}`).
+pub async fn snooze_job(
+    State(ws): State<AppState>,
+    Path((source, job)): Path<(String, String)>,
+    Json(body): Json<serde_json::Value>,
+) -> ApiResult<StatusCode> {
+    let snooze = match serde_json::from_value::<JobSnoozeBody>(body) {
+        Ok(JobSnoozeBody {
+            until: Some(until),
+            until_status_changes: false,
+        }) => Snooze::Until(until),
+        Ok(JobSnoozeBody {
+            until: None,
+            until_status_changes: true,
+        }) => Snooze::UntilStatusChanges,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "give `until` or `until_status_changes: true`".to_string(),
+            ));
+        }
+    };
+    find_job(&ws, &source, &job).await?;
+    jobs::snooze(&ws.pool, &source, &job, snooze).await?;
+    Ok(job_changed(&ws, source))
+}
+
+pub async fn unsnooze_job(
+    State(ws): State<AppState>,
+    Path((source, job)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    find_job(&ws, &source, &job).await?;
+    jobs::unsnooze(&ws.pool, &source, &job).await?;
+    Ok(job_changed(&ws, source))
+}
+
+pub async fn hide_job(
+    State(ws): State<AppState>,
+    Path((source, job)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    find_job(&ws, &source, &job).await?;
+    jobs::hide(&ws.pool, &source, &job).await?;
+    Ok(job_changed(&ws, source))
 }
 
 pub async fn activity(State(ws): State<AppState>) -> StatusCode {

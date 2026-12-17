@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "./api.ts";
-import { makeEvent, makeGroup, makeItem, mockFetch } from "./test-helpers.ts";
+import {
+  makeEvent,
+  makeGroup,
+  makeItem,
+  makeJob,
+  mockFetch,
+} from "./test-helpers.ts";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -118,6 +124,34 @@ describe("api", () => {
         "/api/agenda/cal/a%2Fb/response",
         { response: "declined", note: "Away" },
       ],
+    ]);
+  });
+
+  it("fetches a context's jobs", async () => {
+    let jobs = [makeJob()];
+    let calls = mockFetch({ "GET /api/contexts/a%20b/jobs": jobs });
+    expect(await api.getJobs("a b")).toEqual(jobs);
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/contexts/a%20b/jobs",
+    ]);
+  });
+
+  it("snoozes, unsnoozes and hides jobs", async () => {
+    let calls = mockFetch();
+    let job = makeJob({ source_id: "try", id: "a/b" });
+    await api.snoozeJob(job, new Date("2026-02-01T09:00:00Z"));
+    await api.snoozeJob(job, null);
+    await api.unsnoozeJob(job);
+    await api.hideJob(job);
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      [
+        "PUT",
+        "/api/jobs/try/a%2Fb/snooze",
+        { until: "2026-02-01T09:00:00.000Z" },
+      ],
+      ["PUT", "/api/jobs/try/a%2Fb/snooze", { until_status_changes: true }],
+      ["DELETE", "/api/jobs/try/a%2Fb/snooze", undefined],
+      ["POST", "/api/jobs/try/a%2Fb/hide", undefined],
     ]);
   });
 

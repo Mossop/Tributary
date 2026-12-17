@@ -54,7 +54,14 @@ Remove what a change makes untrue as well as adding what's new.
   items have a `links_text` holding their links with words saying what
   most are (one says nothing, one is behind "click here"), for link
   labels. Items like real sources' have a
-  `context` worded as those sources word it, for group summaries. Both servers run under `mise
+  `context` worded as those sources word it, for group summaries. A stub
+  source "Try" has try pushes from `dev/demo-jobs.jq`, for the "Waiting
+  on" card, relative to when `demo` starts: one in progress (started 20
+  minutes ago, referring to D4242 and bug 263547, so the group of the
+  "bug", "revision" and "task-links" items is hidden from the lists while
+  it runs), one failed an hour ago, one complete three hours ago, one
+  cancelled five hours ago and one complete 30 hours ago (too old to be
+  listed). Both servers run under `mise
   watch`, plus `dev:ollama`; the database is only reset and seeded when
   `demo` starts, so server restarts keep it).
   Keep task `sources` up to date when adding files the tasks depend on. Pass `-C <repo root>` rather
@@ -107,15 +114,21 @@ Remove what a change makes untrue as well as adding what's new.
   is refused (409, naming them: `context_source_names`) while it has
   sources, as is deleting the last one. `context_source_ids` lists a
   context's sources by name, the order the agenda picks copies of an event
-  in. `delete_source` deletes its items, agenda events, link labels and
-  status. Migration 0025 replaced the old
+  in. `delete_source` deletes its items, agenda events, jobs, link labels
+  and status. Migration 0025 replaced the old
   many-to-many `source_contexts`, keeping each source's first context by
   position.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
   fn, secret handling, OAuth scopes, select options fn) and `Registry`.
   `Source::fetch` returns `Vec<SourceEntry>`, each a `SourceEntry::Item`
-  (`SourceItem`) or `SourceEntry::Event` (`SourceEvent`, for the agenda):
-  one fetch method by the owner's choice, not one per kind. `SourceEvent`
+  (`SourceItem`), `SourceEntry::Event` (`SourceEvent`, for the agenda) or
+  `SourceEntry::Job` (`SourceJob`, see `jobs.rs`): one fetch method by the
+  owner's choice, not one per kind. `SourceJob` has `id`, `name`, `url`,
+  `status` (`JobStatus`: `in_progress`, `complete`, `failed`,
+  `cancelled`, with `as_str`/`parse`), `started`, `finished` (may be left
+  out) and `references` (what it's about, no self-reference;
+  `skip_serializing`, as the API sends them described through `jobs::Job`).
+  `SourceEvent`
   has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `conference_url`
   (its video call's address, if it has one), `response`
   (`EventResponse`: `accepted`, `tentative`, `unanswered`, `declined`,
@@ -131,7 +144,10 @@ Remove what a change makes untrue as well as adding what's new.
   may be left out when deserializing. `SourceType::events_only` marks a
   type whose sources only return events (`events_only` in
   `/api/source-types`, so the frontend hides default due dates; there's
-  nothing for them to apply to). `FieldKind::Checkbox` is a JSON boolean,
+  nothing for them to apply to). `SourceType::jobs_only` likewise marks a
+  type whose sources only return jobs (`jobs_only` in
+  `/api/source-types`), but unlike `events_only` doesn't change their
+  polling interval. `FieldKind::Checkbox` is a JSON boolean,
   missing meaning off, and is never checked as required.
   `Source::respond(event_id, response, note)` answers an event's
   invitation, only ever with `Accepted` or `Declined` (the note only sent
@@ -148,9 +164,10 @@ Remove what a change makes untrue as well as adding what's new.
   (`conduit.rs` is the Conduit client; the review rules are in
   `review_reason`), `sources/bugzilla/` (`client.rs` is the REST client),
   `sources/slack/` (Slack's MCP tools through a gateway such as Runlayer;
-  `results.rs` parses the search tool's LLM-oriented text output)
+  `results.rs` parses the search tool's LLM-oriented text output),
+  `sources/treeherder.rs` (Try pushes, as jobs)
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
-  only), returning the `items` and `events` arrays of its config (their
+  only), returning the `items`, `events` and `jobs` arrays of its config (their
   `links_text` and events' `attachments` included), with
   `respond`'s answers (kept in memory by event id, until it's rebuilt)
   applied to the events. `sources/references.rs` builds and finds item references, which
@@ -299,6 +316,44 @@ Remove what a change makes untrue as well as adding what's new.
     adding an account fails with "doesn't offer Slack search". Don't connect
     to Slack's own MCP server by OAuth with another app's identity (e.g.
     Claude's Slack app client id); that was ruled out.
+  - Try pushes (`try`, "Try pushes", `sources/treeherder.rs`; `try` is a
+    keyword, hence the module's name) is jobs only and the first listed
+    type without an account: Treeherder reads are anonymous. Its one
+    field is `author`; the repository is fixed (`firefox-dev`), and the
+    config's `api_url` (Treeherder) and `lando_url` aren't fields, only
+    set by tests. Requests send `User-Agent: tributary`, as Treeherder
+    refuses library defaults with a 403, over HTTP/1.1 only
+    (`http1_only`), as Lando answers reqwest's HTTP/2 requests with a 406
+    (curl's are fine). Each fetch lists
+    `/api/project/firefox-dev/push/?author=&push_timestamp__gte=<now − 48
+    hours>&count=20` (older pushes finished over 24 hours ago, from the
+    tasks' 24 hour deadline), then per push, `buffered(ITEM_REQUESTS)`, its
+    status and tested commits. Status: `push/{id}/status/` counts leave out
+    tier 3 and every failure classified other than "not classified", so a
+    `usercancel` there is cancelled and a `testfailed`, `busted` or
+    `exception` failed; otherwise `/api/jobs/?push_id=&tier__lt=3&result=`
+    for each of those three (rows are arrays in `job_property_names`'
+    order, `failure_classification_id` found by name; paged by `next`) is
+    failed if any row's classification isn't in `KNOWN_FAILURES` (2, 3, 4,
+    7: fixed by commit, expected fail, intermittent, autoclassified
+    intermittent); otherwise in progress if pending + running + unscheduled
+    > 0 or nothing completed, else complete. Retriggers are ignored.
+    Tested commits: `revisions` (newest first) without a tip whose message
+    has ``Pushed via `mach try``, up to the first that Lando's
+    `/api/git2hg/firefox/<revision>` knows (200 landed, 404 not), asked
+    newest first. The job's `name` is the newest tested commit's first
+    line without a leading "Bug N" and its punctuation (`BUG_PREFIX`,
+    copied from Phabricator's `TITLE_BUG_PREFIX`, as the bug is a
+    reference; a "WIP:" before it is kept), else the tip's first line as
+    it is, `url` the real Treeherder's jobs page for the
+    push's revision, `started` its `push_timestamp`, no `finished`, and
+    `references` each tested commit's leading "Bug N" (`BUG`, Phabricator's
+    `TITLE_BUG`, as `known_in_text` only finds URLs) then `known_in_text` of its message,
+    without `short_link`s (jobs' references aren't resolved). In memory,
+    per source: cancelled pushes (not asked again) and each push's tested
+    commit count once Lando answered; a Lando failure counts every commit
+    as tested for that fetch only, logged at `warn`. Treeherder failures
+    fail the fetch.
 - `accounts.rs` — connected accounts in SQLite, of five providers (Google,
   GitHub, Phabricator, Bugzilla, Slack). `secret` is a Google refresh token
   or the provider's token (GitHub access token, Conduit token, Bugzilla API
@@ -380,7 +435,11 @@ Remove what a change makes untrue as well as adding what's new.
   lives in `list_groups`: by the later of the group's scheduled and due
   dates (or the one it has) ascending, so overdue groups (longest overdue
   first) come before upcoming ones, then those with neither by their
-  newest member's `modified` descending.
+  newest member's `modified` descending. For `Filter::Active` only,
+  `list_groups` leaves out every group any of whose listed items has a
+  reference (its self-reference included) in
+  `jobs::suppressing_references` for the same sources, beside the snooze
+  `retain`; the Snoozed view is unaffected.
 - `groups.rs` — regrouping, run in `replace_items`'s transaction, after
   `delete_source` and once at startup. It connects items across every
   source by reference (union-find), then assigns each new group a stored
@@ -516,19 +575,22 @@ Remove what a change makes untrue as well as adding what's new.
   settings choose, so items whose times fall on the same day there are due
   on the same day.
 - `scheduler.rs` — one polling task per source, fetching as soon as it
-  starts. It splits the fetched entries into items and events. After each
-  fetch it resolves short links and looks up Drive files in the items' and
-  events' references, applies default due dates to the items, in that
-  order, then stores the events
-  (`agenda::replace_events`) and the items (`db::replace_items`, which
-  records the success). A failed fetch keeps both.
-  The task remembers what it last stored (the items as stored, events and
-  defaulted ids) and whether the last fetch succeeded: a successful fetch
+  starts. It splits the fetched entries into items, events and jobs. After
+  each fetch it resolves short links and looks up Drive files in the items'
+  and events' references (not jobs'), applies default due dates to the
+  items, in that order, then stores the events
+  (`agenda::replace_events`), the jobs (`jobs::replace_jobs`, given the
+  same `now` as the items) and the items (`db::replace_items`, which
+  records the success). A failed fetch keeps all three.
+  The task remembers what it last stored (the items as stored, events, jobs
+  and defaulted ids) and whether the last fetch succeeded: a successful fetch
   equal to it after a success only records the success
   (`db::record_success`), with no storing, regrouping or `SourceUpdated`.
   A failed fetch keeps the memory but the next success stores (clearing
   the error), as does one after a failed store; the memory is per task,
-  so a restart or source edit stores in full.
+  so a restart or source edit stores in full. Skipping an unchanged fetch
+  is safe for jobs, though `replace_jobs` uses `now`: a job's status is
+  part of what's compared, so a status change is always stored.
   `SourceHandle` forces
   refreshes (`wake`, `refresh`) or asks for one only if the last fetch is
   stale, finished (even if it failed) longer ago than half the active
@@ -556,6 +618,32 @@ Remove what a change makes untrue as well as adding what's new.
   never listed. Sorted by start, all-day events from midnight UTC, before
   timed ones starting then (the frontend splits by local day). Events
   aren't items: no groups, snoozes, dates or summaries.
+- `jobs.rs` — jobs the user is waiting on (CI runs, AI tasks) in `jobs`
+  (migration 0031; keyed by source and job id; `status` as
+  `JobStatus::as_str`, `started`/`finished` epoch milliseconds,
+  references as JSON in `refs`, like items'; and the user's state:
+  `hidden`, `snoozed_until`, `snoozed_status`). Jobs aren't items: no
+  groups, dates, kinds or summaries. `replace_jobs(pool, source, jobs,
+  now)` upserts the fetched jobs keeping their state and deletes the
+  source's others (state and all), in one transaction. Stored `finished`
+  is NULL while in progress, else the source's, else what was stored (if
+  it was already finished), else `now` if it was stored in progress (seen
+  finishing), else (first seen finished) `started`. A `snoozed_status`
+  that differs from the fetched status is cleared (the snooze "until its
+  status changes" ends); `snoozed_until` is left alone. `snooze` takes a
+  `Snooze` (`Until(instant)`, clearing `snoozed_status`, or
+  `UntilStatusChanges`, setting `snoozed_status` to the current status and
+  clearing `snoozed_until`); `unsnooze` clears both; `hide` sets `hidden`;
+  `has_job`. `list_jobs(pool, sources, now)` returns `Job`s (`source_id`,
+  the flattened `SourceJob` with the stored `finished`, `references`
+  described with `db::describe` and `db::referenced_drive_files`, no link
+  labels, `snoozed`, a future `snoozed_until` or a `snoozed_status`, and
+  `snoozed_until`, null when none is in the future, so null with
+  `snoozed` means until the status changes) of the sources that aren't
+  hidden and are in progress or finished within 24 hours (`LISTED_FOR`),
+  by `started` descending. `suppressing_references` is the references of
+  the sources' in-progress, unhidden jobs (snoozed included), which
+  `db::list_groups` hides items by.
 - `activity.rs` — active/idle tracking from client pings.
 - `events.rs` — broadcast events (`SourceUpdated`, `GroupStateChanged`,
   `SettingsChanged`; kebab-case in JSON) streamed over SSE at `/api/events`. The
@@ -568,7 +656,17 @@ Remove what a change makes untrue as well as adding what's new.
   none; 400 for any other response, 404 for an unknown source or an event
   not stored for it, 409 if the source isn't running, 502 if it fails,
   then a refresh, like `perform_action`; the frontend sends the merged
-  event's kept copy's `source_id` and `id`), `settings_api.rs`, `accounts_api.rs`
+  event's kept copy's `source_id` and `id`), and jobs: `GET
+  /api/contexts/{context}/jobs` (`jobs::list_jobs` for the context's
+  sources, 404 for an unknown context), `PUT
+  /api/jobs/{source}/{job}/snooze` (body `{"until": "<RFC 3339>"}` or
+  `{"until_status_changes": true}`, read as a `Value` then
+  `JobSnoozeBody` with `deny_unknown_fields` so anything else is 400, not
+  axum's 422), `DELETE` of it to unsnooze and `POST
+  /api/jobs/{source}/{job}/hide`; those three are 404 for an unknown
+  source or a job not stored for it, and send `SourceUpdated` for the
+  job's source (deliberately no event of their own)), `settings_api.rs`,
+  `accounts_api.rs`
   including the OAuth connect/callback redirects: connecting takes an
   optional `return_to`, a local path kept with the pending OAuth state
   (`Accounts::begin_connect`; anything not on the dashboard, checked as
@@ -597,10 +695,15 @@ Remove what a change makes untrue as well as adding what's new.
   items view `fetchItems` loads the context's agenda (`State.agenda`,
   `api.getAgenda`) alongside the items and snoozed groups, so it reloads
   whenever they do (source updates, the tick) and fails the same way; the
-  Snoozed view and settings don't load it. `respondToEvent`
+  Snoozed view and settings don't load it. In both the items and Snoozed
+  views it also loads the context's jobs (`State.jobs`, `api.getJobs`,
+  snoozed ones included; `app-shell` picks those for each view), and
+  `navigate` clears them, like the agenda. `respondToEvent`
   (`api.respondToEvent`, `PUT /api/agenda/.../response`) goes through
   `mutate`, so a failure shows in the error callout and a success
-  reloads. Kind and
+  reloads, as do `snoozeJob` (a time, or null for until its status
+  changes: `api.snoozeJob` sends `{until}` or
+  `{until_status_changes: true}`), `unsnoozeJob` and `hideJob`. Kind and
   section toggles are applied at once and rolled back if saving fails. It
   remembers the last context viewed (`lastContext`, also in
   `sessionStorage` so it survives reloads and connecting a Google account),
@@ -673,7 +776,7 @@ Remove what a change makes untrue as well as adding what's new.
   sources whose account needs reconnecting, the source form's values and
   the settings sent from them: checkbox fields are booleans in the form
   values and are always sent, as `true` or `false`; types with
-  `events_only` send no `default_due`).
+  `events_only` or `jobs_only` send no `default_due`).
 - `app-shell` lays the items view out as cards: the header with the kind
   filter bar below it (shift or middle click shows only that kind), then a
   "Today" card and an "Everything else" card. While any group is listed
@@ -693,6 +796,18 @@ Remove what a change makes untrue as well as adding what's new.
   19rem column on the right, sticky, at most the viewport's height and
   scrolling itself; below that it's a card above the lists. Otherwise the
   page is as it was, without `.layout`. The agenda keeps its own clock.
+  Jobs not snoozed are shown in `jobs-card` under the header (and any
+  error), above the cards and, when shown, `.layout`, so it spans the
+  agenda's column too; only when there are any. In the Snoozed view the
+  snoozed jobs are a `snoozed` `jobs-card` under the "Snoozed" heading,
+  above the groups' card, which isn't shown, rather than saying "Nothing
+  is snoozed.", when no groups are snoozed but jobs are. The kind filter,
+  section collapsing and dragging don't touch jobs, and the Snoozed
+  button's count is only of groups. `onJobAction` handles the card's
+  `job-action`: `snooze` and `snooze-status` call `store.snoozeJob`
+  (with null for the latter), `snooze-custom` first asks `date-dialog`'s
+  `pick` (date and time, as for groups), `unsnooze` and `hide` call
+  `unsnoozeJob` and `hideJob`.
   `app-shell` handles the panel's `agenda-action` (`onAgendaAction`):
   accepting calls `store.respondToEvent` at once, declining first asks
   its `decline-dialog` (`pick`, with the event's title), sending the note
@@ -823,7 +938,26 @@ Remove what a change makes untrue as well as adding what's new.
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
   kept close to it so the text stays readable, or a hollow dot. Video
   calls are only joined from the Now section. An empty day says "Nothing scheduled", or "Nothing else
-  today" when today's events are over), `date-dialog`,
+  today" when today's events are over), `jobs-card` (the "Waiting on"
+  card, styled like `app-shell`'s cards, from its `jobs`, `sources` and
+  `now`: a `.job` line each, keyed by source and id, with the source's
+  icon (`item-row`'s `renderItemIcon`, given `{icon: null}`), the name
+  linking to `url` in a new tab, cut off with its whole text in a
+  tooltip, its references from `item-row`'s `renderReferences` (badges,
+  or a "Links" menu past three), then at the right the Snooze menu, like
+  item rows' (`snoozePresets(now)`, "Pick a date…", then "Until status
+  changes" where they have "Forever"), a plain small Hide button
+  (the `delete` trash can icon, no confirmation) and the status dot (`.status` and
+  the status as classes, `role="img"` with the status's label from
+  `STATUS_LABELS` as its `aria-label` and tooltip): brand and pulsing like
+  `agenda-panel`'s `.now` (not under reduced motion) while in progress,
+  success when complete, danger when failed, neutral when cancelled. With
+  `snoozed` the Snooze menu and Hide are replaced by "Snoozed until
+  <time>" (with the time in a tooltip) or "Snoozed until its status
+  changes", then Unsnooze, as in item rows. Ids are prefixed `job-<index>`.
+  It fires a composed `job-action` (`JobActionEvent`: `snooze` with
+  `until`, `snooze-status`, `snooze-custom`, `unsnooze`, `hide`) for
+  `app-shell` and doesn't call the API), `date-dialog`,
   `decline-dialog` (asks before declining an event, naming it, with an
   optional note: `pick(title)` resolves with the trimmed note, empty for
   none, or null if cancelled; the note field is cleared on each opening),
@@ -852,8 +986,8 @@ Remove what a change makes untrue as well as adding what's new.
   another context's tab (highlighted while it's dragged over) moves it
   there with `updateSource`, staying on the tab shown and showing a
   failure in the page's callout. Deleting a source warns that its snoozes
-  and due dates will be lost, except for `events_only` types, which have
-  none. A card's "Add source" menu disables a
+  and due dates will be lost, except for `events_only` and `jobs_only`
+  types. A card's "Add source" menu disables a
   type that needs an account when there's none to use and its provider
   isn't `configured` (`missingAccount`), with the Add account menu's
   "Set up in the server configuration first". It reopens the source
@@ -866,8 +1000,8 @@ Remove what a change makes untrue as well as adding what's new.
   `source-dialog` (form generated from the
   source type's fields, after the name and a required context select,
   defaulting to the card it was added from; `checkbox` fields are
-  `wa-checkbox`es, and `events_only` types have no automatic due date
-  controls), `confirm-dialog` (asks before an action and shows its
+  `wa-checkbox`es, and `events_only` and `jobs_only` types have no
+  automatic due date controls), `confirm-dialog` (asks before an action and shows its
   error; use it rather than `window.confirm`), `token-account-dialog` (token
   entry).
 - Tooltips are `wa-tooltip`s, not `title` attributes, shown on hover only
@@ -901,17 +1035,25 @@ Remove what a change makes untrue as well as adding what's new.
   registers a `test` source type and an unlisted, events-only
   `test-events` one sharing its sources; `add_source(key, context)` (or
   `add_events_source`) creates one via the API and `source(key)` returns its controllable `TestSource`
-  (`set_items`, `set_events`; `set_error` fails fetches, events included;
+  (`set_items`, `set_events`, `set_jobs`; `set_error` fails fetches, events
+  and jobs included;
   `respond` records `(event, response, note)`, read with `responses`, and
   applies the answer to its events).
   `tests/agenda.rs` covers the agenda API, answering invitations
   included, and how Drive references are named (lookup, attachment, link
   label, seeded in `link_labels`), seeding `drive_files` and
   `short_links` (`db::save_drive_file`, `db::save_short_link`) to test
-  events' references without requests.
+  events' references without requests. `tests/jobs.rs` covers jobs: the
+  listing window, snoozing, hiding, forgetting jobs no longer returned,
+  and in-progress jobs hiding the groups whose items they refer to. Jobs'
+  times there are relative to the real clock, as the scheduler and the
+  API use `Utc::now()`.
 - Real sources are tested by intercepting HTTP with wiremock (see
   `tests/github.rs`, and `phabricator.rs`, `bugzilla.rs`, `slack.rs`);
   sources take a configurable API base URL for this.
+  `tests/treeherder.rs` mocks Treeherder and Lando, building the source
+  from the registry and calling `fetch` directly (twice, for what it
+  remembers), plus one test through the API.
   `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
   endpoints end to end, `tests/google_calendar.rs` the Calendar API (adding
   the account directly with `accounts::save_account`), and `tests/summaries.rs` the model
@@ -927,7 +1069,10 @@ Remove what a change makes untrue as well as adding what's new.
   fixtures, `tooltipText`/`withTooltip` for finding controls by tooltip, and
   `dragEvent` for drag and drop, and `makeEvent`/`makeAllDayEvent` agenda
   events (with no `references` unless given; tests build their times with
-  local `Date`s, so they pass in any time zone). Component tests `vi.mock` the Web Awesome component modules
+  local `Date`s, so they pass in any time zone), and `makeJob` a job (an
+  in-progress try push from source `try`, not snoozed). Routes mocked for
+  the store or `app-shell` need `GET /api/contexts/<context>/jobs`, as an
+  unmocked request's 204 leaves `State.jobs` undefined. Component tests `vi.mock` the Web Awesome component modules
   because happy-dom lacks form-associated custom element support.
 
 ## Scope notes

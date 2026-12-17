@@ -156,6 +156,8 @@ pub struct SourceTypeInfo {
     /// Sources only produce events for the agenda, so default due dates
     /// don't apply.
     events_only: bool,
+    /// Sources only produce jobs, so default due dates don't apply.
+    jobs_only: bool,
 }
 
 pub async fn list_source_types(State(ws): State<AppState>) -> Json<Vec<SourceTypeInfo>> {
@@ -176,6 +178,7 @@ pub async fn list_source_types(State(ws): State<AppState>) -> Json<Vec<SourceTyp
                     })
                     .collect(),
                 events_only: t.events_only,
+                jobs_only: t.jobs_only,
             })
             .collect(),
     )

@@ -42,6 +42,7 @@ pub fn router(workspace: AppState) -> Router {
         .route("/contexts/{context}/items", get(items::context_items))
         .route("/contexts/{context}/snoozed", get(items::context_snoozed))
         .route("/contexts/{context}/agenda", get(items::context_agenda))
+        .route("/contexts/{context}/jobs", get(items::context_jobs))
         .route("/contexts/{context}/refresh", post(items::refresh_context))
         .route("/source-types", get(settings_api::list_source_types))
         .route(
@@ -94,6 +95,11 @@ pub fn router(workspace: AppState) -> Router {
             "/agenda/{source}/{event}/response",
             put(items::respond_to_event),
         )
+        .route(
+            "/jobs/{source}/{job}/snooze",
+            put(items::snooze_job).delete(items::unsnooze_job),
+        )
+        .route("/jobs/{source}/{job}/hide", post(items::hide_job))
         .route("/activity", post(items::activity))
         .route("/events", get(items::events))
         .fallback(|| async { ApiError::NotFound("not found".to_string()) });

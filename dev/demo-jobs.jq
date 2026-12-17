@@ -1,0 +1,57 @@
+# Jobs for the demo's "Try" stub source: try pushes, for the "Waiting on"
+# card. Times are relative to now, so they read the same whenever it's run.
+# The one in progress tests D4242 and bug 263547, which demo items also
+# refer to, so their group is hidden from the lists while it runs. The one
+# that finished 30 hours ago is too old to be listed.
+
+def at(hours): (now | floor) + hours * 3600 | todate;
+def bug(id): {source: "bugzilla", id: "\(id)"};
+def phab(id): {source: "phab", id: "D\(id)"};
+def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revision=\(revision)";
+
+[
+  {
+    id: "running",
+    name: "Bug 263547 - Don't restore pinned tabs into a closing window r=bob",
+    url: push("3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b"),
+    status: "in_progress",
+    started: at(-20 / 60),
+    references: [phab(4242), bug(263547)]
+  },
+  {
+    id: "failed",
+    name: "Bug 1987654 - Debounce session store writes while restoring windows",
+    url: push("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"),
+    status: "failed",
+    started: at(-2),
+    finished: at(-1),
+    references: [phab(5150), bug(1987654)]
+  },
+  {
+    id: "complete",
+    name: "Bug 1976543 - Remove the unused tab warming preference",
+    url: push("0f1e2d3c4b5a69788796a5b4c3d2e1f0abcdef12"),
+    status: "complete",
+    started: at(-4),
+    finished: at(-3),
+    references: [bug(1976543)]
+  },
+  {
+    id: "cancelled",
+    name: "Bug 1965432 - Log why a source's fetch was skipped",
+    url: push("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a291807"),
+    status: "cancelled",
+    started: at(-5.5),
+    finished: at(-5),
+    references: []
+  },
+  {
+    id: "old",
+    name: "Bug 1954321 - Update the pinned tab icon for dark themes",
+    url: push("1234567890abcdef1234567890abcdef12345678"),
+    status: "complete",
+    started: at(-31),
+    finished: at(-30),
+    references: [bug(1954321)]
+  }
+]

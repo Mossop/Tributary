@@ -7,6 +7,7 @@ import {
   makeEvent,
   makeGroup,
   makeItem,
+  makeJob,
   makeSource,
   mockFetch,
 } from "./test-helpers.ts";
@@ -35,6 +36,7 @@ let sourceTypes: SourceType[] = [
     fields: [],
     due_from: [],
     events_only: false,
+    jobs_only: false,
   },
 ];
 
@@ -97,6 +99,8 @@ function routes(extra: Record<string, unknown> = {}) {
     "GET /api/contexts/home/items": [],
     "GET /api/contexts/work/agenda": [],
     "GET /api/contexts/home/agenda": [],
+    "GET /api/contexts/work/jobs": [],
+    "GET /api/contexts/home/jobs": [],
     ...extra,
   });
 }
@@ -204,6 +208,7 @@ describe("Store", () => {
         "/api/contexts/work/items",
         "/api/contexts/work/snoozed",
         "/api/contexts/work/agenda",
+        "/api/contexts/work/jobs",
       ]),
     );
   });
@@ -224,6 +229,7 @@ describe("Store", () => {
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
+      "GET /api/contexts/work/jobs",
     ]);
   });
 
@@ -265,6 +271,7 @@ describe("Store", () => {
       ["GET", "/api/contexts/work/items", undefined],
       ["GET", "/api/contexts/work/snoozed", undefined],
       ["GET", "/api/contexts/work/agenda", undefined],
+      ["GET", "/api/contexts/work/jobs", undefined],
     ]);
   });
 
@@ -284,6 +291,88 @@ describe("Store", () => {
     expect(store.state.error).toBe("you aren't invited to this event");
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "PUT /api/agenda/cal/e1/response",
+    ]);
+  });
+
+  it("loads the context's jobs with its items", async () => {
+    let job = makeJob();
+    routes({ "GET /api/contexts/work/jobs": [job] });
+    await store.start(work);
+    expect(store.state.jobs).toEqual([job]);
+  });
+
+  it("loads the context's jobs in the snoozed view too", async () => {
+    let job = makeJob({ snoozed: true });
+    routes({ "GET /api/contexts/work/jobs": [job] });
+    await store.start({ view: "snoozed", context: "work" });
+    expect(store.state.jobs).toEqual([job]);
+  });
+
+  it("reports a failed jobs load", async () => {
+    routes({
+      "GET /api/contexts/work/jobs": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.start({ view: "snoozed", context: "work" });
+    expect(store.state.error).toBe("database error");
+  });
+
+  it("clears the jobs when changing context", async () => {
+    routes({ "GET /api/contexts/work/jobs": [makeJob()] });
+    await store.start(work);
+    let navigated = store.navigate({ view: "items", context: "home" });
+    expect(store.state.jobs).toEqual([]);
+    await navigated;
+    expect(store.state.jobs).toEqual([]);
+  });
+
+  it("snoozes, unsnoozes and hides jobs, then reloads", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes();
+    let job = makeJob({ source_id: "try", id: "j/1" });
+    let until = new Date("2026-01-12T09:00:00Z");
+    await store.snoozeJob(job, until);
+    await store.snoozeJob(job, null);
+    await store.unsnoozeJob(job);
+    await store.hideJob(job);
+    let reload = [
+      ["GET", "/api/contexts/work/items", undefined],
+      ["GET", "/api/contexts/work/snoozed", undefined],
+      ["GET", "/api/contexts/work/agenda", undefined],
+      ["GET", "/api/contexts/work/jobs", undefined],
+    ];
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      [
+        "PUT",
+        "/api/jobs/try/j%2F1/snooze",
+        { until: "2026-01-12T09:00:00.000Z" },
+      ],
+      ...reload,
+      ["PUT", "/api/jobs/try/j%2F1/snooze", { until_status_changes: true }],
+      ...reload,
+      ["DELETE", "/api/jobs/try/j%2F1/snooze", undefined],
+      ...reload,
+      ["POST", "/api/jobs/try/j%2F1/hide", undefined],
+      ...reload,
+    ]);
+  });
+
+  it("reports failures to change jobs", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes({
+      "POST /api/jobs/try/j1/hide": new Response(
+        JSON.stringify({ error: "no such job" }),
+        { status: 404 },
+      ),
+    });
+    await store.hideJob(makeJob());
+    expect(store.state.error).toBe("no such job");
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/jobs/try/j1/hide",
     ]);
   });
 
@@ -455,6 +544,7 @@ describe("Store", () => {
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
+      "GET /api/contexts/work/jobs",
     ]);
   });
 
@@ -470,10 +560,12 @@ describe("Store", () => {
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
+      "GET /api/contexts/work/jobs",
       "DELETE /api/items/gh/owner%2Frepo%231/group",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
+      "GET /api/contexts/work/jobs",
     ]);
   });
 
@@ -539,6 +631,7 @@ describe("Store", () => {
     name: "Google Tasks",
     due_from: [],
     events_only: false,
+    jobs_only: false,
     fields: [
       {
         key: "account",

@@ -407,9 +407,46 @@ A Slack account and what to show:
 The gateway's results are text written for agents, which Tributary parses;
 results it can't parse are skipped and logged.
 
+### Try pushes
+
+Your pushes to Mozilla's Try server, from Treeherder, shown as
+[jobs](#jobs). The only setting is **Author**, the email address your
+pushes are made with. No account is needed, as Treeherder can be read
+without one. Only pushes to `firefox-dev` from the last 48 hours are
+followed: Try tasks have a 24 hour deadline, so older pushes finished more
+than a day ago.
+
+A push's status leaves out tier 3 jobs, and failures classified as fixed by
+commit, expected fail, intermittent or autoclassified intermittent; any
+other failure counts, including ones classified as infra, new failures and
+intermittents needing a bug number. It's decided in this order:
+
+1. **Cancelled** if any job was cancelled. A cancelled push isn't asked
+   about again.
+2. **Failed** if any job that counts busted, failed tests or hit an
+   exception.
+3. **In progress** while any job is pending, running or unscheduled, or no
+   job has completed yet (a new push's tasks may not have been created).
+4. Otherwise **complete**.
+
+Retriggers aren't considered: a failed job that passes when retriggered
+leaves the push failed.
+
+A push's name is the first line of the newest commit it tests, without a
+"Bug 123 -" at its start, as the bug is among its references. Its
+references are the bugs those commits' first lines start with ("Bug 123 -
+…") and the known links in their messages (e.g. the Phabricator revision in
+a "Differential Revision:" line). The try syntax commit `mach try` adds at
+the tip is ignored, as are commits already in the main repository (asked
+of Lando, newest first, stopping at the first that has landed), which a
+push can carry when they hadn't been pushed to Try before. A push of only
+a try syntax commit is named by it, with no references. If Lando can't be
+reached, every commit is counted as tested until it answers. Each push
+links to its page on Treeherder.
+
 ### Default due dates
 
-Any source with items (so not Google Calendar) can give items without a
+Any source with items (so not Google Calendar or Try pushes) can give items without a
 due date one, a number of days
 (optionally business days, Monday to Friday) after the date of one of the
 item's times, chosen in the source's settings. The date is the one in
@@ -512,6 +549,39 @@ per line. In its last five minutes an event gives way to any other
 in the section that isn't ending too, so the next meeting takes its place;
 if all of them are ending they stay until they end. The agenda updates
 every minute while the page is visible.
+
+### Jobs
+
+Jobs are things you're waiting on rather than doing, such as a CI run,
+from sources that report them. A context lists its sources' jobs, most
+recently started first: those in progress, and those that finished
+(completed, failed or were cancelled) in the last 24 hours. A job's finish
+time is the one its source gives, else when the dashboard first saw it
+finished, or its start if it was already finished when first seen.
+
+While a job is in progress, items referring to what it's about (e.g. the
+bug or patch it's testing) are left out of the list, along with the rest
+of their groups, as there's nothing to do until it finishes. Only jobs
+from the context's own sources do this. A snoozed group stays in the
+Snoozed view regardless.
+
+A job can be snoozed until a date and time, or until its status changes
+(e.g. until a run in progress finishes); a snoozed job moves to the
+Snoozed view, saying when it comes back, and still hides the items it
+refers to. A job can also be hidden for good: it's never listed again and
+hides nothing. Snoozes and hiding last as long as the source keeps
+returning the job.
+
+The jobs are shown in a "Waiting on" card across the top of the page,
+above the lists and the agenda, only when there are any. Each is a line:
+its source's icon, its name linking to it, links to what it's about (as
+item rows show them), then a Snooze menu (with "Until status changes"
+where items have "Forever"), a Hide button, which doesn't ask first, and a
+dot showing its status: pulsing while in progress, green when complete,
+red when failed and grey when cancelled. In the Snoozed view the snoozed
+jobs are in a card of their own above the snoozed items, each with when
+it's snoozed until and an Unsnooze button. Jobs aren't affected by the
+kind filter.
 
 ### Groups
 

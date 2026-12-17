@@ -116,6 +116,9 @@ export interface SourceType {
   /** Its sources only give events for the agenda, not items, so default
    * due dates don't apply. */
   events_only: boolean;
+  /** Its sources only give jobs, not items, so default due dates don't
+   * apply. */
+  jobs_only: boolean;
 }
 
 /** A due date given to a source's items that don't have one. */
@@ -226,6 +229,28 @@ export interface AgendaEvent {
   end: string;
   /** What it's about, e.g. documents and bugs linked from it. */
   references: Reference[];
+}
+
+/** Where a job is up to. */
+export type JobStatus = "in_progress" | "complete" | "failed" | "cancelled";
+
+/** Something the user is waiting on, e.g. a CI run. Listed while it's in
+ * progress or finished in the last day, unless hidden. */
+export interface Job {
+  source_id: string;
+  /** Unique within its source. */
+  id: string;
+  name: string;
+  url: string;
+  status: JobStatus;
+  started: string;
+  finished: string | null;
+  /** What it's about, e.g. the bugs and revisions it tests. */
+  references: Reference[];
+  snoozed: boolean;
+  /** When its snooze ends; null while snoozed means until its status
+   * changes. */
+  snoozed_until: string | null;
 }
 
 /** Something an item is about, e.g. bug 123. */
@@ -411,6 +436,35 @@ export function respondToEvent(
     `/api/agenda/${encodeURIComponent(event.source_id)}/${encodeURIComponent(event.id)}/response`,
     { response, note },
   );
+}
+
+/** The jobs in a context's sources, snoozed ones included, newest first. */
+export function getJobs(context: string) {
+  return request<Job[]>("GET", `${contextPath(context)}/jobs`);
+}
+
+function jobPath(job: Job) {
+  return `/api/jobs/${encodeURIComponent(job.source_id)}/${encodeURIComponent(job.id)}`;
+}
+
+/** Snoozes a job until a time, or with null until its status changes. */
+export function snoozeJob(job: Job, until: Date | null) {
+  return request<void>(
+    "PUT",
+    `${jobPath(job)}/snooze`,
+    until == null
+      ? { until_status_changes: true }
+      : { until: until.toISOString() },
+  );
+}
+
+export function unsnoozeJob(job: Job) {
+  return request<void>("DELETE", `${jobPath(job)}/snooze`);
+}
+
+/** Hides a job for good. */
+export function hideJob(job: Job) {
+  return request<void>("POST", `${jobPath(job)}/hide`);
 }
 
 /** Tells the server the dashboard is in use. */

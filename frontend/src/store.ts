@@ -7,6 +7,7 @@ import type {
   Group,
   Item,
   ItemKind,
+  Job,
   Section,
   ServerEvent,
   Source,
@@ -59,6 +60,9 @@ export interface State {
   /** The current context's events for today and tomorrow, loaded with
    * `items` in the items view. */
   agenda: AgendaEvent[];
+  /** The current context's jobs, snoozed ones included, loaded with
+   * `items` in both the items and Snoozed views. */
+  jobs: Job[];
   route: Route;
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
@@ -94,6 +98,7 @@ export class Store extends EventTarget {
     items: [],
     snoozed: [],
     agenda: [],
+    jobs: [],
     route: { view: "items", context: null },
     busy: [],
     loaded: false,
@@ -359,7 +364,14 @@ export class Store extends EventTarget {
     } else if (route.context != null) {
       this.setLastContext(route.context);
     }
-    this.update({ route, items: [], snoozed, agenda: [], itemsLoaded: false });
+    this.update({
+      route,
+      items: [],
+      snoozed,
+      agenda: [],
+      jobs: [],
+      itemsLoaded: false,
+    });
     await this.loadItems();
   }
 
@@ -382,23 +394,35 @@ export class Store extends EventTarget {
     }
     let sequence = ++this.loadSequence;
     try {
-      let [items, snoozed, agenda] =
+      let [items, snoozed, agenda, jobs] =
         view == "snoozed"
-          ? await api
-              .getSnoozed(context)
-              .then((items): [Group[], Group[], AgendaEvent[]] => [
+          ? await Promise.all([
+              api.getSnoozed(context),
+              api.getJobs(context),
+            ]).then(
+              ([items, jobs]): [Group[], Group[], AgendaEvent[], Job[]] => [
                 items,
                 items,
                 [],
-              ])
+                jobs,
+              ],
+            )
           : await Promise.all([
               api.getItems(context),
               api.getSnoozed(context),
               api.getAgenda(context),
+              api.getJobs(context),
             ]);
       // Ignore responses that were overtaken by a later load.
       if (sequence == this.loadSequence) {
-        this.update({ items, snoozed, agenda, itemsLoaded: true, error: null });
+        this.update({
+          items,
+          snoozed,
+          agenda,
+          jobs,
+          itemsLoaded: true,
+          error: null,
+        });
       }
     } catch (error) {
       this.fail(error);
@@ -484,6 +508,20 @@ export class Store extends EventTarget {
     note?: string,
   ) {
     return this.mutate(api.respondToEvent(event, response, note));
+  }
+
+  /** Snoozes a job until a time, or with null until its status changes. */
+  snoozeJob(job: Job, until: Date | null) {
+    return this.mutate(api.snoozeJob(job, until));
+  }
+
+  unsnoozeJob(job: Job) {
+    return this.mutate(api.unsnoozeJob(job));
+  }
+
+  /** Hides a job for good. */
+  hideJob(job: Job) {
+    return this.mutate(api.hideJob(job));
   }
 
   async performAction(item: Item, action: string) {
