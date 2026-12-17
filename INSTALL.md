@@ -466,8 +466,8 @@ hidden once they're over.
 Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
 Google Calendar. An event linking to anything (documents, bugs and other
-pages linked from it) has a "Links" menu of them, like rows in the list;
-events happening now list them instead. A day without events says "Nothing scheduled", or for
+pages linked from it) has a link icon in its corner, opening a menu of
+them; events happening now list them instead. A day without events says "Nothing scheduled", or for
 today, once its events are over, "Nothing else today".
 
 Above today, a "Now" section shows the events happening now, from five

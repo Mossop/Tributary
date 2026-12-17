@@ -669,11 +669,15 @@ Remove what a change makes untrue as well as adding what's new.
   .reference-name` undoes `referenceStyles`' badge limits), all
   siblings as links can't nest. In the day lists every event with
   `references` has a "Links" menu of them instead, always (not only past
-  three as in rows): `item-row`'s exported `renderReferencesMenu`, styled
-  by its `referenceStyles`. It's a sibling of the event's link in `.event`, its trigger
-  (`.links`, as `wa-dropdown` is `display: contents`) placed absolutely in
-  the top right corner, beside a timed event's times or at the end of an
-  all-day event's line (`.has-links` leaves room). A hovered event in the day lists has the
+  three as in rows): `item-row`'s exported `renderReferencesMenu` with
+  `iconOnly`, whose trigger is a bare link icon (`.links.icon-only`, no
+  label or arrow), styled by its `referenceStyles`. It's a sibling of the
+  event's link in `.event`, its trigger (`.links`, as `wa-dropdown` is
+  `display: contents`) placed absolutely in the top right corner, on the
+  row of a timed event's times, or centred at the end of an all-day
+  event's line. `.has-links` makes room for it on the times' row, so a
+  timed event's title keeps the whole width, or at the end of an all-day
+  event's line. A hovered event in the day lists has the
   neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
   kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a

@@ -70,11 +70,19 @@ const REFERENCES: Reference[] = [
   },
 ];
 
-/** Checks `parent` has a Links menu of `REFERENCES`, which opens them. */
+/** Checks `parent` has a Links menu of `REFERENCES`, behind a link icon,
+ * which opens them. */
 function expectLinksMenu(parent: HTMLElement) {
   let menu = parent.querySelector("wa-dropdown")!;
   let trigger = menu.querySelector("[slot=trigger]")!;
-  expect(trigger.textContent!.trim()).toBe("Links");
+  // Just a link icon, so it fits beside the times.
+  expect(trigger.textContent!.trim()).toBe("");
+  expect(
+    [...trigger.querySelectorAll("wa-icon")].map((i) => [
+      i.getAttribute("name"),
+      i.getAttribute("label"),
+    ]),
+  ).toEqual([["link", "Links"]]);
   expect(tooltipText(trigger)).toBe("Links");
   let items = [...menu.querySelectorAll("wa-dropdown-item")];
   expect(items.map((i) => i.textContent!.trim())).toEqual([

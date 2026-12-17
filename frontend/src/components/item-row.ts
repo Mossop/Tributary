@@ -264,11 +264,14 @@ export function renderReferences(
 }
 
 /** A "Links" badge opening a menu of `references`, which choosing one opens
- * in a new tab; as `renderReferences` shows more than `MAX_REFERENCES`. */
+ * in a new tab; as `renderReferences` shows more than `MAX_REFERENCES`.
+ * With `iconOnly` the trigger is just a link icon (`.links.icon-only`),
+ * styled by the caller. */
 export function renderReferencesMenu(
   references: Reference[],
   onFailed: () => void,
   idPrefix: string,
+  iconOnly = false,
 ) {
   let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
     let url = references[Number(event.detail.item.value)].url;
@@ -283,14 +286,20 @@ export function renderReferencesMenu(
       @wa-show=${toggleTriggerTooltip}
       @wa-hide=${toggleTriggerTooltip}
     >
-      <button id=${id} slot="trigger" class="links">
-        <wa-tag size="s" variant="neutral">
-          <span class="tag-content">
-            <wa-icon name="link"></wa-icon> Links
-            <wa-icon name="arrow_drop_down"></wa-icon>
-          </span>
-        </wa-tag>
-      </button>
+      ${
+        iconOnly
+          ? html`<button id=${id} slot="trigger" class="links icon-only">
+              <wa-icon name="link" label="Links"></wa-icon>
+            </button>`
+          : html`<button id=${id} slot="trigger" class="links">
+              <wa-tag size="s" variant="neutral">
+                <span class="tag-content">
+                  <wa-icon name="link"></wa-icon> Links
+                  <wa-icon name="arrow_drop_down"></wa-icon>
+                </span>
+              </wa-tag>
+            </button>`
+      }
       ${references.map(
         (reference, index) =>
           html`<wa-dropdown-item

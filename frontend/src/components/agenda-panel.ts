@@ -306,9 +306,9 @@ export class AgendaPanel extends LitElement {
         white-space: nowrap;
       }
 
-      /* The Links menu is beside the event's link, as links can't nest: in
-       the top right corner of a timed event's box, beside its times, and
-       at the end of an all-day event's line. */
+      /* The Links menu is beside the event's link, as links can't nest: a
+         link icon in the top right corner of a timed event's box, on the
+         row of its times, and at the end of an all-day event's line. */
       .event {
         position: relative;
       }
@@ -316,12 +316,29 @@ export class AgendaPanel extends LitElement {
       /* The dropdown is display: contents, so its trigger is placed. */
       .event > wa-dropdown > .links {
         position: absolute;
-        top: var(--wa-space-xs);
+        top: calc(var(--wa-border-width-s) + var(--wa-space-2xs));
         inset-inline-end: var(--wa-space-xs);
+        display: flex;
+        padding: var(--wa-space-3xs);
+        font-size: var(--wa-font-size-s);
+        color: var(--wa-color-text-quiet);
       }
 
+      .event > wa-dropdown > .links:hover {
+        color: var(--wa-color-text-normal);
+        background: var(--wa-color-neutral-fill-quiet);
+      }
+
+      .event:has(> a.all-day) > wa-dropdown > .links {
+        top: 50%;
+        transform: translateY(-50%);
+      }
+
+      /* Room for the icon, on the times' row for timed events, so their
+         titles keep the whole width. */
+      .event > a.timed.has-links .time,
       .event > a.all-day.has-links {
-        padding-inline-end: 5em;
+        padding-inline-end: var(--wa-space-xl);
       }
 
       .empty {
@@ -360,6 +377,7 @@ export class AgendaPanel extends LitElement {
           event.references,
           this.iconFailed,
           `${id}-reference`,
+          true,
         )
       : nothing;
   }
