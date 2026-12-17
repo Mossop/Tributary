@@ -90,7 +90,7 @@ pub async fn replace_events(
     source_id: &str,
     events: &[SourceEvent],
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("DELETE FROM agenda_events WHERE source_id = ?1")
         .bind(source_id)
         .execute(&mut *tx)

@@ -295,6 +295,10 @@ async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) 
     };
     if let Err(error) = &stored {
         warn!(source = id, %error, "failed to store fetch result");
+        let message = format!("Couldn't store the fetched results: {error}");
+        if let Err(error) = db::record_failure(pool, id, &message, now).await {
+            warn!(source = id, %error, "failed to record store failure");
+        }
     }
     let _ = events.send(Event::SourceUpdated {
         source_id: id.to_string(),

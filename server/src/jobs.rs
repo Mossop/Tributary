@@ -88,7 +88,7 @@ pub async fn replace_jobs(
     jobs: &[SourceJob],
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let stored: Vec<StoredJob> = sqlx::query_as(
         "SELECT job_id, status, finished, snoozed_status FROM jobs WHERE source_id = ?1",
     )

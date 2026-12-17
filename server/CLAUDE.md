@@ -9,6 +9,11 @@ source contract and how the tests are set up.
   from string literals.
 - Schema changes are a new file in `server/migrations` each; never edit an
   existing one. Test migrations that move data with `migrator.run_to(n)`.
+- Transactions that write start with `pool.begin_with("BEGIN IMMEDIATE")`,
+  not `pool.begin()`. The pool has several connections in WAL mode, and a
+  deferred transaction that reads before it writes fails at once with
+  "database is locked" when another connection has written meanwhile; the
+  busy timeout only applies to taking the write lock up front.
 - Due and scheduled dates are plain dates everywhere (`NaiveDate`,
   `YYYY-MM-DD` TEXT in the database and strings in the API). Only
   `created`, `modified`, `due_from` and snoozes are instants, stored as

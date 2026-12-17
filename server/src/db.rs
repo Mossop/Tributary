@@ -507,7 +507,7 @@ pub async fn list_groups(
 
 /// Groups every stored item again, as after a fetch.
 pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     groups::regroup(&mut tx, now).await?;
     tx.commit().await
 }
@@ -519,7 +519,7 @@ pub async fn join_groups(
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     groups::join(&mut tx, group, other, now).await?;
     tx.commit().await
 }
@@ -533,7 +533,7 @@ pub async fn remove_from_group(
     item_id: &str,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<i64>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let url: Option<String> =
         sqlx::query_scalar("SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2")
             .bind(source_id)
@@ -681,7 +681,7 @@ pub async fn replace_items(
     defaulted: &HashSet<String>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = group_dates(&mut tx).await?;
     let stored: Vec<StoredText> = sqlx::query_as(
         "SELECT item_id, due, scheduled, title, title_summarizable, description,
@@ -928,7 +928,7 @@ pub async fn set_due_override(
     group: i64,
     due: Option<NaiveDate>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE groups SET due_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(due)
@@ -949,7 +949,7 @@ pub async fn set_scheduled_override(
     group: i64,
     day: Option<NaiveDate>,
 ) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE groups SET scheduled_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(day)
@@ -1054,6 +1054,33 @@ mod tests {
             .into_iter()
             .map(|group| (group.items[0].id.clone(), group.state))
             .collect()
+    }
+
+    /// Several connections replacing items at once: with deferred
+    /// transactions, upgrading from a read to a write fails at once with
+    /// "database is locked" rather than waiting for the busy timeout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_stores_wait_for_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = connect(&dir.path().join("tributary.db")).await.unwrap();
+        let stores = ["a", "b", "c", "d"].map(|source| {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                for round in 0..20 {
+                    let items: Vec<SourceItem> = (0..10)
+                        .map(|n| item(&format!("{source}{round}-{n}"), 1, Some(2)))
+                        .collect();
+                    replace_items(&pool, source, &items, &HashSet::new(), time(1))
+                        .await
+                        .unwrap();
+                }
+            })
+        });
+        for result in futures::future::join_all(stores).await {
+            result.unwrap();
+        }
+        let sources = ["a", "b", "c", "d"];
+        assert_eq!(ids(&pool, &sources, Filter::Active, 1).await.len(), 40);
     }
 
     #[tokio::test]

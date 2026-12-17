@@ -227,6 +227,37 @@ async fn unchanged_fetches_after_a_failure_are_stored() {
     assert_eq!(status.last_success, status.last_attempt);
 }
 
+#[tokio::test]
+async fn failing_to_store_is_recorded_and_retried() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.refresh("default").await;
+
+    sqlx::query(
+        "CREATE TRIGGER fail_items BEFORE INSERT ON items
+         BEGIN SELECT RAISE(ABORT, 'no room'); END",
+    )
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+    let error = status(&app, &id).await.last_error.unwrap();
+    assert!(
+        error.starts_with("Couldn't store the fetched results"),
+        "{error}"
+    );
+
+    // The same results are stored next time.
+    sqlx::query("DROP TRIGGER fail_items")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.refresh("default").await;
+    assert_eq!(status(&app, &id).await.last_error, None);
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
+}
+
 /// A timed event happening now, so it's in the agenda.
 fn event(id: &str) -> SourceEvent {
     let now = Utc::now();
