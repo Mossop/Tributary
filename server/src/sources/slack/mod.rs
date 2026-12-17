@@ -12,8 +12,9 @@ use chrono_tz::Tz;
 use serde_json::{Value, json};
 
 use super::{
-    Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction, Source, SourceEntry,
-    SourceError, SourceItem, SourceType, SummarizableString, references,
+    CONNECT_TIMEOUT, Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction,
+    REQUEST_TIMEOUT, Source, SourceEntry, SourceError, SourceItem, SourceType, SummarizableString,
+    references,
 };
 use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
@@ -121,7 +122,11 @@ pub fn source_type() -> SourceType {
 }
 
 pub fn http() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder().user_agent("tributary").build()
+    reqwest::Client::builder()
+        .user_agent("tributary")
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
 }
 
 /// A connection to the gateway at `url`, and the names of its tools.

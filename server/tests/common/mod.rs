@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub struct TestSource {
     /// Fetched along with the items, unless fetching fails.
     jobs: Mutex<Vec<SourceJob>>,
     fetches: AtomicUsize,
+    /// Fetches never finish, like a request on a dead connection.
+    hang: AtomicBool,
     /// `(item, action)` for each quick action performed.
     performed: Mutex<Vec<(String, String)>>,
     perform_error: Mutex<Option<String>>,
@@ -44,6 +46,7 @@ impl TestSource {
             events: Mutex::new(Vec::new()),
             jobs: Mutex::new(Vec::new()),
             fetches: AtomicUsize::new(0),
+            hang: AtomicBool::new(false),
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
             responses: Mutex::new(Vec::new()),
@@ -64,6 +67,11 @@ impl TestSource {
 
     pub fn set_error(&self, error: &str) {
         *self.result.lock().unwrap() = Err(error.to_string());
+    }
+
+    /// Makes fetches never finish, or finish again.
+    pub fn set_hang(&self, hang: bool) {
+        self.hang.store(hang, Ordering::SeqCst);
     }
 
     pub fn fetches(&self) -> usize {
@@ -91,6 +99,9 @@ impl Source for TestSource {
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
+        if self.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let items = self
             .result
             .lock()
@@ -258,7 +269,11 @@ pub async fn start_polling(active: &str, idle: &str) -> TestApp {
 
 /// Starts an app with the given server config and database.
 pub async fn start_with(toml: &str, pool: SqlitePool) -> TestApp {
-    let config = Config::from_toml(toml).unwrap();
+    start_with_config(Config::from_toml(toml).unwrap(), pool).await
+}
+
+/// Starts an app with the given server config and database.
+pub async fn start_with_config(config: Config, pool: SqlitePool) -> TestApp {
     let test_sources = TestSources::default();
     let mut registry = Registry::builtin();
     registry.register(test_source_type("test", "Test", test_sources.clone()));

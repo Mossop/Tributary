@@ -160,6 +160,7 @@ impl Workspace {
                             source_id: record.id.clone(),
                             interval,
                             idle_interval: self.config.polling.idle,
+                            fetch_timeout: self.config.polling.fetch_timeout,
                             default_due: record.default_due,
                             timezone: self.config.server.timezone,
                         },

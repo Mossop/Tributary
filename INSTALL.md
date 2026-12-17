@@ -269,8 +269,9 @@ has a name, the context it belongs to and, optionally, a
 [default due date](#default-due-dates). Sources could once be shown in
 several contexts; upgrading keeps such a source in the first of them, in
 the order the settings page lists contexts. A source that fails to update,
-whether fetching fails or what it fetched couldn't be stored, shows its error
-on its entry and keeps the items it had, trying again at its next poll. Its
+whether fetching fails, its service doesn't answer in time (a request
+gets a minute, and fetching as a whole five) or what it fetched couldn't
+be stored, shows its error on its entry and keeps the items it had, trying again at its next poll. Its
 context's tab gets a
 dot unless its account needs reconnecting (that's fixed on the Accounts
 tab), and while that context is shown the dashboard's settings button gets

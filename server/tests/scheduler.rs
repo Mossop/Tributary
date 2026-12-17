@@ -7,11 +7,12 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use tokio::sync::broadcast;
+use tributary::config::Config;
 use tributary::db::{self, SourceStatus};
 use tributary::events::Event;
 use tributary::sources::{EventResponse, EventTime, JobStatus, SourceEvent, SourceJob};
 
-use common::{TestApp, item, start, start_polling, start_with, wait_for};
+use common::{TestApp, item, start, start_polling, start_with, start_with_config, wait_for};
 
 #[tokio::test]
 async fn fetches_when_added() {
@@ -225,6 +226,31 @@ async fn unchanged_fetches_after_a_failure_are_stored() {
     let status = status(&app, &id).await;
     assert_eq!(status.last_error, None);
     assert_eq!(status.last_success, status.last_attempt);
+}
+
+#[tokio::test]
+async fn fetches_that_dont_finish_fail_and_polling_continues() {
+    let mut config = Config::from_toml("[polling]\nactive = \"1h\"\nidle = \"1h\"\n").unwrap();
+    config.polling.fetch_timeout = Duration::from_millis(50);
+    let app = start_with_config(config, db::connect_in_memory().await.unwrap()).await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+
+    app.source("a").set_hang(true);
+    tokio::time::timeout(Duration::from_secs(5), app.refresh("default"))
+        .await
+        .expect("the refresh should finish");
+    let error = status(&app, &id).await.last_error.unwrap();
+    assert_eq!(error, "Fetching didn't finish within 50ms");
+    // A failed fetch keeps the items.
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
+
+    app.source("a").set_hang(false);
+    app.source("a").set_items(vec![item("2", 1, None)]);
+    app.refresh("default").await;
+    assert_eq!(status(&app, &id).await.last_error, None);
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/2"]);
 }
 
 #[tokio::test]

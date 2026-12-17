@@ -15,8 +15,9 @@ use serde_json::json;
 use tracing::warn;
 
 use super::{
-    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, JobStatus, QuickAction, Source,
-    SourceContext, SourceEntry, SourceError, SourceItem, SourceJob, SourceType, references,
+    CONNECT_TIMEOUT, Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, JobStatus,
+    QuickAction, REQUEST_TIMEOUT, Source, SourceContext, SourceEntry, SourceError, SourceItem,
+    SourceJob, SourceType, references,
 };
 use crate::accounts::{Accounts, PHABRICATOR};
 
@@ -208,10 +209,16 @@ fn revision_number(url: &str) -> Option<u64> {
 impl PhabricatorSource {
     pub fn new(context: &SourceContext, config: PhabricatorConfig) -> anyhow::Result<Self> {
         Ok(Self {
-            http: reqwest::Client::builder().user_agent("tributary").build()?,
+            http: reqwest::Client::builder()
+                .user_agent("tributary")
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()?,
             lando: reqwest::Client::builder()
                 .user_agent("tributary")
                 .http1_only()
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
                 .build()?,
             accounts: context.accounts.clone(),
             account: config.account,

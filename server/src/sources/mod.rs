@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::bail;
 use async_trait::async_trait;
@@ -84,6 +85,15 @@ impl ItemKind {
 /// How many per-item requests (e.g. a Gmail thread) a source makes
 /// at once, to be quick without tripping services' rate limits.
 pub(crate) const ITEM_REQUESTS: usize = 8;
+
+/// The longest a source's HTTP request may take, so a connection that dies
+/// mid-request fails the fetch instead of stalling the source. Generous, as
+/// some requests are slow but working (e.g. GitHub searches with review
+/// requests).
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest a source's HTTP client may take to connect.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An item's title or description, which the model may rewrite (see
 /// [`crate::summaries`]) from fuller source text when the text a source can

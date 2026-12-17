@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::phabricator::conduit::{self, Conduit, ConduitError, Revision};
 use super::{
-    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, ShownWhen, Source, SourceContext,
-    SourceEntry, SourceError, SourceItem, SourceType, references,
+    CONNECT_TIMEOUT, Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, REQUEST_TIMEOUT,
+    ShownWhen, Source, SourceContext, SourceEntry, SourceError, SourceItem, SourceType, references,
 };
 use crate::accounts::{Accounts, BUGZILLA, PHABRICATOR};
 
@@ -153,7 +153,11 @@ async fn client(accounts: &Accounts, account: &str) -> anyhow::Result<(Bugzilla,
 }
 
 pub fn http() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder().user_agent("tributary").build()
+    reqwest::Client::builder()
+        .user_agent("tributary")
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
 }
 
 pub struct BugzillaSource {

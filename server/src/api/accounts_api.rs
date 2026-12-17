@@ -16,11 +16,11 @@ use crate::events::Event;
 use crate::google::IDENTITY_SCOPES;
 use crate::mcp::McpError;
 use crate::settings::{self, SourceRecord};
-use crate::sources::FieldKind;
 use crate::sources::bugzilla;
 use crate::sources::github;
 use crate::sources::phabricator::{self, conduit};
 use crate::sources::slack;
+use crate::sources::{CONNECT_TIMEOUT, FieldKind, REQUEST_TIMEOUT};
 
 /// How accounts with a provider are connected.
 #[derive(Serialize)]
@@ -280,6 +280,8 @@ pub async fn add_phabricator(
     let api_url = conduit::api_url(body.api_url.as_deref());
     let http = reqwest::Client::builder()
         .user_agent("tributary")
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let user = conduit::Conduit::new(http, &api_url, token)

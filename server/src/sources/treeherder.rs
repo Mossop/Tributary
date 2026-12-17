@@ -16,8 +16,8 @@ use serde_json::Value;
 use tracing::warn;
 
 use super::{
-    Field, FieldKind, ITEM_REQUESTS, JobStatus, Source, SourceEntry, SourceError, SourceJob,
-    SourceType, references,
+    CONNECT_TIMEOUT, Field, FieldKind, ITEM_REQUESTS, JobStatus, REQUEST_TIMEOUT, Source,
+    SourceEntry, SourceError, SourceJob, SourceType, references,
 };
 
 /// Treeherder's favicon, which its pages only have inline, not at a URL.
@@ -86,6 +86,8 @@ pub fn source_type() -> SourceType {
                 http: reqwest::Client::builder()
                     .user_agent("tributary")
                     .http1_only()
+                    .timeout(REQUEST_TIMEOUT)
+                    .connect_timeout(CONNECT_TIMEOUT)
                     .build()?,
                 author: config["author"]
                     .as_str()

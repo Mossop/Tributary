@@ -6,7 +6,8 @@
 //! `idle_interval` (while idle) before fetching again. A fetch can be forced
 //! at any time through the source's [`SourceHandle`], or asked for only if
 //! the last one is stale: older than half of `interval`. Dropping every
-//! handle stops the task.
+//! handle stops the task. A fetch that takes longer than `fetch_timeout`
+//! fails, so a request that never finishes doesn't stop the polling.
 //!
 //! The task remembers what it last stored. A successful fetch returning the
 //! same items, events, jobs and default due dates, after a fetch that
@@ -93,6 +94,9 @@ pub struct Schedule {
     pub source_id: String,
     pub interval: Duration,
     pub idle_interval: Duration,
+    /// How long fetching may take, with the links' and Drive files'
+    /// lookups, before it counts as failed.
+    pub fetch_timeout: Duration,
     /// Given to items without a due date.
     pub default_due: Option<DefaultDue>,
     /// The time zone whose dates default due dates count from.
@@ -126,26 +130,39 @@ pub fn spawn(
                 waiters.extend(request.done);
             }
 
-            let mut result = fetch(id, source.as_ref()).await;
-            // First, as links may lead to Drive files.
-            if let Ok((items, agenda_events, _)) = &mut result {
-                let lists = items
-                    .iter_mut()
-                    .map(|item| &mut item.references)
-                    .chain(agenda_events.iter_mut().map(|event| &mut event.references))
-                    .collect();
-                short_links.resolve(lists, Utc::now()).await;
-            }
-            if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
-                let references = items
-                    .iter()
-                    .flat_map(|item| &item.references)
-                    .chain(agenda_events.iter().flat_map(|event| &event.references))
-                    .collect();
-                drive
-                    .look_up(references, source.google_account(), Utc::now())
-                    .await;
-            }
+            let fetching = async {
+                let mut result = fetch(id, source.as_ref()).await;
+                // First, as links may lead to Drive files.
+                if let Ok((items, agenda_events, _)) = &mut result {
+                    let lists = items
+                        .iter_mut()
+                        .map(|item| &mut item.references)
+                        .chain(agenda_events.iter_mut().map(|event| &mut event.references))
+                        .collect();
+                    short_links.resolve(lists, Utc::now()).await;
+                }
+                if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
+                    let references = items
+                        .iter()
+                        .flat_map(|item| &item.references)
+                        .chain(agenda_events.iter().flat_map(|event| &event.references))
+                        .collect();
+                    drive
+                        .look_up(references, source.google_account(), Utc::now())
+                        .await;
+                }
+                result
+            };
+            // A request that never finishes mustn't stop the source polling.
+            let mut result = tokio::time::timeout(schedule.fetch_timeout, fetching)
+                .await
+                .unwrap_or_else(|_| {
+                    warn!(source = id, "fetch timed out");
+                    Err(format!(
+                        "Fetching didn't finish within {}",
+                        humantime_serde::re::humantime::format_duration(schedule.fetch_timeout)
+                    ))
+                });
             let mut defaulted = HashSet::new();
             if let (Ok((items, _, _)), Some(default_due)) = (&mut result, schedule.default_due) {
                 defaulted = apply_default_due(items, default_due, schedule.timezone);

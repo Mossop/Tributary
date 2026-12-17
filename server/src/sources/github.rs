@@ -15,8 +15,8 @@ use serde_json::json;
 use tracing::warn;
 
 use super::{
-    Field, FieldKind, ItemKind, Source, SourceContext, SourceEntry, SourceError, SourceItem,
-    SourceType, references,
+    CONNECT_TIMEOUT, Field, FieldKind, ItemKind, REQUEST_TIMEOUT, Source, SourceContext,
+    SourceEntry, SourceError, SourceItem, SourceType, references,
 };
 use crate::accounts::{Accounts, GITHUB};
 
@@ -154,7 +154,11 @@ pub fn client() -> reqwest::Result<reqwest::Client> {
         "X-GitHub-Api-Version",
         HeaderValue::from_static("2022-11-28"),
     );
-    reqwest::Client::builder().default_headers(headers).build()
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .timeout(REQUEST_TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .build()
 }
 
 /// The user a token belongs to.

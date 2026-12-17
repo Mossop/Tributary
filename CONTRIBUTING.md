@@ -147,7 +147,9 @@ tests in `server/tests/` drive the whole server through its API:
   Tasks MCP, Gmail and Drive endpoints end to end, `google_calendar.rs` the
   Calendar API, and `tests/summaries.rs` the language model.
 - Scheduler tests use real time with millisecond intervals;
-  `common::wait_for` waits for a condition.
+  `common::wait_for` waits for a condition. `start_with_config` takes a
+  `Config`, for settings that aren't configuration keys, such as
+  `polling.fetch_timeout`.
 - Migrations that move data are tested by running the migrator up to the
   one before (`migrator.run_to(n)`), adding rows, then running the rest
   (see the tests in `db.rs`).
@@ -363,6 +365,12 @@ concurrently but at most `ITEM_REQUESTS` (8) at once, with
 `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
 items, not references: borrowed ones fail to compile inside `async_trait`
 with "FnOnce is not general enough".
+
+Build the source's HTTP client with `.timeout(REQUEST_TIMEOUT)` and
+`.connect_timeout(CONNECT_TIMEOUT)` from `sources/mod.rs`: reqwest has no
+timeout of its own, so a request on a dead connection would otherwise never
+finish. The scheduler also fails a fetch that takes longer than five
+minutes as a whole.
 
 `SourceContext` also gives sources the server's `timezone`, for services
 that print local times, and `wants_due_from` (see

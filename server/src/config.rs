@@ -115,6 +115,12 @@ pub struct PollingConfig {
     /// How long after the last client activity the dashboard is considered idle.
     #[serde(with = "humantime_serde")]
     pub active_timeout: Duration,
+    /// How long a poll's fetch, with its links' and Drive files' lookups,
+    /// may take before it counts as failed. Several times a source's HTTP
+    /// request timeout, as a fetch makes many requests. Not a configuration
+    /// key: only tests shorten it.
+    #[serde(skip)]
+    pub fetch_timeout: Duration,
 }
 
 impl Default for PollingConfig {
@@ -124,6 +130,7 @@ impl Default for PollingConfig {
             events_active: Duration::from_secs(30),
             idle: Duration::from_secs(30 * 60),
             active_timeout: Duration::from_secs(5 * 60),
+            fetch_timeout: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -212,6 +219,7 @@ mod tests {
         assert_eq!(config.polling.events_active, Duration::from_secs(10));
         assert_eq!(config.polling.idle, Duration::from_secs(30 * 60));
         assert_eq!(config.polling.active_timeout, Duration::from_secs(120));
+        assert_eq!(config.polling.fetch_timeout, Duration::from_secs(5 * 60));
     }
 
     #[test]

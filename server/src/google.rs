@@ -7,6 +7,7 @@ use reqwest::Url;
 use serde::Deserialize;
 
 use crate::config::GoogleConfig;
+use crate::sources::{CONNECT_TIMEOUT, REQUEST_TIMEOUT};
 
 /// Always requested so the account can be identified and named.
 pub const IDENTITY_SCOPES: &[&str] = &["openid", "email"];
@@ -64,7 +65,11 @@ impl GoogleClient {
     pub fn new(config: GoogleConfig, public_url: Option<&str>) -> Self {
         Self {
             config,
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .timeout(REQUEST_TIMEOUT)
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()
+                .expect("HTTP client builds"),
             public_url: public_url.map(String::from),
         }
     }
