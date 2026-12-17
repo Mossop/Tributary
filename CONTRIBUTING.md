@@ -370,7 +370,9 @@ Build the source's HTTP client with `.timeout(REQUEST_TIMEOUT)` and
 `.connect_timeout(CONNECT_TIMEOUT)` from `sources/mod.rs`: reqwest has no
 timeout of its own, so a request on a dead connection would otherwise never
 finish. The scheduler also fails a fetch that takes longer than five
-minutes as a whole.
+minutes as a whole, or that panics. Return errors rather than panicking
+all the same: a panic while holding a `std::sync::Mutex` poisons it, so
+every later fetch that locks it would panic too.
 
 `SourceContext` also gives sources the server's `timezone`, for services
 that print local times, and `wants_due_from` (see

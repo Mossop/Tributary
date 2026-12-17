@@ -28,18 +28,20 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
+use std::panic::AssertUnwindSafe;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use chrono::{DateTime, Utc};
+use futures::FutureExt as _;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, SqlitePool};
 use tokio::sync::broadcast::WeakSender;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::config::SummariesConfig;
 use crate::db;
@@ -160,8 +162,20 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
     };
     tokio::spawn(async move {
         loop {
-            if let Err(error) = pass(&summarizer, &events, Utc::now()).await {
-                warn!(%error, "failed to summarize");
+            // A panic mustn't stop summaries until the server restarts.
+            match AssertUnwindSafe(pass(&summarizer, &events, Utc::now()))
+                .catch_unwind()
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => warn!(%error, "failed to summarize"),
+                Err(panic) => {
+                    let detail = panic
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+                    error!(panic = detail, "summarizing panicked");
+                }
             }
             match rx.recv().await {
                 Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -772,10 +786,12 @@ fn plain_text(text: &str, links: &[(usize, String, Reference)], position: usize)
             plain.push('\n');
         } else if let Some(url) = c.name("url") {
             // Without the punctuation after it, as it's written.
+            // (A known link's match can go past where a web link stops.)
             let end = links
                 .iter()
                 .find(|(start, ..)| *start == url.start())
-                .map_or(url.end(), |(start, link, _)| start + link.len());
+                .map_or(url.end(), |(start, link, _)| start + link.len())
+                .min(url.end());
             plain.push_str(mark(url.start()..end));
             plain.push_str(&decode_entities(&text[end..url.end()]));
         }
@@ -1062,6 +1078,17 @@ mod tests {
         assert_eq!(
             snippets("Sign up here: https://bit.ly/abc123."),
             some(&["Sign up here: [THIS LINK]"])
+        );
+    }
+
+    #[test]
+    fn snippets_known_links_past_web_links() {
+        // The Bugzilla link's match goes past the `'` that ends a web link.
+        let text =
+            "https://bugzilla.mozilla.org/show_bug.cgi?a='b'&id=123 see https://example.com/x";
+        assert_eq!(
+            snippets(text),
+            some(&["[THIS LINK]'b'&id=123 see", "'b'&id=123 see [THIS LINK]"])
         );
     }
 

@@ -254,6 +254,33 @@ async fn fetches_that_dont_finish_fail_and_polling_continues() {
 }
 
 #[tokio::test]
+async fn panicking_fetches_fail_and_polling_continues() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+
+    app.source("a").set_panic(true);
+    app.refresh("default").await;
+    let error = status(&app, &id).await.last_error.unwrap();
+    assert_eq!(
+        error,
+        "The source hit an internal error: test source panicked"
+    );
+    // A failed fetch keeps the items.
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/1"]);
+
+    // The source is still polled.
+    app.source("a").set_panic(false);
+    app.source("a").set_items(vec![item("2", 1, None)]);
+    let fetches = app.source("a").fetches();
+    app.refresh("default").await;
+    assert_eq!(app.source("a").fetches(), fetches + 1);
+    assert_eq!(status(&app, &id).await.last_error, None);
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/2"]);
+}
+
+#[tokio::test]
 async fn failing_to_store_is_recorded_and_retried() {
     let app = start().await;
     let id = app.add_source("a", "default").await;

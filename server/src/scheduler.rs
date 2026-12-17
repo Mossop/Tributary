@@ -7,7 +7,8 @@
 //! at any time through the source's [`SourceHandle`], or asked for only if
 //! the last one is stale: older than half of `interval`. Dropping every
 //! handle stops the task. A fetch that takes longer than `fetch_timeout`
-//! fails, so a request that never finishes doesn't stop the polling.
+//! fails, so a request that never finishes doesn't stop the polling, and a
+//! panic while fetching or storing counts as a failed fetch.
 //!
 //! The task remembers what it last stored. A successful fetch returning the
 //! same items, events, jobs and default due dates, after a fetch that
@@ -18,15 +19,17 @@
 //! after starting, or after a source is edited, always stores.
 
 use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
 use chrono_tz::Tz;
+use futures::FutureExt as _;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 use crate::activity::Activity;
 use crate::drive::Drive;
@@ -130,68 +133,101 @@ pub fn spawn(
                 waiters.extend(request.done);
             }
 
-            let fetching = async {
-                let mut result = fetch(id, source.as_ref()).await;
-                // First, as links may lead to Drive files.
-                if let Ok((items, agenda_events, _)) = &mut result {
-                    let lists = items
-                        .iter_mut()
-                        .map(|item| &mut item.references)
-                        .chain(agenda_events.iter_mut().map(|event| &mut event.references))
-                        .collect();
-                    short_links.resolve(lists, Utc::now()).await;
-                }
-                if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
-                    let references = items
-                        .iter()
-                        .flat_map(|item| &item.references)
-                        .chain(agenda_events.iter().flat_map(|event| &event.references))
-                        .collect();
-                    drive
-                        .look_up(references, source.google_account(), Utc::now())
-                        .await;
-                }
-                result
-            };
-            // A request that never finishes mustn't stop the source polling.
-            let mut result = tokio::time::timeout(schedule.fetch_timeout, fetching)
-                .await
-                .unwrap_or_else(|_| {
-                    warn!(source = id, "fetch timed out");
-                    Err(format!(
-                        "Fetching didn't finish within {}",
-                        humantime_serde::re::humantime::format_duration(schedule.fetch_timeout)
-                    ))
-                });
-            let mut defaulted = HashSet::new();
-            if let (Ok((items, _, _)), Some(default_due)) = (&mut result, schedule.default_due) {
-                defaulted = apply_default_due(items, default_due, schedule.timezone);
-            }
-            // The source was removed or replaced while fetching; don't store
-            // stale results.
-            if rx.is_closed() {
-                break;
-            }
-            match result {
-                Ok((items, agenda_events, jobs)) => {
-                    let fetched = (items, agenda_events, jobs, defaulted);
-                    if succeeded && stored.as_ref() == Some(&fetched) {
-                        debug!(source = id, "unchanged");
-                        if let Err(error) = db::record_success(&pool, id, Utc::now()).await {
-                            warn!(source = id, %error, "failed to record fetch");
-                        }
-                    } else if store(id, &fetched, &pool, &events).await {
-                        stored = Some(fetched);
-                    } else {
-                        // Try again next time.
-                        stored = None;
+            // A panic anywhere in a poll is recorded as a failed fetch, so it
+            // doesn't stop the source polling.
+            let poll = async {
+                let fetching = async {
+                    let mut result = fetch(id, source.as_ref()).await;
+                    // First, as links may lead to Drive files.
+                    if let Ok((items, agenda_events, _)) = &mut result {
+                        let lists = items
+                            .iter_mut()
+                            .map(|item| &mut item.references)
+                            .chain(agenda_events.iter_mut().map(|event| &mut event.references))
+                            .collect();
+                        short_links.resolve(lists, Utc::now()).await;
                     }
-                    succeeded = true;
+                    if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
+                        let references = items
+                            .iter()
+                            .flat_map(|item| &item.references)
+                            .chain(agenda_events.iter().flat_map(|event| &event.references))
+                            .collect();
+                        drive
+                            .look_up(references, source.google_account(), Utc::now())
+                            .await;
+                    }
+                    result
+                };
+                // A request that never finishes mustn't stop the source polling.
+                let mut result = tokio::time::timeout(schedule.fetch_timeout, fetching)
+                    .await
+                    .unwrap_or_else(|_| {
+                        warn!(source = id, "fetch timed out");
+                        Err(format!(
+                            "Fetching didn't finish within {}",
+                            humantime_serde::re::humantime::format_duration(schedule.fetch_timeout)
+                        ))
+                    });
+                let mut defaulted = HashSet::new();
+                if let (Ok((items, _, _)), Some(default_due)) = (&mut result, schedule.default_due)
+                {
+                    defaulted = apply_default_due(items, default_due, schedule.timezone);
                 }
-                Err(error) => {
-                    // The stored items are kept, but the next success
-                    // stores again to clear the error.
-                    if let Err(error) = db::record_failure(&pool, id, &error, Utc::now()).await {
+                // The source was removed or replaced while fetching; don't store
+                // stale results.
+                if rx.is_closed() {
+                    return true;
+                }
+                match result {
+                    Ok((items, agenda_events, jobs)) => {
+                        let fetched = (items, agenda_events, jobs, defaulted);
+                        if succeeded && stored.as_ref() == Some(&fetched) {
+                            debug!(source = id, "unchanged");
+                            if let Err(error) = db::record_success(&pool, id, Utc::now()).await {
+                                warn!(source = id, %error, "failed to record fetch");
+                            }
+                        } else if store(id, &fetched, &pool, &events).await {
+                            stored = Some(fetched);
+                        } else {
+                            // Try again next time.
+                            stored = None;
+                        }
+                        succeeded = true;
+                    }
+                    Err(error) => {
+                        // The stored items are kept, but the next success
+                        // stores again to clear the error.
+                        if let Err(error) = db::record_failure(&pool, id, &error, Utc::now()).await
+                        {
+                            warn!(source = id, %error, "failed to record fetch failure");
+                        }
+                        let _ = events.send(Event::SourceUpdated {
+                            source_id: id.to_string(),
+                        });
+                        succeeded = false;
+                    }
+                }
+                false
+            };
+            match AssertUnwindSafe(poll).catch_unwind().await {
+                // The source was removed or replaced while fetching.
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(panic) => {
+                    if rx.is_closed() {
+                        break;
+                    }
+                    let detail = panic
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+                    error!(source = id, panic = detail, "fetch panicked");
+                    let message = match detail {
+                        Some(detail) => format!("The source hit an internal error: {detail}"),
+                        None => "The source hit an internal error".to_string(),
+                    };
+                    if let Err(error) = db::record_failure(&pool, id, &message, Utc::now()).await {
                         warn!(source = id, %error, "failed to record fetch failure");
                     }
                     let _ = events.send(Event::SourceUpdated {

@@ -321,17 +321,18 @@ pub fn github_pr(repo: &str, number: impl std::fmt::Display) -> Reference {
     Reference::new("github_pr", format!("{repo}#{number}"))
 }
 
+// Ids are `[0-9]`, not `\d`, which matches any script's digits.
 static BUGZILLA_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\bhttps?://(?:bugzilla\.mozilla\.org/(?:show_bug\.cgi\?(?:[^\s#]*&)?id=)?|bugzil\.la/)(\d+)\b",
+        r"(?i)\bhttps?://(?:bugzilla\.mozilla\.org/(?:show_bug\.cgi\?(?:[^\s#]*&)?id=)?|bugzil\.la/)([0-9]+)\b",
     )
     .unwrap()
 });
 static PHAB_URL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bhttps?://phabricator\.services\.mozilla\.com/D(\d+)\b").unwrap()
+    Regex::new(r"(?i)\bhttps?://phabricator\.services\.mozilla\.com/D([0-9]+)\b").unwrap()
 });
 static GITHUB_URL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bhttps?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/(\d+)\b").unwrap()
+    Regex::new(r"(?i)\bhttps?://github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/([0-9]+)\b").unwrap()
 });
 /// A Google Drive file's links: an editor's
 /// (`docs.google.com/document/d/<id>/edit`, also with `/u/<n>/` for another
@@ -341,7 +342,7 @@ static GITHUB_URL: LazyLock<Regex> = LazyLock::new(|| {
 /// documents' `/d/e/<id>`, which are different ids.
 static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\bhttps?://(?:docs\.google\.com/(?:document|spreadsheets|presentation|forms|drawings)/(?:u/\d+/)?d/|drive\.google\.com/(?:(?:drive/)?(?:u/\d+/)?file/d/|open\?(?:[^\s#"'<>]*[&;])?id=))([\w-]{20,})"#,
+        r#"(?i)\bhttps?://(?:docs\.google\.com/(?:document|spreadsheets|presentation|forms|drawings)/(?:u/[0-9]+/)?d/|drive\.google\.com/(?:(?:drive/)?(?:u/[0-9]+/)?file/d/|open\?(?:[^\s#"'<>]*[&;])?id=))([\w-]{20,})"#,
     )
     .unwrap()
 });
@@ -351,7 +352,7 @@ static DRIVE_URL: LazyLock<Regex> = LazyLock::new(|| {
 /// don't matter.
 static SLACK_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\bhttps://(?:[\w-]+\.)*slack\.com/(?:archives|messages)/([A-Z0-9]+)(?:/p(\d{7,}))?\b",
+        r"(?i)\bhttps://(?:[\w-]+\.)*slack\.com/(?:archives|messages)/([A-Z0-9]+)(?:/p([0-9]{7,}))?\b",
     )
     .unwrap()
 });
@@ -367,7 +368,7 @@ static WEB_URL: LazyLock<Regex> =
 /// URL.
 static GITHUB_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:([\w.-]+/[\w.-]+)?#(\d+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+))\b",
+        r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:([\w.-]+/[\w.-]+)?#([0-9]+)|https?://github\.com/([\w.-]+/[\w.-]+)/issues/([0-9]+))\b",
     )
     .unwrap()
 });
@@ -639,6 +640,19 @@ mod tests {
         );
         assert_eq!(web("https://"), None);
         assert_eq!(web("https:///path"), None);
+    }
+
+    #[test]
+    fn non_ascii_digits_arent_ids() {
+        // Fullwidth digits aren't a message's timestamp, so this is only the
+        // channel's link.
+        let text = "https://app.slack.com/archives/C1/p1234\u{ff15}\u{ff16}7";
+        assert_eq!(in_text(text), [slack_channel("C1")]);
+        assert_eq!(written_links(text).len(), 1);
+        assert_eq!(
+            in_text("https://bugzil.la/12\u{ff13}"),
+            [web_link("https://bugzil.la/12\u{ff13}")]
+        );
     }
 
     #[test]

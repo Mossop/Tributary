@@ -32,6 +32,8 @@ pub struct TestSource {
     fetches: AtomicUsize,
     /// Fetches never finish, like a request on a dead connection.
     hang: AtomicBool,
+    /// Fetches panic.
+    panic: AtomicBool,
     /// `(item, action)` for each quick action performed.
     performed: Mutex<Vec<(String, String)>>,
     perform_error: Mutex<Option<String>>,
@@ -47,6 +49,7 @@ impl TestSource {
             jobs: Mutex::new(Vec::new()),
             fetches: AtomicUsize::new(0),
             hang: AtomicBool::new(false),
+            panic: AtomicBool::new(false),
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
             responses: Mutex::new(Vec::new()),
@@ -72,6 +75,11 @@ impl TestSource {
     /// Makes fetches never finish, or finish again.
     pub fn set_hang(&self, hang: bool) {
         self.hang.store(hang, Ordering::SeqCst);
+    }
+
+    /// Makes fetches panic, or stop panicking.
+    pub fn set_panic(&self, panic: bool) {
+        self.panic.store(panic, Ordering::SeqCst);
     }
 
     pub fn fetches(&self) -> usize {
@@ -101,6 +109,9 @@ impl Source for TestSource {
         self.fetches.fetch_add(1, Ordering::SeqCst);
         if self.hang.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
+        }
+        if self.panic.load(Ordering::SeqCst) {
+            panic!("test source panicked");
         }
         let items = self
             .result
