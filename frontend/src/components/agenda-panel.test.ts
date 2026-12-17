@@ -22,7 +22,7 @@ vi.mock(
   () => ({}),
 );
 
-import type { AgendaEvent } from "../api.ts";
+import type { AgendaEvent, Reference } from "../api.ts";
 import { makeAllDayEvent, makeEvent, tooltipText } from "../test-helpers.ts";
 import type { AgendaPanel } from "./agenda-panel.ts";
 import "./agenda-panel.ts";
@@ -51,6 +51,58 @@ function links(root: ShadowRoot): HTMLAnchorElement[] {
 /** The events happening now. */
 function current(root: ShadowRoot): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(".current")];
+}
+
+const REFERENCES: Reference[] = [
+  {
+    source: "google_drive",
+    id: "doc",
+    name: "Scheduler design doc",
+    url: "https://docs.example/doc",
+    icon: "https://docs.example/icon.png",
+  },
+  {
+    source: "bugzilla",
+    id: "1987654",
+    name: "Bug 1987654",
+    url: null,
+    icon: "symbol:bug_report",
+  },
+];
+
+/** Checks `parent` has a Links menu of `REFERENCES`, which opens them. */
+function expectLinksMenu(parent: HTMLElement) {
+  let menu = parent.querySelector("wa-dropdown")!;
+  let trigger = menu.querySelector("[slot=trigger]")!;
+  expect(trigger.textContent!.trim()).toBe("Links");
+  expect(tooltipText(trigger)).toBe("Links");
+  let items = [...menu.querySelectorAll("wa-dropdown-item")];
+  expect(items.map((i) => i.textContent!.trim())).toEqual([
+    "Scheduler design doc",
+    "Bug 1987654",
+  ]);
+  expect(items.map(tooltipText)).toEqual([
+    "Scheduler design doc",
+    "Bug 1987654",
+  ]);
+  expect(items[0].querySelector("img")!.getAttribute("src")).toBe(
+    "https://docs.example/icon.png",
+  );
+  // Without a URL it can't be opened.
+  expect(items.map((i) => i.hasAttribute("disabled"))).toEqual([false, true]);
+
+  let open = vi.spyOn(window, "open").mockReturnValue(null);
+  menu.dispatchEvent(
+    new CustomEvent("wa-select", {
+      detail: { item: { value: items[0].getAttribute("value") } },
+    }),
+  );
+  expect(open).toHaveBeenCalledWith(
+    "https://docs.example/doc",
+    "_blank",
+    "noopener,noreferrer",
+  );
+  open.mockRestore();
 }
 
 function headings(root: ShadowRoot): string[] {
@@ -234,6 +286,25 @@ describe("agenda-panel", () => {
       "bug_report",
     );
     expect(tooltipText(bug)).toBe("Bug 1987654");
+  });
+
+  it("shows what today's and tomorrow's events link to in a Links menu", async () => {
+    let root = await render([
+      makeEvent(at(14), at(15), { references: REFERENCES }),
+      makeAllDayEvent("2026-01-15", "2026-01-16", {
+        id: "e2",
+        references: REFERENCES,
+      }),
+      makeEvent(at(16), at(17), { id: "e3" }),
+    ]);
+    let events = [...root.querySelectorAll<HTMLElement>(".day .event")];
+    expect(events).toHaveLength(3);
+    let [timed, plain, allDay] = events;
+    expectLinksMenu(timed);
+    expectLinksMenu(allDay);
+    expect(plain.querySelector("wa-dropdown")).toBeNull();
+    // The menu isn't inside the event's link.
+    expect(timed.querySelector("a wa-dropdown")).toBeNull();
   });
 
   it("updates now on the minute", async () => {

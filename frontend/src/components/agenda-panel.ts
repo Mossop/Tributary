@@ -1,7 +1,10 @@
 import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
+import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
+import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
+import "@awesome.me/webawesome/dist/components/tag/tag.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import type { AgendaEvent, Reference } from "../api.ts";
@@ -14,10 +17,16 @@ import {
 } from "../agenda.ts";
 import { localDate } from "../format.ts";
 import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
-import { renderReferenceIcon } from "./item-row.ts";
+import {
+  referenceStyles,
+  renderReferenceIcon,
+  renderReferencesMenu,
+} from "./item-row.ts";
 
 /** The calendar events happening now, and today's and tomorrow's, as a
- * card. Each links to the event, and to its video call if it has one. */
+ * card. Each links to the event, and to what it links to: those happening
+ * now in a list, with their video call if they have one, and the others in
+ * a "Links" menu. */
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
@@ -64,239 +73,265 @@ export class AgendaPanel extends LitElement {
 
   private iconFailed = () => this.requestUpdate();
 
-  static styles = css`
-    :host {
-      display: block;
-      background: var(--wa-color-surface-default);
-      border-radius: var(--wa-border-radius-l);
-      box-shadow: var(--wa-shadow-s);
-    }
+  static styles = [
+    referenceStyles,
+    css`
+      :host {
+        display: block;
+        background: var(--wa-color-surface-default);
+        border-radius: var(--wa-border-radius-l);
+        box-shadow: var(--wa-shadow-s);
+      }
 
-    /* A day's title, like the list cards' titles. */
-    h3 {
-      margin: 0;
-      padding: var(--wa-space-s) var(--wa-space-m);
-      font-size: var(--wa-font-size-m);
-      font-weight: var(--wa-font-weight-semibold);
-    }
+      /* A day's title, like the list cards' titles. */
+      h3 {
+        margin: 0;
+        padding: var(--wa-space-s) var(--wa-space-m);
+        font-size: var(--wa-font-size-m);
+        font-weight: var(--wa-font-weight-semibold);
+      }
 
-    h3 + h3,
-    .day + h3 {
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-    }
+      h3 + h3,
+      .day + h3 {
+        border-top: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
 
-    .day {
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-2xs);
-      padding: 0 var(--wa-space-s) var(--wa-space-s);
-    }
+      .day {
+        display: flex;
+        flex-direction: column;
+        gap: var(--wa-space-2xs);
+        padding: 0 var(--wa-space-s) var(--wa-space-s);
+      }
 
-    a.all-day,
-    a.timed {
-      display: block;
-      color: inherit;
-      text-decoration: none;
-      border-radius: var(--wa-border-radius-s);
-    }
+      a.all-day,
+      a.timed {
+        display: block;
+        color: inherit;
+        text-decoration: none;
+        border-radius: var(--wa-border-radius-s);
+      }
 
-    a.all-day:hover {
-      background: var(--wa-color-neutral-fill-quiet);
-    }
+      a.all-day:hover {
+        background: var(--wa-color-neutral-fill-quiet);
+      }
 
-    a:focus-visible {
-      outline: var(--wa-focus-ring);
-      outline-offset: var(--wa-focus-ring-offset);
-    }
+      a:focus-visible {
+        outline: var(--wa-focus-ring);
+        outline-offset: var(--wa-focus-ring-offset);
+      }
 
-    .title {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+      .title {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
 
-    /* All-day events: a line each, with a dot of their colour. */
-    a.all-day {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-xs);
-      padding: var(--wa-space-3xs) var(--wa-space-xs);
-      font-size: var(--wa-font-size-s);
-    }
+      /* All-day events: a line each, with a dot of their colour. */
+      a.all-day {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-xs);
+        padding: var(--wa-space-3xs) var(--wa-space-xs);
+        font-size: var(--wa-font-size-s);
+      }
 
-    .marker {
-      flex: none;
-      width: 0.6em;
-      height: 0.6em;
-      border-radius: 50%;
-      border: var(--wa-border-width-m) solid
-        var(--event-color, var(--wa-color-neutral-border-loud));
-      background: var(--event-color, var(--wa-color-neutral-border-loud));
-    }
+      .marker {
+        flex: none;
+        width: 0.6em;
+        height: 0.6em;
+        border-radius: 50%;
+        border: var(--wa-border-width-m) solid
+          var(--event-color, var(--wa-color-neutral-border-loud));
+        background: var(--event-color, var(--wa-color-neutral-border-loud));
+      }
 
-    /* Timed events, and those happening now: a bordered box with a bar of
+      /* Timed events, and those happening now: a bordered box with a bar of
        their colour and a light tint of it behind, then the times above
        the title. Hovering changes the tint, not the background, so the
        stripes below stay. */
-    a.timed,
-    .current {
-      position: relative;
-      --event-tint: color-mix(
-        in srgb,
-        var(--event-color, var(--wa-color-neutral-border-loud)) 12%,
-        transparent
-      );
-      padding: var(--wa-space-2xs) var(--wa-space-s);
-      background: var(--event-fill, var(--event-tint));
-      border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-      border-inline-start: 4px solid
-        var(--event-color, var(--wa-color-neutral-border-loud));
-    }
+      a.timed,
+      .current {
+        position: relative;
+        --event-tint: color-mix(
+          in srgb,
+          var(--event-color, var(--wa-color-neutral-border-loud)) 12%,
+          transparent
+        );
+        padding: var(--wa-space-2xs) var(--wa-space-s);
+        background: var(--event-fill, var(--event-tint));
+        border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+        border-inline-start: 4px solid
+          var(--event-color, var(--wa-color-neutral-border-loud));
+      }
 
-    .time {
-      font-size: var(--wa-font-size-xs);
-      color: var(--wa-color-text-quiet);
-    }
+      .time {
+        font-size: var(--wa-font-size-xs);
+        color: var(--wa-color-text-quiet);
+      }
 
-    a.timed:hover {
-      --event-tint: var(--wa-color-neutral-fill-quiet);
-    }
+      a.timed:hover {
+        --event-tint: var(--wa-color-neutral-fill-quiet);
+      }
 
-    /* A dot of the event's colour in the corner, its colour gently fading
+      /* A dot of the event's colour in the corner, its colour gently fading
        and returning. */
-    .now {
-      position: absolute;
-      top: var(--wa-space-xs);
-      inset-inline-end: var(--wa-space-xs);
-      /* The size of all-day events' markers. */
-      font-size: var(--wa-font-size-s);
-      width: 0.6em;
-      height: 0.6em;
-      border-radius: 50%;
-      border: var(--wa-border-width-m) solid
-        var(--event-color, var(--wa-color-neutral-border-loud));
-      background: var(--event-color, var(--wa-color-neutral-border-loud));
-      animation: throb 1s ease-in-out infinite alternate;
-    }
-
-    @keyframes throb {
-      from {
-        opacity: 1;
-      }
-      to {
-        opacity: 0.4;
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
       .now {
-        animation: none;
+        position: absolute;
+        top: var(--wa-space-xs);
+        inset-inline-end: var(--wa-space-xs);
+        /* The size of all-day events' markers. */
+        font-size: var(--wa-font-size-s);
+        width: 0.6em;
+        height: 0.6em;
+        border-radius: 50%;
+        border: var(--wa-border-width-m) solid
+          var(--event-color, var(--wa-color-neutral-border-loud));
+        background: var(--event-color, var(--wa-color-neutral-border-loud));
+        animation: throb 1s ease-in-out infinite alternate;
       }
-    }
 
-    /* Events not accepted yet have soft stripes, a little more of their
+      @keyframes throb {
+        from {
+          opacity: 1;
+        }
+        to {
+          opacity: 0.4;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .now {
+          animation: none;
+        }
+      }
+
+      /* Events not accepted yet have soft stripes, a little more of their
        colour over the tint, close enough to it that the text stays
        readable, or an empty dot. */
-    a.timed.tentative,
-    .current.tentative {
-      --event-fill:
-        repeating-linear-gradient(
-          135deg,
-          color-mix(
-              in srgb,
-              var(--event-color, var(--wa-color-neutral-border-loud)) 7%,
-              transparent
-            )
-            0 4px,
-          transparent 4px 8px
-        ),
-        var(--event-tint);
-    }
+      a.timed.tentative,
+      .current.tentative {
+        --event-fill:
+          repeating-linear-gradient(
+            135deg,
+            color-mix(
+                in srgb,
+                var(--event-color, var(--wa-color-neutral-border-loud)) 7%,
+                transparent
+              )
+              0 4px,
+            transparent 4px 8px
+          ),
+          var(--event-tint);
+      }
 
-    .tentative .marker {
-      background: transparent;
-    }
+      .tentative .marker {
+        background: transparent;
+      }
 
-    /* An event happening now: its title, how long it has left, a button to
+      /* An event happening now: its title, how long it has left, a button to
        join its video call and links to what it's about. */
-    .current {
-      border-radius: var(--wa-border-radius-s);
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-2xs);
-    }
+      .current {
+        border-radius: var(--wa-border-radius-s);
+        display: flex;
+        flex-direction: column;
+        gap: var(--wa-space-2xs);
+      }
 
-    .current-title {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      overflow: hidden;
-      /* Leaves room for the dot. */
-      padding-inline-end: var(--wa-space-m);
-      color: inherit;
-      text-decoration: none;
-      font-size: var(--wa-font-size-l);
-      font-weight: var(--wa-font-weight-semibold);
-      border-radius: var(--wa-border-radius-s);
-    }
+      .current-title {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        /* Leaves room for the dot. */
+        padding-inline-end: var(--wa-space-m);
+        color: inherit;
+        text-decoration: none;
+        font-size: var(--wa-font-size-l);
+        font-weight: var(--wa-font-weight-semibold);
+        border-radius: var(--wa-border-radius-s);
+      }
 
-    .current-title:hover {
-      text-decoration: underline;
-    }
+      .current-title:hover {
+        text-decoration: underline;
+      }
 
-    /* Filled with the event's colour, mixed with the card's so the text
+      /* Filled with the event's colour, mixed with the card's so the text
        stays readable in both themes. */
-    .join-call {
-      width: 100%;
-      --wa-color-fill-loud: color-mix(
-        in srgb,
-        var(--event-color, var(--wa-color-neutral-border-loud)) 45%,
-        var(--wa-color-surface-default)
-      );
-      --wa-color-on-loud: var(--wa-color-text-normal);
-    }
+      .join-call {
+        width: 100%;
+        --wa-color-fill-loud: color-mix(
+          in srgb,
+          var(--event-color, var(--wa-color-neutral-border-loud)) 45%,
+          var(--wa-color-surface-default)
+        );
+        --wa-color-on-loud: var(--wa-color-text-normal);
+      }
 
-    .references {
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-3xs);
-      font-size: var(--wa-font-size-s);
-    }
+      .references {
+        display: flex;
+        flex-direction: column;
+        gap: var(--wa-space-3xs);
+        font-size: var(--wa-font-size-s);
+      }
 
-    .reference {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-xs);
-      min-width: 0;
-      color: inherit;
-      text-decoration: none;
-      border-radius: var(--wa-border-radius-s);
-    }
+      .reference {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-xs);
+        min-width: 0;
+        color: inherit;
+        text-decoration: none;
+        border-radius: var(--wa-border-radius-s);
+      }
 
-    a.reference:hover .reference-name {
-      text-decoration: underline;
-    }
+      a.reference:hover .reference-name {
+        text-decoration: underline;
+      }
 
-    .reference img,
-    .reference wa-icon {
-      flex: none;
-      width: 1em;
-      height: 1em;
-    }
+      .reference img,
+      .reference wa-icon {
+        flex: none;
+        width: 1em;
+        height: 1em;
+      }
 
-    .reference-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+      /* Undoes referenceStyles' limits for badges, so names use the width. */
+      .reference .reference-name {
+        max-width: none;
+        padding-block: 0;
+        margin-block: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
 
-    .empty {
-      margin: 0;
-      padding: var(--wa-space-2xs) var(--wa-space-xs);
-      color: var(--wa-color-text-quiet);
-      font-size: var(--wa-font-size-s);
-    }
-  `;
+      /* The Links menu is beside the event's link, as links can't nest: in
+       the top right corner of a timed event's box, beside its times, and
+       at the end of an all-day event's line. */
+      .event {
+        position: relative;
+      }
+
+      /* The dropdown is display: contents, so its trigger is placed. */
+      .event > wa-dropdown > .links {
+        position: absolute;
+        top: var(--wa-space-xs);
+        inset-inline-end: var(--wa-space-xs);
+      }
+
+      .event > a.all-day.has-links {
+        padding-inline-end: 5em;
+      }
+
+      .empty {
+        margin: 0;
+        padding: var(--wa-space-2xs) var(--wa-space-xs);
+        color: var(--wa-color-text-quiet);
+        font-size: var(--wa-font-size-s);
+      }
+    `,
+  ];
 
   private renderReference(reference: Reference, id: string) {
     let content = html`${renderReferenceIcon(reference, this.iconFailed)}
@@ -316,6 +351,17 @@ export class AgendaPanel extends LitElement {
       <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
         >${reference.name}</wa-tooltip
       >`;
+  }
+
+  /** A "Links" menu of what an event links to, if it links to anything. */
+  private renderLinks(event: AgendaEvent, id: string) {
+    return event.references.length > 0
+      ? renderReferencesMenu(
+          event.references,
+          this.iconFailed,
+          `${id}-reference`,
+        )
+      : nothing;
   }
 
   /** An event happening now, or about to. */
@@ -362,6 +408,7 @@ export class AgendaPanel extends LitElement {
     let classes = [
       event.all_day ? "all-day" : "timed",
       isTentative(event) ? "tentative" : "",
+      event.references.length > 0 ? "has-links" : "",
     ].join(" ");
     // How long until it starts, on the day it does: one over midnight
     // still says "Until 01:00" under tomorrow.
@@ -388,6 +435,7 @@ export class AgendaPanel extends LitElement {
       <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
         >${event.title}</wa-tooltip
       >
+      ${this.renderLinks(event, id)}
     </div>`;
   }
 

@@ -263,7 +263,9 @@ export function renderReferences(
   });
 }
 
-function renderReferencesMenu(
+/** A "Links" badge opening a menu of `references`, which choosing one opens
+ * in a new tab; as `renderReferences` shows more than `MAX_REFERENCES`. */
+export function renderReferencesMenu(
   references: Reference[],
   onFailed: () => void,
   idPrefix: string,
