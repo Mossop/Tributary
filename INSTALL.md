@@ -367,9 +367,19 @@ A Phabricator account and which patches to show:
 - **Patches to work on**: your revisions that are drafts, need revision or
   have changes planned.
 - **Patches ready to land**: your accepted revisions. On Mozilla's
-  Phabricator each has an "Open in Lando" quick action. Lando has no API to
-  tell whether a revision is already queued for landing, so queued revisions
-  stay listed until they land and Phabricator closes them.
+  Phabricator each has an "Open in Lando" quick action, and their landings
+  in Lando are shown as [jobs](#jobs) under "Waiting on": each revision's
+  latest landing, one line per landing, so a stack landed together is one
+  line, named after its tip and referring to every revision in it and their
+  bugs, linking to the tip in Lando. While a landing is in progress its
+  patches are left out of the list along with the rest of their groups
+  (e.g. their bugs); a failed or cancelled landing brings them back. Once a
+  landing succeeds, its patches can briefly reappear beside the completed
+  landing until Phabricator closes the revisions, then both go. Lando is
+  asked without your Phabricator token. A landing in a state Tributary
+  doesn't know isn't shown, and its patches stay listed. If Lando can't be
+  reached or gives an answer Tributary doesn't understand, the source fails
+  (keeping what it last showed) until it can.
 
 ### Bugzilla
 

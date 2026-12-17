@@ -1,20 +1,22 @@
 //! Lists Phabricator revisions: those waiting for my review, my own that
-//! need work, and my own that are ready to land.
+//! need work, and my own that are ready to land, with those revisions'
+//! landings in Lando as jobs.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
-use anyhow::{anyhow, bail};
+use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
+use tracing::warn;
 
 use super::{
-    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, QuickAction, Source, SourceContext,
-    SourceEntry, SourceError, SourceItem, SourceType, references,
+    Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, JobStatus, QuickAction, Source,
+    SourceContext, SourceEntry, SourceError, SourceItem, SourceJob, SourceType, references,
 };
 use crate::accounts::{Accounts, PHABRICATOR};
 
@@ -59,6 +61,10 @@ impl List {
 pub struct PhabricatorConfig {
     pub account: String,
     pub list: List,
+    /// Lando's base URL, whatever Phabricator's is. Not a field: only tests
+    /// set it.
+    #[serde(default)]
+    lando_url: Option<String>,
 }
 
 pub fn source_type() -> SourceType {
@@ -144,31 +150,91 @@ pub fn review_reason(
 
 pub struct PhabricatorSource {
     http: reqwest::Client,
+    /// For Lando, which answers reqwest's HTTP/2 requests with 406 Not
+    /// Acceptable, so HTTP/1.1 only. Nothing is sent to authenticate.
+    lando: reqwest::Client,
     accounts: Arc<Accounts>,
     account: String,
     list: List,
     /// Work out when reviews were requested and patches accepted, which
     /// costs a call per revision.
     due_from: bool,
+    lando_url: Option<String>,
+    /// Landing jobs' details by job id and the Lando status they were asked
+    /// for with, so they're asked for once per status.
+    landing_jobs: Mutex<HashMap<(u64, String), LandingJob>>,
+}
+
+/// One of a revision's landing jobs, from Lando's `revision_landings`.
+#[derive(Debug, Deserialize)]
+struct Landing {
+    landing_job_id: u64,
+    landing_job_status: String,
+}
+
+/// A landing job's details, from Lando's `landing_jobs/{id}/`.
+#[derive(Debug, Clone, Deserialize)]
+struct LandingJob {
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    /// In stack order, the tip last. Missing for an unlanded job touching a
+    /// non-public bug.
+    #[serde(default)]
+    revisions: Vec<LandingRevision>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LandingRevision {
+    url: String,
+}
+
+/// The job status for a Lando landing status, if it's one we know.
+fn landing_status(status: &str) -> Option<JobStatus> {
+    Some(match status {
+        "CREATED" | "SUBMITTED" | "IN_PROGRESS" | "DEFERRED" | "WAITING" => JobStatus::InProgress,
+        "LANDED" => JobStatus::Complete,
+        "FAILED" | "ABORTED" => JobStatus::Failed,
+        "CANCELLED" => JobStatus::Cancelled,
+        _ => return None,
+    })
+}
+
+/// The revision number at the end of a revision's URL, e.g. ".../D123".
+fn revision_number(url: &str) -> Option<u64> {
+    let last = url.trim_end_matches('/').rsplit('/').next()?;
+    last.strip_prefix('D')?.parse().ok()
 }
 
 impl PhabricatorSource {
     pub fn new(context: &SourceContext, config: PhabricatorConfig) -> anyhow::Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder().user_agent("tributary").build()?,
+            lando: reqwest::Client::builder()
+                .user_agent("tributary")
+                .http1_only()
+                .build()?,
             accounts: context.accounts.clone(),
             account: config.account,
             list: config.list,
             due_from: context.wants_due_from,
+            lando_url: config
+                .lando_url
+                .map(|url| url.trim_end_matches('/').to_string()),
+            landing_jobs: Mutex::new(HashMap::new()),
         })
     }
 
-    async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
+    async fn entries(&self) -> anyhow::Result<Vec<SourceEntry>> {
         let (account, token) = self
             .accounts
             .token(&self.account, PHABRICATOR, "Phabricator")
             .await?;
         let api_url = conduit::api_url(account.api_url.as_deref());
+        // Lando only knows about Mozilla's Phabricator.
+        let lando = self
+            .lando_url
+            .clone()
+            .or_else(|| (api_url == conduit::DEFAULT_API_URL).then(|| LANDO_URL.to_string()));
         let conduit = Conduit::new(self.http.clone(), &api_url, &token);
         let result = async {
             let me = conduit.whoami().await?.phid;
@@ -176,17 +242,17 @@ impl PhabricatorSource {
                 List::Review => reviews(&conduit, &me, self.due_from).await,
                 List::Work => {
                     let statuses = ["draft", "needs-revision", "changes-planned"];
-                    authored(&conduit, &me, List::Work, &statuses, false, false).await
+                    authored(&conduit, &me, List::Work, &statuses, None, false).await
                 }
                 List::Land => {
-                    let lando = api_url == conduit::DEFAULT_API_URL;
                     let statuses = ["accepted"];
+                    let lando = lando.as_deref();
                     authored(&conduit, &me, List::Land, &statuses, lando, self.due_from).await
                 }
             }
         }
         .await;
-        match result {
+        let items = match result {
             Err(ConduitError::Rejected) => {
                 self.accounts.mark_revoked(&self.account);
                 bail!(
@@ -194,8 +260,134 @@ impl PhabricatorSource {
                     account.name
                 )
             }
-            result => Ok(result?),
+            result => result?,
+        };
+        let jobs = match (self.list, lando) {
+            (List::Land, Some(lando)) => self.landings(&lando, &items).await?,
+            _ => Vec::new(),
+        };
+        Ok(items
+            .into_iter()
+            .map(SourceEntry::Item)
+            .chain(jobs.into_iter().map(SourceEntry::Job))
+            .collect())
+    }
+
+    /// GETs JSON from Lando.
+    async fn lando_get<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<T> {
+        let response = self.lando.get(url).query(query).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("Lando returned {status}");
         }
+        Ok(response.json().await?)
+    }
+
+    /// The landing jobs of the accepted revisions (`items`): one for each
+    /// revision's latest job, shared by the revisions of a stack landed
+    /// together.
+    async fn landings(&self, lando: &str, items: &[SourceItem]) -> anyhow::Result<Vec<SourceJob>> {
+        let revisions: BTreeMap<u64, &SourceItem> = items
+            .iter()
+            .filter_map(|item| Some((item.id.strip_prefix('D')?.parse().ok()?, item)))
+            .collect();
+        if revisions.is_empty() {
+            self.landing_jobs.lock().unwrap().clear();
+            return Ok(Vec::new());
+        }
+        let query: Vec<(&str, &str)> = items
+            .iter()
+            .map(|item| ("revision_id", item.id.as_str()))
+            .collect();
+        let landings: HashMap<String, Vec<Landing>> = self
+            .lando_get(&format!("{lando}/api/revision_landings/"), &query)
+            .await
+            .context("couldn't ask Lando for landings")?;
+        // Each latest job's status and the revisions reporting it, ascending.
+        let mut jobs: BTreeMap<u64, (JobStatus, String, Vec<u64>)> = BTreeMap::new();
+        for &revision in revisions.keys() {
+            let latest = landings
+                .get(&format!("D{revision}"))
+                .and_then(|jobs| jobs.iter().max_by_key(|job| job.landing_job_id));
+            let Some(latest) = latest else { continue };
+            // An old job with a new status mustn't break the source, so it's
+            // left out and its patches stay listed.
+            let Some(status) = landing_status(&latest.landing_job_status) else {
+                warn!(
+                    job = latest.landing_job_id,
+                    status = latest.landing_job_status,
+                    "unknown Lando landing status"
+                );
+                continue;
+            };
+            jobs.entry(latest.landing_job_id)
+                .or_insert_with(|| (status, latest.landing_job_status.clone(), Vec::new()))
+                .2
+                .push(revision);
+        }
+        let current: HashSet<(u64, String)> = jobs
+            .iter()
+            .map(|(&job, (_, lando_status, _))| (job, lando_status.clone()))
+            .collect();
+        let revisions = &revisions;
+        // Owned items, as in `reviews`.
+        let jobs: Vec<SourceJob> = stream::iter(jobs)
+            .map(|(job, (status, lando_status, reporting))| async move {
+                let details = self.landing_job(lando, job, &lando_status).await?;
+                // Lando's tip if it's one of these, else the highest number.
+                let tip = details
+                    .revisions
+                    .last()
+                    .and_then(|revision| revision_number(&revision.url))
+                    .filter(|tip| reporting.contains(tip))
+                    .or(reporting.last().copied())
+                    .context("a landing without revisions")?;
+                let mut refs = Vec::new();
+                for revision in &reporting {
+                    for reference in &revisions[revision].references {
+                        references::push(&mut refs, reference.clone());
+                    }
+                }
+                Ok::<_, anyhow::Error>(SourceJob {
+                    id: job.to_string(),
+                    name: revisions[&tip].title.summarized.clone(),
+                    url: format!("{lando}/D{tip}/"),
+                    status,
+                    started: details.created_at,
+                    finished: (status != JobStatus::InProgress).then_some(details.updated_at),
+                    references: refs,
+                })
+            })
+            .buffered(ITEM_REQUESTS)
+            .try_collect()
+            .await?;
+        self.landing_jobs
+            .lock()
+            .unwrap()
+            .retain(|key, _| current.contains(key));
+        Ok(jobs)
+    }
+
+    /// A landing job's details, asked for once per Lando status.
+    async fn landing_job(&self, lando: &str, job: u64, status: &str) -> anyhow::Result<LandingJob> {
+        let key = (job, status.to_string());
+        let known = self.landing_jobs.lock().unwrap().get(&key).cloned();
+        if let Some(details) = known {
+            return Ok(details);
+        }
+        let details: LandingJob = self
+            .lando_get(&format!("{lando}/landing_jobs/{job}/"), &[])
+            .await
+            .with_context(|| format!("couldn't get landing job {job} from Lando"))?;
+        self.landing_jobs
+            .lock()
+            .unwrap()
+            .insert(key, details.clone());
+        Ok(details)
     }
 }
 
@@ -402,15 +594,15 @@ async fn reviews(
         .await
 }
 
-/// My revisions in `list`, those with one of `statuses`, optionally with a
-/// quick action to open them in Lando, and with when they were accepted if
-/// `due_from`.
+/// My revisions in `list`, those with one of `statuses`, with a quick action
+/// to open them in Lando if given its URL, and with when they were accepted
+/// if `due_from`.
 async fn authored(
     conduit: &Conduit,
     me: &str,
     list: List,
     statuses: &[&str],
-    lando: bool,
+    lando: Option<&str>,
     due_from: bool,
 ) -> Result<Vec<SourceItem>, ConduitError> {
     let revisions: Vec<Revision> = conduit
@@ -439,8 +631,8 @@ async fn authored(
 }
 
 /// The item for one of my revisions in `list`, with a link to land it in
-/// Lando if `lando`.
-fn authored_item(revision: &Revision, list: List, lando: bool) -> SourceItem {
+/// Lando if given Lando's URL.
+fn authored_item(revision: &Revision, list: List, lando: Option<&str>) -> SourceItem {
     let status = &revision.fields.status.name;
     let description = format!("D{} · {status}", revision.id);
     let mut item = item(revision, description);
@@ -452,12 +644,12 @@ fn authored_item(revision: &Revision, list: List, lando: bool) -> SourceItem {
         List::Land => format!("{named} has been accepted and is ready for them to land."),
         _ => format!("{named} needs more work from them (status: {status})."),
     });
-    if lando {
+    if let Some(lando) = lando {
         item.actions.push(QuickAction {
             id: "lando".to_string(),
             label: "Open in Lando".to_string(),
             icon: "symbol:flight_takeoff".to_string(),
-            url: Some(format!("{LANDO_URL}/D{}/", revision.id)),
+            url: Some(format!("{lando}/D{}/", revision.id)),
         });
     }
     item
@@ -488,11 +680,9 @@ impl Source for PhabricatorSource {
     }
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
-        let items = self
-            .items()
+        self.entries()
             .await
-            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
-        Ok(items.into_iter().map(SourceEntry::Item).collect())
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 }
 
@@ -593,7 +783,7 @@ mod tests {
         let mut accepted = revision(ME, &[]);
         accepted.id = 42;
         accepted.fields.status.name = "Accepted".into();
-        let item = authored_item(&accepted, List::Land, true);
+        let item = authored_item(&accepted, List::Land, Some(LANDO_URL));
         assert_eq!(item.id, "D42");
         assert_eq!(
             item.description.as_ref().map(|d| d.summarized.as_str()),
@@ -616,7 +806,7 @@ mod tests {
             }]
         );
         assert!(
-            authored_item(&accepted, List::Land, false)
+            authored_item(&accepted, List::Land, None)
                 .actions
                 .is_empty()
         );
@@ -629,7 +819,7 @@ mod tests {
         revision.fields.title = "Fix it".into();
         revision.fields.status.name = "Changes Planned".into();
         assert_eq!(
-            authored_item(&revision, List::Work, false)
+            authored_item(&revision, List::Work, None)
                 .context
                 .as_deref(),
             Some(
@@ -773,6 +963,28 @@ mod tests {
         assert_eq!(accepted_at(&history, 1), 200);
         assert_eq!(accepted_at(&history[..1], 1), 100);
         assert_eq!(accepted_at(&[], 42), 42);
+    }
+
+    #[test]
+    fn maps_landing_statuses() {
+        for status in ["CREATED", "SUBMITTED", "IN_PROGRESS", "DEFERRED", "WAITING"] {
+            assert_eq!(landing_status(status), Some(JobStatus::InProgress));
+        }
+        assert_eq!(landing_status("LANDED"), Some(JobStatus::Complete));
+        assert_eq!(landing_status("FAILED"), Some(JobStatus::Failed));
+        assert_eq!(landing_status("ABORTED"), Some(JobStatus::Failed));
+        assert_eq!(landing_status("CANCELLED"), Some(JobStatus::Cancelled));
+        assert_eq!(landing_status("BOGUS"), None);
+    }
+
+    #[test]
+    fn reads_revision_numbers_from_urls() {
+        assert_eq!(
+            revision_number("https://phabricator.services.mozilla.com/D343519"),
+            Some(343519)
+        );
+        assert_eq!(revision_number("https://phab.test/D7/"), Some(7));
+        assert_eq!(revision_number("https://phab.test/T7"), None);
     }
 
     #[test]

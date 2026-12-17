@@ -222,7 +222,35 @@ Remove what a change makes untrue as well as adding what's new.
   - Bugzilla and Phabricator items' references (`references::bugzilla`,
     `phab`) always name Mozilla's instances, whichever the account is on.
     Phabricator's "Open in Lando" action is only added for accounts on
-    Mozilla's Phabricator (`conduit::DEFAULT_API_URL`).
+    Mozilla's Phabricator (`conduit::DEFAULT_API_URL`), linking to
+    `LANDO_URL`, unless the config's `lando_url` (not a field, only set by
+    tests) is set, which is then used for any account, for the action and
+    the jobs below.
+  - Phabricator's `List::Land` also returns landings as jobs, when Lando
+    applies as above (`PhabricatorSource::landings`). Lando's API is public
+    and nothing is sent to authenticate (a separate `lando` client,
+    `User-Agent: tributary`, `http1_only` as Lando answers reqwest's HTTP/2
+    with a 406). With any accepted revisions, one `GET
+    /api/revision_landings/?revision_id=D1&revision_id=D2…` (revision to its
+    jobs, unordered; only each revision's highest `landing_job_id` counts),
+    then `landing_jobs/{id}/` per job, `buffered(ITEM_REQUESTS)`, remembered
+    in memory by job id and Lando status (`landing_jobs`; others dropped each
+    fetch, all of them when there are no accepted revisions), so asked once
+    per status. Revisions sharing a job are one
+    `SourceJob` (one line per landing): `id` the job id, `status` from
+    `landing_status` (CREATED, SUBMITTED, IN_PROGRESS, DEFERRED, WAITING in
+    progress; LANDED complete; FAILED, ABORTED failed; CANCELLED cancelled;
+    a job with any other status is skipped, with no details request, and
+    logged at `warn`, as every accepted revision's latest job is mapped
+    however old, so a new Lando status mustn't break the source), `started` its `created_at`, `finished`
+    its `updated_at` unless in progress, `name` the tip's item title and
+    `url` `{lando}/D<tip>/`, `references` each reporting revision's item
+    references (its `phab` and bug) in ascending revision order. The tip is
+    the last of the details' `revisions` (stack order; numbers from the
+    URLs' trailing `D<n>`) if it reported the job, else the highest
+    reporting revision number, as Lando leaves `revisions` out for unlanded
+    jobs on non-public bugs. Any Lando failure fails the fetch ("Lando …"),
+    keeping what's stored, without marking the account revoked.
   - Per-item requests (messages, request lookups) run
     concurrently, at most `ITEM_REQUESTS` at once, with
     `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
@@ -1055,7 +1083,9 @@ Remove what a change makes untrue as well as adding what's new.
   sources take a configurable API base URL for this.
   `tests/treeherder.rs` mocks Treeherder and Lando, building the source
   from the registry and calling `fetch` directly (twice, for what it
-  remembers), plus one test through the API.
+  remembers), plus one test through the API. `tests/phabricator.rs`'s
+  landing tests (`Landing`) do the same with a mocked Lando, adding the
+  account through the API and building the source with `lando_url` set.
   `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
   endpoints end to end, `tests/google_calendar.rs` the Calendar API (adding
   the account directly with `accounts::save_account`), and `tests/summaries.rs` the model

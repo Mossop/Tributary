@@ -570,3 +570,5 @@ What the current sources reference:
   start with ("Bug N") and the links to known places in their messages
   (e.g. "Differential Revision:"), leaving out shortened links, which
   aren't resolved for jobs.
+- Phabricator landings (jobs) reference each revision reporting the
+  landing (`phab`) and its bug, in ascending revision order.

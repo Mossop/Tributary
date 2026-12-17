@@ -1,14 +1,22 @@
-//! Phabricator accounts and the Phabricator source, against a mocked Conduit.
+//! Phabricator accounts and the Phabricator source, against a mocked Conduit
+//! and Lando.
 
 mod common;
 
+use std::sync::Arc;
+
 use axum::http::{Method, StatusCode};
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use reqwest::Url;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 use common::{TestApp, start};
+use tributary::accounts::Accounts;
+use tributary::sources::references::{bugzilla, phab};
+use tributary::sources::{JobStatus, Registry, Source, SourceContext, SourceEntry, SourceJob};
 
 const ME: &str = "PHID-USER-me";
 const ALICE: &str = "PHID-USER-alice";
@@ -647,4 +655,518 @@ async fn patches_can_be_due_after_they_were_created() {
     assert_eq!(items[0]["due"], "2026-02-04");
     // Histories are only needed for the requested time.
     assert_eq!(history_calls(&conduit).await, 0);
+}
+
+const LANDINGS: &str = "/api/revision_landings/";
+const CREATED: &str = "2026-12-02T10:18:03.598Z";
+const UPDATED: &str = "2026-12-02T10:21:23.541Z";
+
+fn instant(at: &str) -> DateTime<Utc> {
+    at.parse().unwrap()
+}
+
+/// A Conduit and a Lando, and a "Patches ready to land" source using them.
+struct Landing {
+    app: TestApp,
+    conduit: MockServer,
+    lando: MockServer,
+    accounts: Arc<Accounts>,
+    account: String,
+}
+
+impl Landing {
+    async fn start() -> Self {
+        let app = start().await;
+        let conduit = MockServer::start().await;
+        let lando = MockServer::start().await;
+        mock_whoami(&conduit).await;
+        let (status, account) = add_account(&app, &conduit, "api-token").await;
+        assert_eq!(status, StatusCode::CREATED, "{account}");
+        let accounts = Arc::new(Accounts::new(
+            app.pool.clone(),
+            None,
+            tributary::events::channel(),
+        ));
+        Self {
+            app,
+            conduit,
+            lando,
+            accounts,
+            account: account["id"].as_str().unwrap().to_string(),
+        }
+    }
+
+    fn config(&self, list: &str) -> Value {
+        json!({ "account": self.account, "list": list, "lando_url": self.lando.uri() })
+    }
+
+    fn source(&self, list: &str) -> Arc<dyn Source> {
+        let context = SourceContext {
+            accounts: self.accounts.clone(),
+            wants_due_from: false,
+            timezone: Tz::UTC,
+        };
+        Registry::builtin()
+            .get("phabricator")
+            .unwrap()
+            .build(&self.config(list), &context)
+            .unwrap()
+    }
+
+    /// My accepted revisions, D`ids`, and nothing in any other list.
+    async fn accepted(&self, ids: &[u64]) {
+        let revisions: Vec<Value> = ids
+            .iter()
+            .map(|&id| revision(id, ME, ("accepted", "Accepted"), &[]))
+            .collect();
+        Mock::given(path("/api/differential.revision.search"))
+            .and(Params(Box::new(|p| {
+                p["constraints"]["statuses"] == json!(["accepted"])
+            })))
+            .respond_with(page(json!(revisions), None))
+            .with_priority(1)
+            .mount(&self.conduit)
+            .await;
+        Mock::given(path("/api/differential.revision.search"))
+            .respond_with(page(json!([]), None))
+            .with_priority(10)
+            .mount(&self.conduit)
+            .await;
+        Mock::given(path("/api/project.search"))
+            .respond_with(page(json!([]), None))
+            .mount(&self.conduit)
+            .await;
+    }
+
+    /// What Lando's `revision_landings` answers.
+    async fn landings(&self, landings: Value) {
+        Mock::given(method("GET"))
+            .and(path(LANDINGS))
+            .respond_with(ResponseTemplate::new(200).set_body_json(landings))
+            .mount(&self.lando)
+            .await;
+    }
+
+    /// A landing job's details, with `revisions` (the tip last) unless
+    /// they're withheld.
+    async fn job(&self, id: u64, status: &str, revisions: Option<&[u64]>) {
+        let mut body = json!({
+            "commit_id": null,
+            "created_at": CREATED,
+            "id": id,
+            "requester": "dev@example.com",
+            "status": status,
+            "updated_at": UPDATED,
+            "repository": "firefox-autoland",
+            "url": format!("https://lando.moz.tools/landings/{id}"),
+        });
+        if let Some(revisions) = revisions {
+            body["error"] = json!("");
+            body["revisions"] = revisions
+                .iter()
+                .map(|r| {
+                    json!({
+                        "author_email": "dev@example.com",
+                        "author_name": "Dev",
+                        "commit_message": format!("Bug {r} - Change {r}"),
+                        "url": format!("https://phabricator.services.mozilla.com/D{r}"),
+                    })
+                })
+                .collect();
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("/landing_jobs/{id}/")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&self.lando)
+            .await;
+    }
+
+    /// The paths of the requests Lando received.
+    async fn lando_asked(&self) -> Vec<String> {
+        let requests = self.lando.received_requests().await.unwrap();
+        requests.iter().map(|r| r.url.path().to_string()).collect()
+    }
+}
+
+/// The items' ids and the jobs a fetch returns.
+async fn fetch(source: &dyn Source) -> (Vec<String>, Vec<SourceJob>) {
+    let mut items = Vec::new();
+    let mut jobs = Vec::new();
+    for entry in source.fetch().await.unwrap() {
+        match entry {
+            SourceEntry::Item(item) => items.push(item.id),
+            SourceEntry::Job(job) => jobs.push(job),
+            entry => panic!("not an item or job: {entry:?}"),
+        }
+    }
+    (items, jobs)
+}
+
+async fn only_job(source: &dyn Source) -> SourceJob {
+    let (_, mut jobs) = fetch(source).await;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    jobs.remove(0)
+}
+
+fn landing(id: u64, status: &str) -> Value {
+    json!({ "landing_job_id": id, "landing_job_status": status })
+}
+
+#[tokio::test]
+async fn landings_are_jobs() {
+    let t = Landing::start().await;
+    t.accepted(&[10]).await;
+    t.landings(json!({ "D10": [landing(50628, "LANDED")] }))
+        .await;
+    t.job(50628, "LANDED", Some(&[10])).await;
+
+    let source = t.source("land");
+    let (items, jobs) = fetch(&*source).await;
+    assert_eq!(items, ["D10"]);
+    assert_eq!(
+        jobs,
+        [SourceJob {
+            id: "50628".into(),
+            name: "Change 10".into(),
+            url: format!("{}/D10/", t.lando.uri()),
+            status: JobStatus::Complete,
+            started: instant(CREATED),
+            finished: Some(instant(UPDATED)),
+            references: vec![phab(10), bugzilla(10)],
+        }]
+    );
+
+    let requests = t.lando.received_requests().await.unwrap();
+    let asked = requests.iter().find(|r| r.url.path() == LANDINGS).unwrap();
+    let query: Vec<(String, String)> = asked.url.query_pairs().into_owned().collect();
+    assert_eq!(query, [("revision_id".into(), "D10".into())]);
+    // Nothing is sent to authenticate.
+    for request in &requests {
+        assert_eq!(request.headers["user-agent"], "tributary");
+        assert!(!request.headers.contains_key("authorization"));
+        assert!(!request.url.as_str().contains("api-token"));
+    }
+}
+
+#[tokio::test]
+async fn a_stack_landed_together_is_one_job_named_after_its_tip() {
+    let t = Landing::start().await;
+    t.accepted(&[12, 10, 11]).await;
+    t.landings(json!({
+        "D10": [landing(7, "IN_PROGRESS")],
+        "D11": [landing(7, "IN_PROGRESS")],
+        "D12": [landing(7, "IN_PROGRESS")],
+    }))
+    .await;
+    // Lando's order, not the revisions' numbers, says which is the tip.
+    t.job(7, "IN_PROGRESS", Some(&[12, 11, 10])).await;
+
+    let job = only_job(&*t.source("land")).await;
+    assert_eq!(job.id, "7");
+    assert_eq!(job.name, "Change 10");
+    assert_eq!(job.url, format!("{}/D10/", t.lando.uri()));
+    assert_eq!(job.status, JobStatus::InProgress);
+    assert_eq!(job.finished, None);
+    assert_eq!(
+        job.references,
+        [
+            phab(10),
+            bugzilla(10),
+            phab(11),
+            bugzilla(11),
+            phab(12),
+            bugzilla(12)
+        ]
+    );
+    // One request for all the revisions.
+    let query = t.lando.received_requests().await.unwrap()[0].url.clone();
+    let mut asked: Vec<String> = query
+        .query_pairs()
+        .filter(|(k, _)| k == "revision_id")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    asked.sort();
+    assert_eq!(asked, ["D10", "D11", "D12"]);
+}
+
+#[tokio::test]
+async fn the_tip_is_the_highest_revision_when_lando_withholds_it() {
+    let t = Landing::start().await;
+    t.accepted(&[10, 12, 11]).await;
+    t.landings(json!({
+        "D10": [landing(7, "SUBMITTED")],
+        "D11": [landing(8, "WAITING")],
+        "D12": [landing(7, "SUBMITTED")],
+    }))
+    .await;
+    // Withheld, for a non-public bug.
+    t.job(7, "SUBMITTED", None).await;
+    // The tip isn't one of the revisions that reported it.
+    t.job(8, "WAITING", Some(&[11, 99])).await;
+
+    let (_, jobs) = fetch(&*t.source("land")).await;
+    let named: Vec<(&str, &str, &str)> = jobs
+        .iter()
+        .map(|j| {
+            (
+                j.id.as_str(),
+                j.name.as_str(),
+                j.url.rsplit('/').nth(1).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [("7", "Change 12", "D12"), ("8", "Change 11", "D11")]
+    );
+    assert_eq!(
+        jobs[0].references,
+        [phab(10), bugzilla(10), phab(12), bugzilla(12)]
+    );
+    assert_eq!(jobs[1].references, [phab(11), bugzilla(11)]);
+}
+
+#[tokio::test]
+async fn the_tip_is_the_highest_revision_when_its_url_is_unexpected() {
+    let t = Landing::start().await;
+    t.accepted(&[10, 11]).await;
+    t.landings(json!({
+        "D10": [landing(7, "LANDED")],
+        "D11": [landing(7, "LANDED")],
+    }))
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/landing_jobs/7/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "created_at": CREATED,
+            "updated_at": UPDATED,
+            "status": "LANDED",
+            "revisions": [
+                { "url": "https://phabricator.services.mozilla.com/D11" },
+                { "url": "https://phabricator.services.mozilla.com/revision/ten" },
+            ],
+        })))
+        .mount(&t.lando)
+        .await;
+
+    let job = only_job(&*t.source("land")).await;
+    assert_eq!(job.name, "Change 11");
+    assert_eq!(job.url, format!("{}/D11/", t.lando.uri()));
+}
+
+#[tokio::test]
+async fn maps_landing_statuses() {
+    let statuses = [
+        ("CREATED", JobStatus::InProgress),
+        ("SUBMITTED", JobStatus::InProgress),
+        ("IN_PROGRESS", JobStatus::InProgress),
+        ("DEFERRED", JobStatus::InProgress),
+        ("WAITING", JobStatus::InProgress),
+        ("LANDED", JobStatus::Complete),
+        ("FAILED", JobStatus::Failed),
+        ("ABORTED", JobStatus::Failed),
+        ("CANCELLED", JobStatus::Cancelled),
+    ];
+    let t = Landing::start().await;
+    let ids: Vec<u64> = (1..=statuses.len() as u64).collect();
+    t.accepted(&ids).await;
+    let mut landings = json!({});
+    for (&id, (status, _)) in ids.iter().zip(&statuses) {
+        landings[format!("D{id}")] = json!([landing(id, status)]);
+        t.job(id, status, Some(&[id])).await;
+    }
+    t.landings(landings).await;
+
+    let (_, jobs) = fetch(&*t.source("land")).await;
+    let found: Vec<(String, JobStatus, bool)> = jobs
+        .into_iter()
+        .map(|j| (j.id, j.status, j.finished.is_some()))
+        .collect();
+    let expected: Vec<(String, JobStatus, bool)> = ids
+        .iter()
+        .zip(&statuses)
+        .map(|(id, (_, status))| (id.to_string(), *status, *status != JobStatus::InProgress))
+        .collect();
+    assert_eq!(found, expected);
+
+    // An unknown status is left out, keeping the patch listed.
+    let t = Landing::start().await;
+    t.accepted(&[1]).await;
+    t.landings(json!({ "D1": [landing(1, "EXPLODED")] })).await;
+    assert_eq!(fetch(&*t.source("land")).await, (vec!["D1".into()], vec![]));
+    assert_eq!(t.lando_asked().await, [LANDINGS]);
+}
+
+#[tokio::test]
+async fn only_the_latest_landing_counts() {
+    let t = Landing::start().await;
+    t.accepted(&[10]).await;
+    t.landings(json!({
+        "D10": [landing(50628, "LANDED"), landing(52391, "FAILED"), landing(51000, "CANCELLED")],
+    }))
+    .await;
+    t.job(52391, "FAILED", Some(&[10])).await;
+
+    let job = only_job(&*t.source("land")).await;
+    assert_eq!(job.id, "52391");
+    assert_eq!(job.status, JobStatus::Failed);
+    assert_eq!(t.lando_asked().await, [LANDINGS, "/landing_jobs/52391/"]);
+}
+
+#[tokio::test]
+async fn revisions_without_landings_have_no_jobs() {
+    let t = Landing::start().await;
+    t.accepted(&[10, 11]).await;
+    // One with none, the other left out.
+    t.landings(json!({ "D10": [] })).await;
+
+    let (mut items, jobs) = fetch(&*t.source("land")).await;
+    items.sort();
+    assert_eq!(items, ["D10", "D11"]);
+    assert!(jobs.is_empty());
+    assert_eq!(t.lando_asked().await, [LANDINGS]);
+}
+
+#[tokio::test]
+async fn lando_is_only_asked_about_accepted_revisions() {
+    let t = Landing::start().await;
+    t.accepted(&[]).await;
+    assert_eq!(fetch(&*t.source("land")).await, (vec![], vec![]));
+    assert!(t.lando_asked().await.is_empty());
+
+    // Other lists never ask, whatever they show.
+    let t = Landing::start().await;
+    let needs_review = ("needs-review", "Needs Review");
+    Mock::given(path("/api/differential.revision.search"))
+        .and(Params(Box::new(|p| {
+            p["constraints"]["statuses"] == json!(["needs-review"])
+        })))
+        .respond_with(page(
+            json!([revision(1, ALICE, needs_review, &[(ME, "added")])]),
+            None,
+        ))
+        .mount(&t.conduit)
+        .await;
+    Mock::given(path("/api/user.search"))
+        .respond_with(page(
+            json!([{ "phid": ALICE, "fields": { "username": "alice" } }]),
+            None,
+        ))
+        .mount(&t.conduit)
+        .await;
+    Mock::given(path("/api/differential.revision.search"))
+        .and(Params(Box::new(|p| {
+            p["constraints"]["statuses"][0] == "draft"
+        })))
+        .respond_with(page(
+            json!([revision(2, ME, ("draft", "Draft"), &[])]),
+            None,
+        ))
+        .mount(&t.conduit)
+        .await;
+    t.accepted(&[]).await;
+    assert_eq!(fetch(&*t.source("review")).await.0, ["D1"]);
+    assert_eq!(fetch(&*t.source("work")).await.0, ["D2"]);
+    assert!(t.lando_asked().await.is_empty());
+}
+
+#[tokio::test]
+async fn lando_failures_fail_fetches() {
+    // Each of: listing landings fails, isn't JSON, or a job's details fail.
+    for (landings, details) in [
+        (ResponseTemplate::new(500), ResponseTemplate::new(200)),
+        (
+            ResponseTemplate::new(200).set_body_string("<html>"),
+            ResponseTemplate::new(200),
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({ "D10": [landing(5, "LANDED")] })),
+            ResponseTemplate::new(503),
+        ),
+    ] {
+        let t = Landing::start().await;
+        t.accepted(&[10]).await;
+        Mock::given(method("GET"))
+            .and(path(LANDINGS))
+            .respond_with(landings)
+            .mount(&t.lando)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/landing_jobs/5/"))
+            .respond_with(details)
+            .mount(&t.lando)
+            .await;
+        let error = t.source("land").fetch().await.unwrap_err().to_string();
+        assert!(error.contains("Lando"), "{error}");
+        assert!(!t.accounts.is_revoked(&t.account));
+    }
+}
+
+#[tokio::test]
+async fn landing_details_are_asked_for_once_per_status() {
+    let t = Landing::start().await;
+    t.accepted(&[10]).await;
+    Mock::given(method("GET"))
+        .and(path(LANDINGS))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "D10": [landing(5, "IN_PROGRESS")] })),
+        )
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&t.lando)
+        .await;
+    t.landings(json!({ "D10": [landing(5, "LANDED")] })).await;
+    t.job(5, "LANDED", Some(&[10])).await;
+
+    let source = t.source("land");
+    let details = || async {
+        t.lando_asked()
+            .await
+            .iter()
+            .filter(|p| *p == "/landing_jobs/5/")
+            .count()
+    };
+    assert_eq!(only_job(&*source).await.status, JobStatus::InProgress);
+    assert_eq!(only_job(&*source).await.status, JobStatus::InProgress);
+    assert_eq!(details().await, 1);
+    // The status changed, so its details may have too.
+    let job = only_job(&*source).await;
+    assert_eq!(job.status, JobStatus::Complete);
+    assert_eq!(job.finished, Some(instant(UPDATED)));
+    assert_eq!(details().await, 2);
+}
+
+#[tokio::test]
+async fn landings_in_progress_hide_their_patches() {
+    let t = Landing::start().await;
+    t.accepted(&[10, 11]).await;
+    t.landings(json!({ "D10": [landing(5, "IN_PROGRESS")], "D11": [] }))
+        .await;
+    t.job(5, "IN_PROGRESS", Some(&[10])).await;
+    let (status, body) = t
+        .app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "phabricator",
+                "name": "Phabricator",
+                "context": "default",
+                "config": t.config("land"),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    t.app.refresh("default").await;
+    assert_eq!(last_error(&t.app).await, Value::Null);
+
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
+    assert_eq!(jobs[0]["id"], "5");
+    assert_eq!(jobs[0]["name"], "Change 10");
+    assert_eq!(jobs[0]["status"], "in_progress");
+    assert_eq!(
+        items(&t.app).await,
+        [("D11".to_string(), json!("D11 · Accepted"))]
+    );
 }
