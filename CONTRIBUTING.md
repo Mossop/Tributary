@@ -12,10 +12,10 @@
 - [How it's put together](#how-its-put-together)
 - [Adding a source type](#adding-a-source-type)
 
-[CLAUDE.md](CLAUDE.md) is the detailed map of the code, module by module,
-with the reasons behind the less obvious decisions. It's written for coding
-agents but is the place to look (and to update) for how a particular module
-behaves.
+[CLAUDE.md](CLAUDE.md), with one each in `server/` and `frontend/`, holds
+what the code can't tell you: rules to follow, the reasons behind decisions,
+approaches that were ruled out and other services' quirks. They're written
+for coding agents but worth reading before working on either side.
 
 ## Getting started
 
@@ -116,8 +116,10 @@ image for `linux/amd64` and pushes it as `ghcr.io/mossop/tributary:dev`
     how the dashboard behaves.
   - This file covers how to work on the project and the contracts
     contributors write against.
-  - [CLAUDE.md](CLAUDE.md) describes the code's layout and behaviour in
-    detail; update the module's entry when changing what it says.
+  - The `CLAUDE.md` files hold only what isn't evident from the code
+    (rules, reasons, ruled-out approaches, other services' quirks), not
+    descriptions of what it does. A reason that belongs to one place in
+    the code is a comment there instead.
 
 ## Testing
 
@@ -330,7 +332,8 @@ Also remember:
   account of the provider, so a new scope makes every existing Google
   account show "Needs reconnecting" until it's connected again.
 - Document it: the source list in README.md, a section under "Sources" in
-  INSTALL.md, and the module in CLAUDE.md's server layout.
+  INSTALL.md, and anything about its service that the code can't say in
+  `server/CLAUDE.md`.
 - If it needs a new kind of account:
   - Add a provider constant in `server/src/accounts.rs`.
   - Add a `ProviderInfo` in `list_providers` in

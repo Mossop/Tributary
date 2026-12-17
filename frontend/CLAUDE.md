@@ -1,0 +1,48 @@
+# Frontend
+
+What the code doesn't say. CONTRIBUTING.md has the module overview and how
+the tests are set up.
+
+## Rules
+
+- Style: `let` everywhere except module-level constants (ESLint
+  `prefer-const` is off for this reason); `==` unless coercion matters.
+  Import with `.ts` extensions.
+- Rows, the drawer, the agenda and the jobs card don't call the API: they
+  fire composed events (`item-action`, `agenda-action`, `job-action`) that
+  `app-shell` handles.
+- Controls for the same thing in rows and the drawer should match in
+  place, style and wording, and reuse `item-row`'s exported render helpers
+  and styles.
+- Tooltips are `wa-tooltip`s, not `title` attributes, with
+  `trigger="hover"`: with the default they also show on focus, so one
+  whose button opened a drawer or dialog showed again, and stayed, when
+  closing it gave the button focus back. Each is `for` an id unique in its
+  shadow root. A dropdown trigger's tooltip is disabled while its menu is
+  open (`toggleTriggerTooltip`), as it would otherwise show again beside
+  the menu and take its Escape. `tooltips.ts` has the show delays.
+- Ask before an action with `confirm-dialog`, not `window.confirm`.
+- Icons from the server are `symbol:<name>` for a Material Symbol, else a
+  URL (`parseIcon`).
+
+## Traps
+
+- Checkbox dropdown items would need `.checked=${live(..)}`, because
+  choosing one ticks it inside Web Awesome without Lit knowing.
+- Drag data can't be read before the drop, so the dragged group or source
+  is kept in a module variable.
+- Links can't nest, so controls beside a link are its siblings, with the
+  link's `::after` covering the box where the whole box should open it.
+- Disabled buttons get no mouse events, so a tooltip saying why one is
+  disabled goes on a wrapper around it.
+- `expand_more` isn't in the installed Material Symbols; `chevron_right`
+  is rotated instead.
+
+## Testing
+
+- Component tests `vi.mock` the Web Awesome component modules because
+  happy-dom lacks form-associated custom element support.
+- Routes mocked for the store or `app-shell` need
+  `GET /api/contexts/<context>/jobs`, as an unmocked request's 204 leaves
+  `State.jobs` undefined.
+- Build times in tests with local `Date`s, so they pass in any time zone.

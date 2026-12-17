@@ -1,0 +1,74 @@
+# Server
+
+What the code doesn't say. CONTRIBUTING.md has the module overview, the
+source contract and how the tests are set up.
+
+## Rules
+
+- sqlx 0.9 rejects non-literal SQL, so queries are runtime queries built
+  from string literals.
+- Schema changes are a new file in `server/migrations` each; never edit an
+  existing one. Test migrations that move data with `migrator.run_to(n)`.
+- Due and scheduled dates are plain dates everywhere (`NaiveDate`,
+  `YYYY-MM-DD` TEXT in the database and strings in the API). Only
+  `created`, `modified`, `due_from` and snoozes are instants, stored as
+  epoch milliseconds.
+- Query functions take `now` explicitly, so tests don't depend on the
+  clock. Jobs' tests are the exception: the scheduler and the API use
+  `Utc::now()`, so their times are relative to the real clock.
+- Polling intervals are global, not per source or configurable in the UI.
+- `Source::fetch` returns items, events and jobs from one method by the
+  owner's choice, not one method per kind.
+- Per-item requests run with
+  `stream::iter(owned_items).map(..).buffered(ITEM_REQUESTS)`. Stream owned
+  items, not references: borrowed ones fail inside `async_trait` with
+  "FnOnce is not general enough".
+- OAuth scopes are per provider for the whole registry. Adding a source type
+  with a new Google scope makes every existing Google account show "Needs
+  reconnecting" until it's connected again.
+- References name things in services, not Tributary sources. Bugzilla and
+  Phabricator items' references always name Mozilla's instances, whichever
+  the account is on.
+- The jobs API's mutations send `SourceUpdated` for the job's source,
+  deliberately with no event of their own.
+- Sources take a configurable API base URL so tests can intercept their
+  HTTP with wiremock. Those URLs aren't settings fields.
+
+## Other services' quirks
+
+- **GitHub**: accounts are added with a token, deliberately not by OAuth
+  (see INSTALL.md). Search pages of 100 with review requests time out with
+  a 502. Running out of points is a `RATE_LIMITED` error with a 200
+  status. Results GitHub withholds (e.g. for SAML SSO) are null.
+- **Google Tasks**: a task's `deadline` is returned by the REST API but
+  missing from its published schema, and REST silently ignores writes to
+  it, so `set_due` goes through the Tasks MCP server with the same access
+  token. The OAuth client needs "Use this client for an AI-powered agent"
+  and the Tasks MCP API enabled, and those took a while to apply; until
+  then calls failed with `invalid_token`. REST's `due` needs a full
+  timestamp but only its date counts. Tasks assigned from a Doc or Chat
+  space can't have deadlines.
+- **Google Calendar**: answering an invitation sends only the user's own
+  attendee with `attendeesOmitted`, which the user checked leaves the
+  other attendees alone, so there's no GET first. The attendee's email
+  isn't always the account's address (e.g. a calendar shared with the
+  user).
+- **Gmail**: only known links become references (`known_in_text`), as
+  emails have too many, and it deliberately leaves `links_text` out.
+- **Slack**: the account's API URL must be a gateway's Slack MCP server
+  (such as Runlayer's). Runlayer's "Slack (Deploy)" server only offers
+  `send_message`. Don't connect to Slack's own MCP server by OAuth with
+  another app's identity (e.g. Claude's Slack app client id); that was
+  ruled out. The tools' output is text written for LLMs, so it's parsed
+  (`results.rs`, `todos.rs`): `slack_list_todos` prints local times with a
+  zone abbreviation, which isn't reliably parseable, and no tool gives
+  the workspace id, hence the account's optional `workspace_id`.
+- **Treeherder**: refuses library default user agents with a 403, hence
+  `User-Agent: tributary`. The module is `treeherder.rs` because `try` is
+  a keyword.
+- **Lando**: answers reqwest's HTTP/2 requests with a 406 (curl's are
+  fine), hence `http1_only` on both clients that talk to it. Its API is
+  public, so nothing is sent to authenticate. It leaves `revisions` out
+  for unlanded jobs on non-public bugs. A landing status the code doesn't
+  know must not break the source, as every accepted revision's latest job
+  is looked at however old.
