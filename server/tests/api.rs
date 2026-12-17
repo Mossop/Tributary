@@ -694,6 +694,7 @@ async fn items_carry_their_references() {
                 "name": "Bug 1",
                 "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=1",
                 "icon": bugzilla::ICON,
+                "label": null,
             },
             {
                 "source": "phab",
@@ -701,8 +702,16 @@ async fn items_carry_their_references() {
                 "name": "D2",
                 "url": "https://phabricator.services.mozilla.com/D2",
                 "icon": phabricator::ICON,
+                "label": null,
             },
-            { "source": "other", "id": "x", "name": null, "url": null, "icon": null },
+            {
+                "source": "other",
+                "id": "x",
+                "name": null,
+                "url": null,
+                "icon": null,
+                "label": null,
+            },
         ])
     );
 }

@@ -78,6 +78,7 @@ let itself = {
   name: "owner/repo#1",
   url: "https://github.com/owner/repo/pull/1",
   icon: null,
+  label: null,
 };
 
 let bug = (id: string): Reference => ({
@@ -86,6 +87,7 @@ let bug = (id: string): Reference => ({
   name: `Bug ${id}`,
   url: `https://bugzilla.mozilla.org/show_bug.cgi?id=${id}`,
   icon: "symbol:bug_report",
+  label: null,
 });
 
 /** The text of the reference badges. */
@@ -177,6 +179,7 @@ describe("item-row", () => {
       name: "missing.example",
       url: "https://missing.example/page",
       icon: "https://missing.example/favicon.ico",
+      label: null,
     };
     let item = makeItem({ references: [itself, reference] });
     let row = await render({ item });
@@ -206,6 +209,7 @@ describe("item-row", () => {
             name: "D1",
             url: "https://phabricator.services.mozilla.com/D1",
             icon: "https://example.com/phab.ico",
+            label: null,
           },
           {
             source: "local",
@@ -213,9 +217,24 @@ describe("item-row", () => {
             name: "Local",
             url: null,
             icon: "symbol:home",
+            label: null,
           },
-          { source: "plain", id: "z", name: "Plain", url: null, icon: null },
-          { source: "other", id: "y", name: null, url: null, icon: null },
+          {
+            source: "plain",
+            id: "z",
+            name: "Plain",
+            url: null,
+            icon: null,
+            label: null,
+          },
+          {
+            source: "other",
+            id: "y",
+            name: null,
+            url: null,
+            icon: null,
+            label: null,
+          },
         ],
       }),
     });
@@ -231,12 +250,17 @@ describe("item-row", () => {
       ["wa-tag", "Plain"],
     ]);
     let [linked, symbol, plain] = references.querySelectorAll("wa-tag");
-    // Long names are cut off, so hovering shows the whole of them.
+    // Long names are cut off, so hovering shows the whole of them, then
+    // the address on the next line of those with one.
     expect([linked, symbol, plain].map(tooltipText)).toEqual([
-      "D1",
+      "D1https://phabricator.services.mozilla.com/D1",
       "Local",
       "Plain",
     ]);
+    let lineBreak = (tag: Element) =>
+      references.querySelector(`wa-tooltip[for="${tag.id}"] br`);
+    expect(lineBreak(linked)).not.toBeNull();
+    expect(lineBreak(plain)).toBeNull();
     expect(linked.querySelector("img")!.getAttribute("src")).toBe(
       "https://example.com/phab.ico",
     );
@@ -263,6 +287,7 @@ describe("item-row", () => {
             name: "owner/repo#2",
             url: "https://github.com/owner/repo/issues/2",
             icon: null,
+            label: null,
           },
         ],
       }),
@@ -409,11 +434,9 @@ describe("item-row", () => {
       "Bug 4",
       "Bug 5",
     ]);
+    // Without a URL, only the name.
     expect(items.map(tooltipText)).toEqual([
-      "Bug 1",
-      "Bug 2",
-      "Bug 3",
-      "Bug 4",
+      ...["1", "2", "3", "4"].map((id) => `Bug ${id}${bug(id).url}`),
       "Bug 5",
     ]);
     expect(
@@ -435,6 +458,61 @@ describe("item-row", () => {
       "noopener,noreferrer",
     );
     open.mockRestore();
+  });
+
+  it("shows references' labels before their names, with their labels and URLs as tooltips", async () => {
+    let web: Reference = {
+      source: "web",
+      id: "https://miro.com/board",
+      name: "miro.com",
+      url: "https://miro.com/board",
+      icon: null,
+      label: "Retro board",
+    };
+    let names = (parent: Element) =>
+      [...parent.querySelectorAll(".reference-name")].map((name) =>
+        name.textContent!.replace(/\s+/g, " ").trim(),
+      );
+
+    let row = await render({
+      item: makeItem({ references: [itself, web, bug("1")] }),
+    });
+    let references = row.shadowRoot!.querySelector(".references")!;
+    expect(names(references)).toEqual(["Retro board · miro.com", "Bug 1"]);
+    let [labelled, unlabelled] = references.querySelectorAll("wa-tag");
+    expect(labelled.querySelector(".reference-label")!.textContent).toBe(
+      "Retro board",
+    );
+    expect(labelled.querySelector(".reference-secondary")!.textContent).toBe(
+      "· miro.com",
+    );
+    // The whole label, then the URL on the next line.
+    expect(tooltipText(labelled)).toBe("Retro boardhttps://miro.com/board");
+    expect(
+      references.querySelector(`wa-tooltip[for="${labelled.id}"] br`),
+    ).not.toBeNull();
+    expect(unlabelled.querySelector(".reference-label")).toBeNull();
+    expect(tooltipText(unlabelled)).toBe(`Bug 1${bug("1").url}`);
+    document.body.replaceChildren();
+
+    // And in the Links menu.
+    row = await render({
+      item: makeItem({
+        references: [itself, web, bug("1"), bug("2"), bug("3")],
+      }),
+    });
+    references = row.shadowRoot!.querySelector(".references")!;
+    let items = [...references.querySelectorAll("wa-dropdown-item")];
+    expect(names(references)).toEqual([
+      "Retro board · miro.com",
+      "Bug 1",
+      "Bug 2",
+      "Bug 3",
+    ]);
+    expect(items.map(tooltipText)).toEqual([
+      "Retro boardhttps://miro.com/board",
+      ...["1", "2", "3"].map((id) => `Bug ${id}${bug(id).url}`),
+    ]);
   });
 
   it("links URLs in the description", async () => {

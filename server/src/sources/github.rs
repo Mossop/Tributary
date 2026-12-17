@@ -634,6 +634,7 @@ impl Issue {
 
         SourceItem {
             editable_description: None,
+            links_text: None,
             id: format!("{repo}#{}", self.number),
             kind: item_kind,
             title: self.title.into(),

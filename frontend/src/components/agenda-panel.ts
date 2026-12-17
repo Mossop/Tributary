@@ -20,6 +20,8 @@ import { CONTROL_TOOLTIP_DELAY, TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   referenceStyles,
   renderReferenceIcon,
+  renderReferenceName,
+  renderReferenceTooltip,
   renderReferencesMenu,
 } from "./item-row.ts";
 
@@ -422,22 +424,20 @@ export class AgendaPanel extends LitElement {
 
   private renderReference(reference: Reference, id: string) {
     let content = html`${renderReferenceIcon(reference, this.iconFailed)}
-      <span class="reference-name">${reference.name}</span>`;
+    ${renderReferenceName(reference)}`;
     return html`${
-        reference.url
-          ? html`<a
-              id=${id}
-              class="reference"
-              href=${reference.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              >${content}</a
-            >`
-          : html`<span id=${id} class="reference">${content}</span>`
-      }
-      <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
-        >${reference.name}</wa-tooltip
-      >`;
+      reference.url
+        ? html`<a
+            id=${id}
+            class="reference"
+            href=${reference.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            >${content}</a
+          >`
+        : html`<span id=${id} class="reference">${content}</span>`
+    }
+    ${renderReferenceTooltip(reference, id)}`;
   }
 
   /** A "Links" menu of what an event links to, if it links to anything. */

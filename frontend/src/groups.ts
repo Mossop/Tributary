@@ -8,12 +8,33 @@ export function defaultTitle(group: Group): string {
   return summary ?? group.items[0].title;
 }
 
+/** What references are compared by. */
+function key(reference: Reference): string {
+  return `${reference.source}:${reference.id}`;
+}
+
+/** `references` with each one's label the first its group's items give it,
+ * lead first, as items may label the same reference differently. */
+function withGroupLabels(group: Group, references: Reference[]): Reference[] {
+  let labels = new Map<string, string>();
+  for (let item of group.items) {
+    for (let reference of item.references) {
+      if (reference.label && !labels.has(key(reference))) {
+        labels.set(key(reference), reference.label);
+      }
+    }
+  }
+  return references.map((reference) => ({
+    ...reference,
+    label: labels.get(key(reference)) ?? null,
+  }));
+}
+
 /** A group's references for its row: those on every one of its items, in
- * the lead's order, each once. References to the group's items themselves
- * (their first), wherever they appear, are left out, so an item on its own
- * shows the rest of its references. */
+ * the lead's order, each once, labelled by `withGroupLabels`. References to
+ * the group's items themselves (their first), wherever they appear, are left
+ * out, so an item on its own shows the rest of its references. */
 export function groupReferences(group: Group): Reference[] {
-  let key = (reference: Reference) => `${reference.source}:${reference.id}`;
   let members = new Set(
     group.items.flatMap((item) => item.references.slice(0, 1).map(key)),
   );
@@ -22,7 +43,7 @@ export function groupReferences(group: Group): Reference[] {
     (item) => new Set(item.references.slice(1).map(key)),
   );
   let seen = new Set<string>();
-  return (lead?.references.slice(1) ?? []).filter((reference) => {
+  let references = (lead?.references.slice(1) ?? []).filter((reference) => {
     let k = key(reference);
     if (
       members.has(k) ||
@@ -34,17 +55,19 @@ export function groupReferences(group: Group): Reference[] {
     seen.add(k);
     return true;
   });
+  return withGroupLabels(group, references);
 }
 
 /** A group's references for its drawer, which lists its items: `shared`,
  * those on more than one item, and `byItem`, each item's others, in the
- * order of `group.items`. Each is listed once. References to the group's
- * items themselves (their first), wherever they appear, are left out. */
+ * order of `group.items`. Each is listed once. `shared` ones are labelled
+ * by `withGroupLabels`, and each item's keep their own labels. References to
+ * the group's items themselves (their first), wherever they appear, are left
+ * out. */
 export function drawerReferences(group: Group): {
   shared: Reference[];
   byItem: Reference[][];
 } {
-  let key = (reference: Reference) => `${reference.source}:${reference.id}`;
   let members = new Set(
     group.items.flatMap((item) => item.references.slice(0, 1).map(key)),
   );
@@ -74,7 +97,7 @@ export function drawerReferences(group: Group): {
     return true;
   });
   return {
-    shared,
+    shared: withGroupLabels(group, shared),
     byItem: byItem.map((references) =>
       references.filter((reference) => !isShared(reference)),
     ),

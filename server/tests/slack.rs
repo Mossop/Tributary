@@ -285,6 +285,23 @@ async fn lists_saved_messages() {
         ]
     );
 
+    // Links are found in the raw text.
+    assert_eq!(
+        links_texts(&app).await,
+        [
+            (
+                "C1/1795694701.000100".to_string(),
+                Some(
+                    "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>".to_string()
+                )
+            ),
+            (
+                "C2/1795694702.000100".to_string(),
+                Some("Ping <@U9|Carol>".to_string())
+            ),
+        ]
+    );
+
     // Their due dates are the dashboard's own.
     let group = app
         .group(source["id"].as_str().unwrap(), "C1/1795694701.000100")
@@ -443,6 +460,31 @@ async fn lists_to_dos_across_pages() {
     );
     let first = &app.items("default").await[0];
     assert_eq!(first["actions"][0]["id"], "complete");
+    // Links are found in the raw text.
+    assert_eq!(
+        links_texts(&app).await,
+        [
+            (
+                "T1".to_string(),
+                Some(
+                    "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>".to_string()
+                )
+            ),
+            ("T2".to_string(), Some("Water the plants".to_string())),
+            (
+                "T3".to_string(),
+                Some("See <https://bugzilla.mozilla.org/show_bug.cgi?id=7|this>".to_string())
+            ),
+        ]
+    );
+}
+
+/// Each stored item's id and the text its links were found in.
+async fn links_texts(app: &TestApp) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT item_id, links_text FROM items ORDER BY item_id")
+        .fetch_all(&app.pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

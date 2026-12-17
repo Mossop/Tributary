@@ -364,6 +364,7 @@ fn todo_item(
                     "The user made a Slack to-do: \"{}\"",
                     quoted(&text)
                 )),
+                links_text: Some(todo.title.clone()),
             }
         }
     };
@@ -447,6 +448,7 @@ fn item(message: &Message, done: &str) -> SourceItem {
         references: refs,
         link,
         context: Some(context),
+        links_text: Some(message.text.clone()),
     }
 }
 

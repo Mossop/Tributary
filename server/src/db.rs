@@ -151,9 +151,10 @@ impl ItemRow {
     }
 
     /// The item, describing references to Drive files with what's known
-    /// about them in `files`.
-    fn into_item(self, files: &HashMap<String, DriveFile>) -> Item {
+    /// about them in `files`, and links with their `labels`.
+    fn into_item(self, files: &HashMap<String, DriveFile>, labels: &LinkLabels) -> Item {
         let row = self;
+        let owner = (row.source_id.clone(), row.item_id.clone());
         Item {
             source_id: row.source_id,
             id: row.item_id,
@@ -172,7 +173,10 @@ impl ItemRow {
             // next poll rewrites them.
             references: parse_references(&row.refs)
                 .into_iter()
-                .map(|reference| describe(reference, files))
+                .map(|reference| {
+                    let label = labels.get(&(owner.0.clone(), owner.1.clone(), reference.clone()));
+                    describe(reference, files, label)
+                })
                 .collect(),
             manually_grouped: row.manually_grouped,
             editable_description: row.editable_description,
@@ -185,16 +189,52 @@ fn parse_references(json: &str) -> Vec<Reference> {
 }
 
 /// `reference` described, with what's known about it in `files` if it's a
-/// Drive file (see [`referenced_drive_files`]).
-pub(crate) fn describe(reference: Reference, files: &HashMap<String, DriveFile>) -> Described {
+/// Drive file (see [`referenced_drive_files`]), else with the `label` the
+/// model gave it, if any.
+pub(crate) fn describe(
+    reference: Reference,
+    files: &HashMap<String, DriveFile>,
+    label: Option<&String>,
+) -> Described {
     let file = reference.drive_file().and_then(|id| files.get(id));
     let mut described = reference.describe();
-    if let Some(file) = file {
-        described.name = Some(file.name.clone());
-        described.url = file.url.clone().or(described.url);
-        described.icon = file.icon.clone().or(described.icon);
+    match file {
+        Some(file) => {
+            described.name = Some(file.name.clone());
+            described.url = file.url.clone().or(described.url);
+            described.icon = file.icon.clone().or(described.icon);
+        }
+        None => described.label = label.cloned(),
     }
     described
+}
+
+/// Labels the model gave links, by their owner's source and id and the
+/// reference.
+pub(crate) type LinkLabels = HashMap<(String, String, Reference), String>;
+
+/// The labels of the links of `owner`s (`item` or `event`) from the given
+/// sources.
+pub(crate) async fn link_labels(
+    pool: &SqlitePool,
+    owner: &str,
+    source_ids: &[&str],
+) -> sqlx::Result<LinkLabels> {
+    let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT source_id, owner_id, ref_source, ref_id, label FROM link_labels
+         WHERE owner = ?1 AND source_id IN (SELECT value FROM json_each(?2))",
+    )
+    .bind(owner)
+    .bind(source_ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(source_id, owner_id, source, id, label)| {
+            ((source_id, owner_id, Reference { source, id }), label)
+        })
+        .collect())
 }
 
 /// What's known about the Drive files `references` refer to, by id.
@@ -355,6 +395,7 @@ pub async fn list_groups(
     filter: Filter,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<Group>> {
+    let labels = link_labels(pool, "item", source_ids).await?;
     let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
@@ -398,7 +439,7 @@ pub async fn list_groups(
         let state = row.state();
         let summary = row.summary.clone();
         let (due_overridden, scheduled_overridden) = (row.due_overridden, row.scheduled_overridden);
-        let item = row.into_item(&files);
+        let item = row.into_item(&files, &labels);
         let position = *positions.entry(id).or_insert_with(|| {
             groups.push(Group {
                 id,
@@ -659,9 +700,9 @@ pub async fn replace_items(
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
                  actions, refs, due_is_default, context, title_original, title_summarizable,
                  description_original, description_summarizable, editable_description,
-                 scheduled)
+                 scheduled, links_text)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20)
+                    ?18, ?19, ?20, ?21)
             "#,
         )
         .bind(source_id)
@@ -688,6 +729,7 @@ pub async fn replace_items(
         )
         .bind(&item.editable_description)
         .bind(item.scheduled)
+        .bind(&item.links_text)
         .execute(&mut *tx)
         .await?;
     }
@@ -935,6 +977,7 @@ mod tests {
     fn item(id: &str, modified: u32, due: Option<u32>) -> SourceItem {
         SourceItem {
             editable_description: None,
+            links_text: None,
             id: id.to_string(),
             kind: ItemKind::Task,
             title: format!("Item {id}").into(),

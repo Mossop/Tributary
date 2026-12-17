@@ -63,6 +63,7 @@ const REFERENCES: Reference[] = [
     name: "Scheduler design doc",
     url: "https://docs.example/doc",
     icon: "https://docs.example/icon.png",
+    label: null,
   },
   {
     source: "bugzilla",
@@ -70,6 +71,7 @@ const REFERENCES: Reference[] = [
     name: "Bug 1987654",
     url: null,
     icon: "symbol:bug_report",
+    label: null,
   },
 ];
 
@@ -97,8 +99,9 @@ function expectLinksMenu(parent: HTMLElement) {
     "Scheduler design doc",
     "Bug 1987654",
   ]);
+  // Their addresses follow their names, for those with one.
   expect(items.map(tooltipText)).toEqual([
-    "Scheduler design doc",
+    "Scheduler design dochttps://docs.example/doc",
     "Bug 1987654",
   ]);
   expect(items[0].querySelector("img")!.getAttribute("src")).toBe(
@@ -272,6 +275,7 @@ describe("agenda-panel", () => {
             name: "Scheduler design doc",
             url: "https://docs.example/doc",
             icon: "https://docs.example/icon.png",
+            label: null,
           },
           {
             source: "bugzilla",
@@ -279,6 +283,7 @@ describe("agenda-panel", () => {
             name: "Bug 1987654",
             url: null,
             icon: "symbol:bug_report",
+            label: null,
           },
         ],
       }),
@@ -295,13 +300,18 @@ describe("agenda-panel", () => {
     expect(doc.querySelector("img")!.getAttribute("src")).toBe(
       "https://docs.example/icon.png",
     );
-    expect(tooltipText(doc)).toBe("Scheduler design doc");
+    // The name, then the address on the next line.
+    expect(tooltipText(doc)).toBe(
+      "Scheduler design dochttps://docs.example/doc",
+    );
     // Without a URL it isn't a link.
     expect(bug.tagName).toBe("SPAN");
     expect(bug.querySelector("wa-icon")!.getAttribute("name")).toBe(
       "bug_report",
     );
+    // And its tooltip is only its name.
     expect(tooltipText(bug)).toBe("Bug 1987654");
+    expect(root.querySelector(`wa-tooltip[for="${bug.id}"] br`)).toBeNull();
   });
 
   it("shows what today's and tomorrow's events link to in a Links menu", async () => {
@@ -321,6 +331,41 @@ describe("agenda-panel", () => {
     expect(plain.querySelector("wa-dropdown")).toBeNull();
     // The menu isn't inside the event's link.
     expect(timed.querySelector("a wa-dropdown")).toBeNull();
+  });
+
+  it("shows references' labels before their names, with their labels and URLs as tooltips", async () => {
+    let references: Reference[] = [
+      {
+        source: "web",
+        id: "https://miro.com/board",
+        name: "miro.com",
+        url: "https://miro.com/board",
+        icon: null,
+        label: "Retro board",
+      },
+      REFERENCES[1],
+    ];
+    let text = (element: Element) =>
+      element.textContent!.replace(/\s+/g, " ").trim();
+    let root = await render([
+      makeEvent(at(11), at(13), { references }),
+      makeEvent(at(14), at(15), { id: "e2", references }),
+    ]);
+    let now = [...current(root)[0].querySelectorAll(".reference")];
+    expect(now.map(text)).toEqual(["Retro board · miro.com", "Bug 1987654"]);
+    expect(now[0].querySelector(".reference-secondary")!.textContent).toBe(
+      "· miro.com",
+    );
+    expect(now.map(tooltipText)).toEqual([
+      "Retro boardhttps://miro.com/board",
+      "Bug 1987654",
+    ]);
+    let items = [...root.querySelectorAll(".day .event wa-dropdown-item")];
+    expect(items.map(text)).toEqual(["Retro board · miro.com", "Bug 1987654"]);
+    expect(items.map(tooltipText)).toEqual([
+      "Retro boardhttps://miro.com/board",
+      "Bug 1987654",
+    ]);
   });
 
   it("updates now on the minute", async () => {

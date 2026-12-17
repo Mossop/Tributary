@@ -303,6 +303,7 @@ impl Thread {
         );
         Some(SourceItem {
             editable_description: None,
+            links_text: None,
             link: Some(google::account_chooser(email, &url)),
             url,
             id: self.id,

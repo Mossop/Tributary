@@ -538,6 +538,13 @@ async fn fetches_tasks_from_one_list() {
     assert_eq!(items[0]["id"], "inbox/dDE");
     assert_eq!(items[0]["actions"][0]["id"], "complete");
     assert_eq!(items[0]["description"], "Some notes");
+    // Its links are found in where it was assigned, its title and notes.
+    let links_text: Option<String> =
+        sqlx::query_scalar("SELECT links_text FROM items WHERE item_id = 'inbox/dDE'")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(links_text.as_deref(), Some("\nFirst\nSome notes"));
     assert_eq!(items[0]["due"], "2026-02-01");
     // Without a link, the item links to Google Tasks itself.
     assert_eq!(items[0]["url"], "https://tasks.google.com/#dDE");
@@ -1681,6 +1688,7 @@ async fn tasks_and_mail_refer_to_the_drive_files_they_link_to() {
         "name": "Plans",
         "url": format!("https://docs.google.com/document/d/{DOC}/edit"),
         "icon": "https://drive-thirdparty.googleusercontent.com/16/type/application/vnd.google-apps.document",
+        "label": null,
     }]);
     // The task and the mail share the reference, so they're grouped.
     assert_eq!(references(&app).await, [doc.clone(), doc]);
@@ -1712,6 +1720,7 @@ async fn drive_files_no_account_can_see_keep_generic_names() {
             "name": "Google Drive file",
             "url": format!("https://drive.google.com/open?id={DOC}"),
             "icon": "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+            "label": null,
         }])]
     );
 }

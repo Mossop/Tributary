@@ -257,6 +257,7 @@ impl Task {
             references: refs,
             context: Some(context),
             editable_description,
+            links_text: Some(text),
         }
     }
 }

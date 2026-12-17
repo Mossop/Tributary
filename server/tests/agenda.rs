@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use common::{TestApp, date, item, start};
 use tributary::db::{self, DriveFile};
 use tributary::sources::references::{bugzilla, google_drive, web};
-use tributary::sources::{EventResponse, EventTime, SourceEvent};
+use tributary::sources::{EventAttachment, EventResponse, EventTime, SourceEvent};
 
 /// An event starting `hour` hours into 5 January 2026, for an hour.
 fn event(id: &str, hour: i64) -> SourceEvent {
@@ -25,6 +25,8 @@ fn event(id: &str, hour: i64) -> SourceEvent {
         recurring: false,
         response: EventResponse::None,
         references: Vec::new(),
+        links_text: None,
+        attachments: Default::default(),
         time: EventTime::Timed {
             start,
             end: start + Duration::hours(1),
@@ -209,7 +211,22 @@ async fn lists_events_references_described() {
                 google_drive("unknown-doc"),
                 bugzilla(5),
                 web("https://example.com/notes").unwrap(),
+                google_drive("attached-doc"),
             ],
+            // Names an attached file only if the lookup didn't find it.
+            attachments: [
+                ("doc", "Attached title"),
+                ("attached-doc", "Attached notes"),
+            ]
+            .into_iter()
+            .map(|(id, name)| {
+                let attachment = EventAttachment {
+                    name: name.to_string(),
+                    icon: Some("https://example.com/attached.png".to_string()),
+                };
+                (id.to_string(), attachment)
+            })
+            .collect(),
             ..event("meeting", 9)
         },
         // The user isn't an attendee of this copy, so b's is shown.
@@ -223,6 +240,24 @@ async fn lists_events_references_described() {
         ..copy("review-b", "review@x", 11, EventResponse::Accepted)
     }]);
     app.refresh("default").await;
+    // Labels show only for links not named otherwise.
+    for (source, id) in [
+        ("google_drive", "doc"),
+        ("google_drive", "unknown-doc"),
+        ("web", "https://example.com/notes"),
+        ("google_drive", "attached-doc"),
+    ] {
+        sqlx::query(
+            "INSERT INTO link_labels (owner, source_id, owner_id, ref_source, ref_id, label)
+             VALUES ('event', ?1, 'meeting', ?2, ?3, 'A label')",
+        )
+        .bind(app.id("a"))
+        .bind(source)
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    }
 
     let events = agenda(&app, "default").await;
     assert_eq!(
@@ -234,6 +269,7 @@ async fn lists_events_references_described() {
                 "name": "Agenda notes",
                 "url": "https://docs.google.com/document/d/doc/edit",
                 "icon": "https://example.com/doc.png",
+                "label": null,
             },
             {
                 "source": "google_drive",
@@ -241,6 +277,7 @@ async fn lists_events_references_described() {
                 "name": "Google Drive file",
                 "url": "https://drive.google.com/open?id=unknown-doc",
                 "icon": "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+                "label": "A label",
             },
             {
                 "source": "bugzilla",
@@ -248,6 +285,7 @@ async fn lists_events_references_described() {
                 "name": "Bug 5",
                 "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=5",
                 "icon": events[0]["references"][2]["icon"],
+                "label": null,
             },
             {
                 "source": "web",
@@ -255,6 +293,15 @@ async fn lists_events_references_described() {
                 "name": "example.com",
                 "url": "https://example.com/notes",
                 "icon": "https://example.com/favicon.ico",
+                "label": "A label",
+            },
+            {
+                "source": "google_drive",
+                "id": "attached-doc",
+                "name": "Attached notes",
+                "url": "https://drive.google.com/open?id=attached-doc",
+                "icon": "https://example.com/attached.png",
+                "label": null,
             },
         ])
     );

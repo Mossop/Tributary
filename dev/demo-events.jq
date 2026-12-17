@@ -5,7 +5,10 @@
 # "Vendor call" is declined, so it isn't listed. "Scheduler deep dive",
 # happening now, and work's "Planning review" have references (their
 # attachments and links); the Drive file isn't looked up, so it's named
-# "Google Drive file". "Scheduler deep dive"'s video call is on Zoom.
+# "Google Drive file". Their `links_text` is the description the links were
+# found in, for link labels: one link described, one with nothing said
+# about it, and one behind "click here". "Scheduler deep dive"'s video call
+# is on Zoom.
 # The standups, the 1:1 and "All hands" are recurring. Some are unanswered
 # or tentative (including "Team offsite", all day), to try accepting and
 # declining; the stub keeps answers until the server restarts.
@@ -46,13 +49,16 @@ def all_day(id; title; days; color):
           {source: "google_drive", id: "1DemoSchedulerDesignDocument0000"},
           {source: "bugzilla", id: "1900001"},
           {source: "github_pr", id: "example/tributary#42"},
-          {source: "web", id: "https://docs.rs/tokio/latest/tokio/time/"}
-        ]},
+          {source: "web", id: "https://docs.rs/tokio/latest/tokio/time/"},
+          {source: "web", id: "https://miro.com/app/board/uXjVDemoScheduler=/"}
+        ],
+        links_text: "<p>Walking through how the scheduler polls sources.</p><p>Background reading on <a href=\"https://docs.rs/tokio/latest/tokio/time/\">Tokio's timers</a>, which the polling loop uses. For the whiteboard we'll sketch on, <a href=\"https://miro.com/app/board/uXjVDemoScheduler=/\">click here</a>.</p>"},
     timed("planning"; "Planning review"; from_now(1); from_now(2); "#7986cb"; "accepted")
       + {references: [
           {source: "google_drive", id: "1DemoQuarterlyPlanningSheet00000"},
           {source: "web", id: "https://example.com/roadmap"}
-        ]},
+        ],
+        links_text: "<p>We'll go over the numbers in the <a href=\"https://drive.google.com/open?id=1DemoQuarterlyPlanningSheet00000\">quarterly planning sheet</a> and agree next quarter's priorities.</p><p>https://example.com/roadmap</p>"},
     timed("interview"; "Interview: frontend engineer"; from_now(1.5); from_now(2.5); "#e67c73"; "unanswered"),
     timed("vendor"; "Vendor call"; from_now(3); from_now(3.5); "#f6bf26"; "declined"),
     timed("retro"; "Sprint retro"; from_now(4); from_now(5); "#8e24aa"; "tentative"),

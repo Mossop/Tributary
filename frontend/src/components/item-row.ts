@@ -222,13 +222,28 @@ export function renderReferenceIcon(
   />`;
 }
 
-/** A tooltip showing a reference's whole name, for `id`. */
-function renderReferenceTooltip(reference: Reference, id: string) {
+/** A reference's name, as `.reference-name`. One with a label shows the
+ * label, then "·" and the name as quiet text, which is cut off first. */
+export function renderReferenceName(reference: Reference) {
+  if (!reference.label) {
+    return html`<span class="reference-name">${reference.name}</span>`;
+  }
+  return html`<span class="reference-name labelled">
+    <span class="reference-label">${reference.label}</span>
+    <span class="reference-secondary">· ${reference.name}</span>
+  </span>`;
+}
+
+/** A tooltip for a reference, for `id`: its whole label, or name without
+ * one, then its URL, if it has one, on the next line. */
+export function renderReferenceTooltip(reference: Reference, id: string) {
+  let text = reference.label ?? reference.name;
+  let content = reference.url ? html`${text}<br />${reference.url}` : text;
   return html`<wa-tooltip
     trigger="hover"
     for=${id}
     show-delay=${TEXT_TOOLTIP_DELAY}
-    >${reference.name}</wa-tooltip
+    >${content}</wa-tooltip
   >`;
 }
 
@@ -251,7 +266,7 @@ export function renderReferences(
     let badge = html`<wa-tag id=${id} size="s" variant="neutral">
       <span class="tag-content">
         ${renderReferenceIcon(reference, onFailed)}
-        <span class="reference-name">${reference.name}</span>
+        ${renderReferenceName(reference)}
       </span>
     </wa-tag>`;
     let tooltip = renderReferenceTooltip(reference, id);
@@ -314,7 +329,7 @@ export function renderReferencesMenu(
             ?disabled=${!reference.url}
           >
             ${renderReferenceIcon(reference, onFailed, "icon")}
-            <span class="reference-name">${reference.name}</span>
+            ${renderReferenceName(reference)}
           </wa-dropdown-item>`,
       )}
     </wa-dropdown>
@@ -389,6 +404,30 @@ export const referenceStyles = css`
 
   wa-dropdown-item .reference-name {
     max-width: 400px;
+  }
+
+  /* A labelled reference's label keeps its width, up to all of it, and the
+     name after it gives way first. */
+  .reference-name.labelled {
+    display: flex;
+    gap: 0.25em;
+  }
+
+  .reference-label,
+  .reference-secondary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .reference-label {
+    flex: none;
+    max-width: 100%;
+  }
+
+  .reference-secondary {
+    min-width: 0;
+    color: var(--wa-color-text-quiet);
   }
 `;
 

@@ -154,6 +154,7 @@ mod tests {
             references: Vec::new(),
             context: None,
             editable_description: None,
+            links_text: None,
         }
     }
 

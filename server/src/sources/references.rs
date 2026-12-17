@@ -19,7 +19,8 @@
 //! known place.
 //! Known references also have a human readable name and a URL. Drive files'
 //! names and icons are looked up (see [`crate::drive`]), so describing them
-//! starts with generic ones.
+//! starts with generic ones. Links with generic names may get labels from
+//! the text they were found in (see [`crate::summaries`]).
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -56,7 +57,7 @@ pub const SHORTENERS: [&str; 7] = [
 const TRAILING: [char; 9] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*'];
 
 /// Something an item is about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Reference {
     pub source: String,
     pub id: String,
@@ -71,6 +72,9 @@ pub struct Described {
     pub url: Option<String>,
     /// The service's icon, as for items: a URL or `symbol:<name>`.
     pub icon: Option<String>,
+    /// What the model says it is, from the text it was found in, for links
+    /// to places it can't otherwise name (see [`crate::summaries`]).
+    pub label: Option<String>,
 }
 
 impl Reference {
@@ -183,6 +187,7 @@ impl Reference {
             name: self.name(),
             url: self.url(),
             icon: self.icon(),
+            label: None,
             reference: self,
         }
     }
@@ -222,14 +227,7 @@ impl Reference {
 pub fn web(link: &str) -> Option<Reference> {
     let link = link.replace("&amp;", "&");
     let link = link.split('#').next().unwrap_or_default();
-    let mut link = link.trim_end_matches(TRAILING);
-    // A closing bracket ends the link only when it doesn't open one, e.g.
-    // Markdown's `[text](https://example.com)`.
-    while let Some(rest) = link.strip_suffix(')')
-        && !rest.contains('(')
-    {
-        link = rest.trim_end_matches(TRAILING);
-    }
+    let link = trim_trailing(link);
     let (scheme, rest) = link.split_once("://")?;
     let host_len = rest.find(['/', '?']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(host_len);
@@ -242,6 +240,20 @@ pub fn web(link: &str) -> Option<Reference> {
         ),
     );
     reference.web_origin().is_some().then_some(reference)
+}
+
+/// A link found in text without the punctuation after it that's more likely
+/// the text's than the link's.
+fn trim_trailing(link: &str) -> &str {
+    let mut link = link.trim_end_matches(TRAILING);
+    // A closing bracket ends the link only when it doesn't open one, e.g.
+    // Markdown's `[text](https://example.com)`.
+    while let Some(rest) = link.strip_suffix(')')
+        && !rest.contains('(')
+    {
+        link = rest.trim_end_matches(TRAILING);
+    }
+    link
 }
 
 /// Whether `host` (with any port) is one of `shorteners` or a subdomain of
@@ -398,8 +410,44 @@ pub fn only_links(text: &str) -> bool {
         .all(|c| c.is_whitespace() || c.is_ascii_punctuation())
 }
 
+/// The links in `text` that `in_text` makes references of, each as it's
+/// written there (without trailing punctuation, but with any fragment and
+/// HTML escapes) after where it starts in `text`, in bytes, and before its
+/// reference, in the order they appear. A reference written several times is
+/// there each time.
+pub(crate) fn written_links(text: &str) -> Vec<(usize, String, Reference)> {
+    let web_links: Vec<Range<usize>> = WEB_URL
+        .captures_iter(text)
+        .map(|c| c.get(1).unwrap().range())
+        .collect();
+    found_links(text, true)
+        .into_iter()
+        .map(|(range, reference)| {
+            // A known link's match may stop short of the whole link, e.g. at
+            // a Drive file's id.
+            let range = web_links
+                .iter()
+                .find(|link| link.start <= range.start && range.end <= link.end)
+                .cloned()
+                .unwrap_or(range);
+            let start = range.start;
+            (start, trim_trailing(&text[range]).to_string(), reference)
+        })
+        .collect()
+}
+
 /// Links to known places in `text`, and with `web_links` other web links.
 fn links(text: &str, web_links: bool) -> Vec<Reference> {
+    let mut references = Vec::new();
+    for (_, reference) in found_links(text, web_links) {
+        push(&mut references, reference);
+    }
+    references
+}
+
+/// Links to known places in `text`, and with `web_links` other web links,
+/// with where they are in it, in order.
+fn found_links(text: &str, web_links: bool) -> Vec<(Range<usize>, Reference)> {
     let mut found: Vec<(Range<usize>, Reference)> = Vec::new();
     for c in BUGZILLA_URL.captures_iter(text) {
         found.push((c.get(0).unwrap().range(), bugzilla(&c[1])));
@@ -451,11 +499,7 @@ fn links(text: &str, web_links: bool) -> Vec<Reference> {
         found.push((link.range(), reference));
     }
     found.sort_by_key(|(range, _)| range.start);
-    let mut references = Vec::new();
-    for (_, reference) in found {
-        push(&mut references, reference);
-    }
-    references
+    found
 }
 
 /// The GitHub issues a pull request in `repo` says it closes, e.g.
@@ -648,6 +692,56 @@ mod tests {
         assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
         assert_eq!(describe_all(google_task("t1")), (None, None, None));
         assert_eq!(describe_all(slack_todo("t1")), (None, None, None));
+    }
+
+    #[test]
+    fn finds_links_as_written() {
+        let doc = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_xyz";
+        let text = format!(
+            "See <a href=\"https://Example.com/a?b=1&amp;c=2#top\">the plan</a>, \
+             https://example.org/x. and <https://slack.example/p|label> \
+             (https://docs.google.com/document/d/{doc}/edit?usp=sharing) \
+             https://bugzil.la/1! https://example.org/x#again"
+        );
+        let at = |link: &str| text.find(link).unwrap();
+        assert_eq!(
+            written_links(&text),
+            [
+                (
+                    at("https://Example.com"),
+                    "https://Example.com/a?b=1&amp;c=2#top".to_string(),
+                    web_link("https://example.com/a?b=1&c=2")
+                ),
+                (
+                    at("https://example.org/x."),
+                    "https://example.org/x".to_string(),
+                    web_link("https://example.org/x")
+                ),
+                (
+                    at("https://slack.example"),
+                    "https://slack.example/p".to_string(),
+                    web_link("https://slack.example/p")
+                ),
+                // A known link is written in full, not only as far as its
+                // match.
+                (
+                    at("https://docs.google.com"),
+                    format!("https://docs.google.com/document/d/{doc}/edit?usp=sharing"),
+                    google_drive(doc)
+                ),
+                (
+                    at("https://bugzil.la"),
+                    "https://bugzil.la/1".to_string(),
+                    bugzilla(1)
+                ),
+                // Each time it's written, where it's written.
+                (
+                    at("https://example.org/x#again"),
+                    "https://example.org/x#again".to_string(),
+                    web_link("https://example.org/x")
+                ),
+            ]
+        );
     }
 
     #[test]

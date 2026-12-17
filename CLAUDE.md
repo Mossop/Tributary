@@ -49,7 +49,10 @@ Remove what a change makes untrue as well as adding what's new.
   restarts), and references
   on "Scheduler deep dive" (happening now, with a Zoom call) and work's "Planning review"
   (a Drive file, not looked up, so "Google Drive file", a bug, a PR, web
-  links). Items like real sources' have a
+  links). Those two events and the "slack-message" and "many-references"
+  items have a `links_text` holding their links with words saying what
+  most are (one says nothing, one is behind "click here"), for link
+  labels. Items like real sources' have a
   `context` worded as those sources word it, for group summaries. Both servers run under `mise
   watch`, plus `dev:ollama`; the database is only reset and seeded when
   `demo` starts, so server restarts keep it).
@@ -103,7 +106,8 @@ Remove what a change makes untrue as well as adding what's new.
   is refused (409, naming them: `context_source_names`) while it has
   sources, as is deleting the last one. `context_source_ids` lists a
   context's sources by name, the order the agenda picks copies of an event
-  in. `delete_source` deletes its items, agenda events and status. Migration 0025 replaced the old
+  in. `delete_source` deletes its items, agenda events, link labels and
+  status. Migration 0025 replaced the old
   many-to-many `source_contexts`, keeping each source's first context by
   position.
 - `sources/mod.rs` — the `Source` trait, `SourceType` (field schema + build
@@ -117,7 +121,9 @@ Remove what a change makes untrue as well as adding what's new.
   `none` when the user isn't an attendee), `recurring` (an occurrence of
   a recurring event; may be left out when deserializing), `references` (what it links
   to, without a self-reference unlike items'; `skip_serializing`, as the
-  API sends them described through `AgendaEvent`) and `time` (`EventTime::Timed`
+  API sends them described through `AgendaEvent`), `links_text` and
+  `attachments` (`EventAttachment`s, `{name, icon}`, by Drive file id;
+  both may be left out when deserializing and are `skip_serializing`) and `time` (`EventTime::Timed`
   with instants, or `AllDay` with dates, the end exclusive), which is
   flattened in JSON to `all_day` plus `start`/`end` strings (RFC 3339 in
   UTC, or `YYYY-MM-DD`) through `EventTimeRepr`; `all_day` and `response`
@@ -143,7 +149,8 @@ Remove what a change makes untrue as well as adding what's new.
   `sources/slack/` (Slack's MCP tools through a gateway such as Runlayer;
   `results.rs` parses the search tool's LLM-oriented text output)
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
-  only), returning the `items` and `events` arrays of its config, with
+  only), returning the `items` and `events` arrays of its config (their
+  `links_text` and events' `attachments` included), with
   `respond`'s answers (kept in memory by event id, until it's rebuilt)
   applied to the events. `sources/references.rs` builds and finds item references, which
   group related items. They name things in services, not Tributary
@@ -161,7 +168,22 @@ Remove what a change makes untrue as well as adding what's new.
   "Google Form" with the Forms icon; their ids aren't Drive file ids. Every item's first reference is to itself
   (by its service's id, so links in other forms convert to it), and
   `groupReferences` leaves those out, so rows never show them. Slack items'
-  `link` is their reference's `app.slack.com` URL.
+  `link` is their reference's `app.slack.com` URL. `Described` (a
+  reference as the API sends it) has `name`, `url`, `icon` and `label`
+  (always sent, null when none: the model's label for a link it can't
+  otherwise name, see `summaries.rs`). `written_links` gives the links in
+  a text as written (trailing punctuation trimmed, `&amp;` and fragments
+  kept, a known link's whole URL rather than its match) after its byte
+  offset in the text and beside the
+  reference `in_text` makes of each, every time it's written; it shares
+  `found_links` with `in_text`.
+  - `SourceItem.links_text` and `SourceEvent.links_text` are the text
+    their links were found in, as the source wrote it, for link labels
+    (`items.links_text`, `agenda_events.links_text`): Google Calendar's
+    HTML description then location (joined by a newline), Google Tasks'
+    scanned text (assigned-at link, title, notes) and Slack's raw mrkdwn
+    (messages' text, reminders' to-do title). Other sources leave it
+    out; Gmail deliberately, as it keeps only known links.
   - CONTRIBUTING.md's "Adding a source type" covers the contract: the
     `SourceType` builders (`with_icon`, `with_scope`, `with_options`,
     `with_requested`, `without_created`), `SourceItem` fields, quick actions
@@ -224,9 +246,11 @@ Remove what a change makes untrue as well as adding what's new.
     description, then location, that `is_video_call` (`VIDEO_CALLS`: hosts,
     with subdomains, and call links' path prefixes for Zoom, Meet, Teams and
     Webex); `references` are `attachments` (`google_drive` by
-    `fileId`, else `in_text` of `fileUrl`; their titles and icons are
-    ignored, so an attached Doc and a link to it are one reference, named
-    by the Drive lookup), then `in_text` of the HTML `description`, then of
+    `fileId`, else `in_text` of `fileUrl`, so an attached Doc and a link to
+    it are one reference, named by the Drive lookup; attachments with a
+    `fileId` and a non-blank `title` also go in the event's `attachments`,
+    with their `iconLink`, which `agenda::list_events` names them by when
+    the lookup found nothing), then `in_text` of the HTML `description`, then of
     `location`, deduplicated with `references::push`, leaving out those
     whose `url()` is the `conference_url`, `hangoutLink` or `htmlLink`
     (each normalised through `references::web`, so the fragment and the
@@ -328,7 +352,10 @@ Remove what a change makes untrue as well as adding what's new.
   due date is a default one (a group's is its first listed item's). Timestamps are epoch
   milliseconds; due and scheduled dates are `YYYY-MM-DD` TEXT. Query functions take `now` explicitly. An item's URL
   identifies it: when several sources yield the same URL, `list_groups`
-  shows only the copy that sorts first. Items sharing references form a
+  shows only the copy that sorts first. `list_groups` labels each item's
+  references with that item's link labels (`link_labels`, one query per
+  listing, then `describe`, which gives a Drive file the lookup found its
+  name and no label). Items sharing references form a
   group, and the API lists groups (`Group`: its items, lead first, and the
   user's state). `groups` holds the state per group (snooze, due override,
   `scheduled_override`, a `title` the user gave it), `group_members` maps item URLs to
@@ -408,8 +435,10 @@ Remove what a change makes untrue as well as adding what's new.
 - `summaries.rs` — text written by an LLM (`[summaries]`: an
   the base URL of an OpenAI-compatible API, to which `/chat/completions`
   is added, and a model; no API key is sent; off when unset): titles
-  for groups of several items, and item titles and descriptions. The
-  `Summarizer` API (`group_title`, `item_title`, `item_description`) builds
+  for groups of several items, item titles and descriptions, and links'
+  labels. The
+  `Summarizer` API (`group_title`, `item_title`, `item_description`,
+  `link_label`) builds
   the whole request and looks its SHA-256 hash up in `generated`: a hit
   returns what was written before (refreshing `used`), a miss asks the
   model and stores the result (`None`, stored as NULL, for an empty reply,
@@ -440,6 +469,29 @@ Remove what a change makes untrue as well as adding what's new.
   original title and description (prompts in `server/src/prompts/`); a
   result is stored only if the original is unchanged. Prompts are
   `include_str!`, so edits need a rebuild.
+  Link labels: after items and groups, each pass labels links in
+  `links_text` (events by start, leaving out declined ones, which the
+  agenda never lists, and timed ones that ended before the pass started,
+  but not all-day ones; then items; an owner whose text is
+  `only_links` is skipped). For each of `written_links` (the first of
+  each reference), a short link is followed through `short_links` with
+  `Reference::resolve`, as `ShortLinks::resolve` does; the result must be
+  among the owner's stored references and nameable: `web` (published
+  forms included), or `google_drive` not found in `drive_files` and, for
+  events, not in `attachments`. `link_label` asks with
+  `prompts/link_label.txt`: the owner's title (items' shown one, as their
+  original may be the whole text; `summarize_items` has run), the text
+  (whole up to 4,000 characters, else 4,000 centred on the link, by
+  `written_links`' offset), then the
+  link as written last, so the model server can reuse the prefix; 16
+  tokens, 60 characters. A label is upserted into `link_labels` (owner
+  `item` or `event`, source and owner id, reference; apart from `items`
+  and `agenda_events` so refetches keep them), a reply of `none` (the
+  prompt's word for a link the text doesn't explain, any case) or an empty
+  one deletes it, and a change sends `SourceUpdated`. Stored labels are
+  read once at the start of the pass; afterwards those no longer
+  considered (owner gone or left out, reference gone or no longer nameable) are
+  deleted.
   Summaries aren't `GroupState`, so merges and splits start without one. The
   frontend shows the user's `title`, else the summary when the group shows
   several items (`groups.ts` `defaultTitle`), else the lead's.
@@ -475,12 +527,15 @@ Remove what a change makes untrue as well as adding what's new.
 - `agenda.rs` — calendar events for the agenda in `agenda_events` (keyed
   by source and event id; timed events' `start_time`/`end_time` in epoch
   milliseconds, all-day events' `start_date`/`end_date` as `YYYY-MM-DD`
-  TEXT, references as JSON in `refs`, like items', and `recurring`).
+  TEXT, references as JSON in `refs`, like items', `recurring`,
+  `links_text` and `attachments` as a JSON object).
   `replace_events` replaces a source's; `has_event` says whether a source
   has an event stored; `list_events` returns those
   of the given sources as `AgendaEvent` (`source_id` plus the flattened
   `SourceEvent`, and `references` described as `list_groups` describes
-  items', with Drive files' names from `drive_files`), merging copies of an occurrence (same non-null
+  items', with Drive files' names from `drive_files`, else an attached
+  file's `attachments` name and icon (no label), else the generic name
+  with the kept copy's link label), merging copies of an occurrence (same non-null
   `ical_uid` and start, all-day and timed starts never equal): the first
   copy with a `response` other than `none`, else the first by source order,
   with only that copy's references.
@@ -568,7 +623,10 @@ Remove what a change makes untrue as well as adding what's new.
   references for its row: those on all of its items, once each, never the
   items themselves (`item-row` shows more than three as a "Links" badge
   opening a menu of them), and `drawerReferences`, those on several items
-  shown above them in `group-drawer` and each item's own shown in it;
+  shown above them in `group-drawer` and each item's own shown in it.
+  Items may label a reference differently: the row's, and the drawer's
+  shared ones, take the first item's label, lead first
+  (`withGroupLabels`); each item's own keep theirs;
   `today.ts` — which groups are today's: those with a scheduled date
   on or before today's local date, even if overdue, and those without one
   due today or earlier (default due dates included); `agenda.ts` —
@@ -670,6 +728,13 @@ Remove what a change makes untrue as well as adding what's new.
   drawer don't call the API: they fire a composed `item-action` event
   (`ItemActionEvent`) that `app-shell`'s `onItemAction` handles, and
   `group-drawer` reuses `item-row`'s exported render helpers and styles.
+  References' names everywhere (badges, Links menus, the agenda) come from
+  `item-row`'s `renderReferenceName`: a reference with a `label` (an
+  LLM's few words for a generic name: a hostname, "Google Drive file",
+  "Google Form") shows it, then "· name" in quiet text
+  (`.reference-secondary`), which is cut off first. Every reference's tooltip
+  (`renderReferenceTooltip`) is its whole label, or its name without one,
+  then its URL on the next line, if it has one.
   Checkbox
   dropdown items would need `.checked=${live(..)}`, because choosing one
   ticks it inside Web Awesome without Lit knowing.
@@ -702,7 +767,8 @@ Remove what a change makes untrue as well as adding what's new.
   both themes) when it has a video call, and its `references` one per line
   (`.reference`: a link when it has a `url`, else a `span`; icon from
   `item-row`'s `renderReferenceIcon` with its failed-favicon fallback, the
-  name cut off with an ellipsis and in full in a `wa-tooltip`; `.reference
+  name from `renderReferenceName` cut off with an ellipsis, and
+  `renderReferenceTooltip`; `.reference
   .reference-name` undoes `referenceStyles`' badge limits), all
   siblings as links can't nest; the Now section has no answer buttons or
   recurring icon. In the day lists each event is a `.event` box (`.timed`
@@ -825,7 +891,8 @@ Remove what a change makes untrue as well as adding what's new.
   `respond` records `(event, response, note)`, read with `responses`, and
   applies the answer to its events).
   `tests/agenda.rs` covers the agenda API, answering invitations
-  included, seeding `drive_files` and
+  included, and how Drive references are named (lookup, attachment, link
+  label, seeded in `link_labels`), seeding `drive_files` and
   `short_links` (`db::save_drive_file`, `db::save_short_link`) to test
   events' references without requests.
 - Real sources are tested by intercepting HTTP with wiremock (see
@@ -833,7 +900,9 @@ Remove what a change makes untrue as well as adding what's new.
   sources take a configurable API base URL for this.
   `tests/google.rs` mocks Google's OAuth, Tasks, Tasks MCP, Gmail and Drive
   endpoints end to end, `tests/google_calendar.rs` the Calendar API (adding
-  the account directly with `accounts::save_account`), and `tests/summaries.rs` the model. `tests/api.rs`
+  the account directly with `accounts::save_account`), and `tests/summaries.rs` the model
+  (link labels with `mock_labels`, which replies by the link the prompt
+  ends with). `tests/api.rs`
   and `tests/settings.rs` cover the items and settings APIs.
 - Scheduler tests use real time with millisecond intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in

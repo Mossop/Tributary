@@ -18,7 +18,13 @@
 //! storing items: each pass asks for every item's and group's text, which
 //! is quick for those already written, and stores what changed. A title the
 //! user gave a group is shown instead of its summary.
+//!
+//! Links in an item's or event's [`SourceItem::links_text`] to places that
+//! can't otherwise be named (other web links, and Drive files no account can
+//! see) get labels saying what they are, from what the text says about
+//! them, in `link_labels`, which fetches don't replace.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -31,7 +37,10 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tracing::{info, warn};
 
 use crate::config::SummariesConfig;
+use crate::db;
 use crate::events::{Event, Events};
+use crate::sources::EventAttachment;
+use crate::sources::references::{self, Reference, SHORTENERS};
 #[cfg(doc)]
 use crate::sources::{SourceItem, SummarizableString};
 
@@ -53,9 +62,17 @@ const MAX_SUMMARY: usize = 120;
 /// Item descriptions the model writes are cut to this many characters.
 const MAX_ITEM_DESCRIPTION: usize = 250;
 
+/// Links' labels are cut to this many characters.
+const MAX_LABEL: usize = 60;
+
+/// Text longer than this many characters is cut to this many around the
+/// link the model labels.
+const MAX_LINKS_TEXT: usize = 4000;
+
 const GROUP_INSTRUCTIONS: &str = include_str!("prompts/group_titles.txt");
 const TITLE_INSTRUCTIONS: &str = include_str!("prompts/title.txt");
 const DESCRIPTION_INSTRUCTIONS: &str = include_str!("prompts/description.txt");
+const LINK_LABEL_INSTRUCTIONS: &str = include_str!("prompts/link_label.txt");
 
 /// A group's item as the model is told about it.
 #[derive(Debug, FromRow)]
@@ -130,6 +147,7 @@ async fn pass(
 ) -> anyhow::Result<()> {
     summarize_items(summarizer, events, now).await?;
     summarize_groups(summarizer, events, now).await?;
+    label_links(summarizer, events, now).await?;
     sqlx::query("DELETE FROM generated WHERE used < ?1")
         .bind((now - KEEP).timestamp_millis())
         .execute(&summarizer.pool)
@@ -249,6 +267,195 @@ async fn summarize_groups(
     Ok(())
 }
 
+/// An item or event whose links may be labelled.
+#[derive(Debug, FromRow)]
+struct LinkOwner {
+    /// `item` or `event`.
+    owner: String,
+    source_id: String,
+    owner_id: String,
+    /// The title shown, which for items may be the model's: their original
+    /// may be the whole text, repeating `links_text`.
+    title: String,
+    links_text: String,
+    refs: String,
+    /// The event's attachments as JSON, `{}` for items.
+    attachments: String,
+}
+
+/// A label's owner (`item` or `event`), its source and id, and the link.
+type LabelKey = (String, String, String, Reference);
+
+/// Labels the links of events (by start; not those the user declined, nor
+/// timed ones that are over), then items, that are to places that can't
+/// otherwise be named, then forgets labels of links or owners that are gone
+/// or left out.
+async fn label_links(
+    summarizer: &Summarizer,
+    events: &WeakSender<Event>,
+    now: DateTime<Utc>,
+) -> anyhow::Result<()> {
+    let pool = &summarizer.pool;
+    let mut owners: Vec<LinkOwner> = sqlx::query_as(
+        "SELECT 'event' AS owner, source_id, event_id AS owner_id, title, links_text, refs,
+                attachments
+         FROM agenda_events
+         WHERE links_text IS NOT NULL AND response != 'declined'
+           AND (end_time IS NULL OR end_time >= ?1)
+         ORDER BY COALESCE(start_time, CAST(strftime('%s', start_date) AS INTEGER) * 1000),
+                  source_id, event_id",
+    )
+    .bind(now.timestamp_millis())
+    .fetch_all(pool)
+    .await?;
+    let items: Vec<LinkOwner> = sqlx::query_as(
+        "SELECT 'item' AS owner, source_id, item_id AS owner_id,
+                title, links_text, refs, '{}' AS attachments
+         FROM items WHERE links_text IS NOT NULL
+         ORDER BY source_id, item_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    owners.extend(items);
+
+    // Every stored label, by owner and reference.
+    let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT owner, source_id, owner_id, ref_source, ref_id, label FROM link_labels",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut stored_labels: HashMap<LabelKey, String> = rows
+        .into_iter()
+        .map(|(owner, source_id, owner_id, source, id, label)| {
+            (
+                (owner, source_id, owner_id, Reference { source, id }),
+                label,
+            )
+        })
+        .collect();
+    // The labels still wanted.
+    let mut kept: HashSet<LabelKey> = HashSet::new();
+    for owner in owners {
+        if references::only_links(&owner.links_text) {
+            continue;
+        }
+        let stored_refs: Vec<Reference> = serde_json::from_str(&owner.refs).unwrap_or_default();
+        let attachments: BTreeMap<String, EventAttachment> =
+            serde_json::from_str(&owner.attachments).unwrap_or_default();
+        let written = references::written_links(&owner.links_text);
+        // Stored references to short links' targets replace the links (see
+        // `crate::short_links`), so they're followed the same way.
+        let short: Vec<&str> = written
+            .iter()
+            .filter_map(|(_, _, reference)| reference.short_link(&SHORTENERS))
+            .collect();
+        let targets = if short.is_empty() {
+            Default::default()
+        } else {
+            db::short_link_targets(pool, &short).await?
+        };
+        let files = db::referenced_drive_files(pool, &stored_refs).await?;
+
+        let mut asked: Vec<Reference> = Vec::new();
+        let mut updated = false;
+        for (position, link, reference) in written {
+            let reference = match reference.short_link(&SHORTENERS) {
+                Some(url) => {
+                    let target = targets.get(url).cloned().flatten();
+                    match reference.clone().resolve(target.as_deref()) {
+                        Some(reference) => reference,
+                        None => continue,
+                    }
+                }
+                None => reference,
+            };
+            let nameable = match reference.drive_file() {
+                Some(id) => !files.contains_key(id) && !attachments.contains_key(id),
+                None => reference.source == "web",
+            };
+            if !nameable || asked.contains(&reference) || !stored_refs.contains(&reference) {
+                continue;
+            }
+            asked.push(reference.clone());
+            let key = (
+                owner.owner.clone(),
+                owner.source_id.clone(),
+                owner.owner_id.clone(),
+                reference.clone(),
+            );
+            let stored = stored_labels.get(&key);
+            let label = summarizer
+                .link_label(&owner.title, &owner.links_text, &link, position, now)
+                .await?;
+            match label {
+                Some(label) => {
+                    if Some(&label) != stored {
+                        sqlx::query(
+                            "INSERT OR REPLACE INTO link_labels
+                                 (owner, source_id, owner_id, ref_source, ref_id, label)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        )
+                        .bind(&owner.owner)
+                        .bind(&owner.source_id)
+                        .bind(&owner.owner_id)
+                        .bind(&reference.source)
+                        .bind(&reference.id)
+                        .bind(&label)
+                        .execute(pool)
+                        .await?;
+                        updated = true;
+                    }
+                    kept.insert(key);
+                }
+                None if stored.is_some() => {
+                    sqlx::query(
+                        "DELETE FROM link_labels
+                         WHERE owner = ?1 AND source_id = ?2 AND owner_id = ?3
+                           AND ref_source = ?4 AND ref_id = ?5",
+                    )
+                    .bind(&owner.owner)
+                    .bind(&owner.source_id)
+                    .bind(&owner.owner_id)
+                    .bind(&reference.source)
+                    .bind(&reference.id)
+                    .execute(pool)
+                    .await?;
+                    stored_labels.remove(&key);
+                    updated = true;
+                }
+                None => {}
+            }
+        }
+        if updated && let Some(events) = events.upgrade() {
+            let _ = events.send(Event::SourceUpdated {
+                source_id: owner.source_id,
+            });
+        }
+    }
+
+    // Labels added this pass are all kept, so only those stored before can
+    // be left over.
+    for key in stored_labels.into_keys() {
+        if kept.contains(&key) {
+            continue;
+        }
+        let (owner, source_id, owner_id, reference) = key;
+        sqlx::query(
+            "DELETE FROM link_labels
+             WHERE owner = ?1 AND source_id = ?2 AND owner_id = ?3
+               AND ref_source = ?4 AND ref_id = ?5",
+        )
+        .bind(owner)
+        .bind(source_id)
+        .bind(owner_id)
+        .bind(reference.source)
+        .bind(reference.id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Writes text with the model, or gives what it wrote before for the same
 /// request.
 struct Summarizer {
@@ -298,6 +505,28 @@ impl Summarizer {
             now,
         )
         .await
+    }
+
+    /// A label for `link`, as it's written at byte `position` of `text`,
+    /// the text of an item or event called `title`. `None` if the model says the text doesn't
+    /// say what it is, by replying `none`, or gives nothing.
+    async fn link_label(
+        &self,
+        title: &str,
+        text: &str,
+        link: &str,
+        position: usize,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<Option<String>> {
+        self.generate(
+            LINK_LABEL_INSTRUCTIONS,
+            &link_prompt(title, text, link, position),
+            16,
+            MAX_LABEL,
+            now,
+        )
+        .await
+        .map(|label| label.filter(|label| !label.eq_ignore_ascii_case("none")))
     }
 
     /// What the model writes for `user` with the instructions `system`,
@@ -390,6 +619,24 @@ fn item_prompt(item: &ItemText) -> String {
         prompt.push_str(&format!("Description: {description}\n"));
     }
     prompt
+}
+
+/// Asks the model about `link`, written at byte `position` of `text`, the
+/// text of an item or event called `title`: the whole text if it's short
+/// enough, else [`MAX_LINKS_TEXT`] characters around the link. The link comes last, so the model's server can
+/// reuse what it made of the rest for the text's other links.
+fn link_prompt(title: &str, text: &str, link: &str, position: usize) -> String {
+    let length = text.chars().count();
+    let text: String = if length <= MAX_LINKS_TEXT {
+        text.to_string()
+    } else {
+        let middle = text[..position].chars().count() + link.chars().count() / 2;
+        let start = middle
+            .saturating_sub(MAX_LINKS_TEXT / 2)
+            .min(length - MAX_LINKS_TEXT);
+        text.chars().skip(start).take(MAX_LINKS_TEXT).collect()
+    };
+    format!("Title: {title}\nText:\n{text}\n\nLink: {link}\n")
 }
 
 /// Describes a group's items to the model, one per line: by their context,

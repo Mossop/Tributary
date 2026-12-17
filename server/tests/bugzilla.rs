@@ -196,6 +196,7 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
             "name": "Bug 501",
             "url": "https://bugzilla.mozilla.org/show_bug.cgi?id=501",
             "icon": tributary::sources::bugzilla::ICON,
+            "label": null,
         }])
     );
     assert_eq!(

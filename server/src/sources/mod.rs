@@ -19,6 +19,7 @@
 //! 2. Register a [`SourceType`] in [`Registry::builtin`] describing its
 //!    fields and how to build it from its JSON config.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::bail;
@@ -217,6 +218,12 @@ pub struct SourceItem {
     /// `description` may show differently.
     #[serde(default)]
     pub editable_description: Option<String>,
+    /// The text the item's links were found in, as the source wrote it
+    /// (e.g. a task's notes, or a Slack message's mrkdwn), from which the
+    /// model labels links to places it can't name (see
+    /// [`crate::summaries`]).
+    #[serde(default)]
+    pub links_text: Option<String>,
 }
 
 /// What a source fetches: items for the dashboard's list, or events for its
@@ -275,9 +282,26 @@ pub struct SourceEvent {
     /// described, through [`crate::agenda::AgendaEvent`].
     #[serde(default, skip_serializing)]
     pub references: Vec<references::Reference>,
+    /// The text the event's links were found in, as the source wrote it, as
+    /// for items' [`SourceItem::links_text`]. Not serialized.
+    #[serde(default, skip_serializing)]
+    pub links_text: Option<String>,
+    /// The names and icons of attached Drive files, by file id, for those
+    /// the Drive lookup can't name. Not serialized.
+    #[serde(default, skip_serializing)]
+    pub attachments: BTreeMap<String, EventAttachment>,
     /// When the event happens: `all_day`, `start` and `end` in JSON.
     #[serde(flatten)]
     pub time: EventTime,
+}
+
+/// A Drive file attached to an event, as the event names it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventAttachment {
+    pub name: String,
+    /// A URL.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// The user's answer to an event's invitation.
@@ -982,6 +1006,8 @@ mod tests {
             recurring: false,
             response: EventResponse::Unanswered,
             references: Vec::new(),
+            links_text: None,
+            attachments: Default::default(),
             time,
         };
         let start = DateTime::parse_from_rfc3339("2026-01-05T09:00:00+01:00")

@@ -5,7 +5,9 @@ mod common;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
-use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{
+    body_json, header, method, path, path_regex, query_param, query_param_is_missing,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start_with};
@@ -618,6 +620,7 @@ async fn looks_up_attached_drive_files() {
     event["attachments"] = json!([{
         "fileId": DOC,
         "fileUrl": format!("https://docs.google.com/document/d/{DOC}/edit"),
+        // The lookup's name wins.
         "title": "Not used",
     }]);
     mock_events(&google, vec![event], vec![]).await;
@@ -643,7 +646,90 @@ async fn looks_up_attached_drive_files() {
             "name": "Plans",
             "url": format!("https://docs.google.com/document/d/{DOC}/edit"),
             "icon": "https://example.com/doc.png",
+            "label": null,
         }])
+    );
+}
+
+#[tokio::test]
+async fn names_attached_files_no_account_can_see_by_their_titles() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let other = "0B1aBcDeFgHiJkLmNoPqRsTuV";
+    let mut event = timed("a", "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    event["attachments"] = json!([
+        { "fileId": DOC, "title": "Plans", "iconLink": "https://example.com/doc.png" },
+        // A blank title is none.
+        { "fileId": other, "title": " " },
+    ]);
+    mock_events(&google, vec![event], vec![]).await;
+    Mock::given(method("GET"))
+        .and(path_regex("^/drive/v3/files/"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&google)
+        .await;
+    add_calendar_source(&app, &account, false).await;
+
+    let events = agenda(&app).await;
+    let names: Vec<(&str, &str)> = events[0]["references"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["name"].as_str().unwrap(), r["icon"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Plans", "https://example.com/doc.png"),
+            (
+                "Google Drive file",
+                "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png"
+            ),
+        ]
+    );
+    let attachments: String = sqlx::query_scalar("SELECT attachments FROM agenda_events")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&attachments).unwrap(),
+        json!({ DOC: { "name": "Plans", "icon": "https://example.com/doc.png" } })
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_text_links_are_found_in() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut both = timed("both", "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    both["description"] = "<a href=\"https://example.com/form\">Sign up</a>".into();
+    both["location"] = "Room 1".into();
+    let mut location = timed("location", "2026-01-05T11:00:00Z", "2026-01-05T12:00:00Z");
+    location["location"] = "Room 2".into();
+    let neither = timed("neither", "2026-01-05T13:00:00Z", "2026-01-05T14:00:00Z");
+    mock_events(&google, vec![both, location, neither], vec![]).await;
+    add_calendar_source(&app, &account, false).await;
+
+    let texts: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT event_id, links_text FROM agenda_events ORDER BY event_id")
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+    let text = |id: &str, text: Option<&str>| (id.to_string(), text.map(str::to_string));
+    assert_eq!(
+        texts,
+        [
+            text(
+                "both",
+                Some("<a href=\"https://example.com/form\">Sign up</a>\nRoom 1")
+            ),
+            text("location", Some("Room 2")),
+            text("neither", None),
+        ]
     );
 }
 

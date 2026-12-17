@@ -259,6 +259,7 @@ async fn searches_and_maps_items() {
             "id": "owner/repo#12",
             "name": "owner/repo#12",
             "url": "https://github.com/owner/repo/pull/12",
+            "label": null,
         })
     );
     assert_eq!(issue["id"], "owner/other#3");

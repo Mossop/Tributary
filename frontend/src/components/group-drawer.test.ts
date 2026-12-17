@@ -131,6 +131,7 @@ describe("group-drawer", () => {
       name,
       url: `https://${id}.example.com/`,
       icon: null,
+      label: null,
     });
     let referring = makeGroup({
       items: [
@@ -162,6 +163,49 @@ describe("group-drawer", () => {
       "https://only-bug.example.com/",
     );
     expect(names(patch.querySelector(".references"))).toEqual([]);
+  });
+
+  it("shows references' labels before their names", async () => {
+    let reference = (id: string, label: string | null = null) => ({
+      source: "web",
+      id,
+      name: `${id}.example.com`,
+      url: `https://${id}.example.com/`,
+      icon: null,
+      label,
+    });
+    let referring = makeGroup({
+      items: [
+        makeItem({
+          id: "bug",
+          references: [
+            reference("bug"),
+            reference("doc"),
+            reference("own", "Bug's notes"),
+          ],
+        }),
+        makeItem({
+          id: "patch",
+          references: [reference("patch"), reference("doc", "Design doc")],
+        }),
+      ],
+    });
+    let drawer = await render({ group: referring });
+    let wa = drawer.shadowRoot!.querySelector("wa-drawer")!;
+    let names = (element: Element | null) =>
+      [...(element?.querySelectorAll(".reference-name") ?? [])].map((name) =>
+        name.textContent!.replace(/\s+/g, " ").trim(),
+      );
+    let shared = wa.querySelector(".references.shared")!;
+    // The label any item gives a shared reference.
+    expect(names(shared)).toEqual(["Design doc · doc.example.com"]);
+    expect(tooltipText(shared.querySelector("wa-tag")!)).toBe(
+      "Design dochttps://doc.example.com/",
+    );
+    let [bug] = wa.querySelectorAll(".item");
+    expect(names(bug.querySelector(".references"))).toEqual([
+      "Bug's notes · own.example.com",
+    ]);
   });
 
   it("has no shared references without any", async () => {

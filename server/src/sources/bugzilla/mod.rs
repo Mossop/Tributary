@@ -251,6 +251,7 @@ impl BugzillaSource {
 fn item(client: &Bugzilla, bug: &Bug, description: String, context: String) -> SourceItem {
     SourceItem {
         editable_description: None,
+        links_text: None,
         id: bug.id.to_string(),
         kind: ItemKind::Issue,
         title: bug.summary.clone().into(),

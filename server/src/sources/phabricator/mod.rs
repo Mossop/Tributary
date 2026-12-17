@@ -232,6 +232,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
     }
     SourceItem {
         editable_description: None,
+        links_text: None,
         id: format!("D{}", revision.id),
         kind: ItemKind::Patch,
         title: TITLE_BUG_PREFIX

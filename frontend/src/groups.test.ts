@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Item, ItemKind } from "./api.ts";
+import type { Item, ItemKind, Reference } from "./api.ts";
 import { defaultTitle, drawerReferences, groupReferences } from "./groups.ts";
 import { makeGroup, makeItem } from "./test-helpers.ts";
 
@@ -19,9 +19,28 @@ function item(id: string, kind: ItemKind, references: string[]): Item {
         name: `${source} ${refId}`,
         url: null,
         icon: null,
+        label: null,
       };
     }),
   });
+}
+
+/** `item` with the references `labels` names (`source:id`) labelled. */
+function labelled(item: Item, labels: Record<string, string>): Item {
+  return {
+    ...item,
+    references: item.references.map((reference) => ({
+      ...reference,
+      label: labels[`${reference.source}:${reference.id}`] ?? null,
+    })),
+  };
+}
+
+/** References as `source:id=label`, or `source:id` without one. */
+function labels(references: Reference[]): string[] {
+  return references.map(
+    (r) => `${r.source}:${r.id}` + (r.label ? `=${r.label}` : ""),
+  );
 }
 
 function keys(items: Item[]): string[] {
@@ -62,6 +81,26 @@ describe("groupReferences", () => {
     expect(
       keys([item("bug", "issue", ["bugzilla:1", "web:a", "phab:D2"])]),
     ).toEqual(["web:a", "phab:D2"]);
+  });
+
+  it("labels references with the first item's label, lead first", () => {
+    let items = [
+      labelled(
+        item("bug", "issue", ["bugzilla:1", "web:a", "web:b", "web:c"]),
+        {
+          "web:a": "Retro board",
+        },
+      ),
+      labelled(item("patch", "patch", ["phab:D2", "web:a", "web:b", "web:c"]), {
+        "web:a": "Something else",
+        "web:b": "Planning notes",
+      }),
+    ];
+    expect(labels(groupReferences(makeGroup({ items })))).toEqual([
+      "web:a=Retro board",
+      "web:b=Planning notes",
+      "web:c",
+    ]);
   });
 
   it("has nothing for an item on its own without other references", () => {
@@ -115,6 +154,28 @@ describe("drawerReferences", () => {
       shared: ["google_drive:doc", "web:b"],
       byItem: [["web:a"], [], ["web:c"]],
     });
+  });
+
+  it("labels shared references with the first item's label, and keeps items' own", () => {
+    let items = [
+      labelled(item("bug", "issue", ["bugzilla:1", "web:a", "web:own"]), {
+        "web:own": "Bug's link",
+      }),
+      labelled(item("patch", "patch", ["phab:D2", "web:a", "web:b"]), {
+        "web:a": "Retro board",
+        "web:b": "Planning notes",
+      }),
+      labelled(item("task", "task", ["google_task:t", "web:a", "web:b"]), {
+        "web:a": "Something else",
+        "web:b": "Other notes",
+      }),
+    ];
+    let { shared, byItem } = drawerReferences(makeGroup({ items }));
+    expect(labels(shared)).toEqual([
+      "web:a=Retro board",
+      "web:b=Planning notes",
+    ]);
+    expect(byItem.map(labels)).toEqual([["web:own=Bug's link"], [], []]);
   });
 
   it("has nothing for items without other references", () => {

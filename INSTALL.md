@@ -103,6 +103,16 @@ The model also writes item titles and descriptions where a source can't
 show a useful one itself: a Gmail conversation's description, from its
 latest message, and the title of a Slack message longer than its first line.
 
+It also labels links it can't otherwise name, in no more than five words
+from what the text they were found in says about them, shown beside their
+name: other web links (named by their hostname) and Drive files no account
+can see, in calendar events' descriptions and locations, Google tasks and
+Slack messages and to-dos. Not in emails, where only known links are kept.
+A link's own text is only a hint, as it's often generic. A link the text
+doesn't explain, a Drive file named by its lookup or attached to an event,
+and text that's only links get no label. A shortened link is labelled from
+how it's written in the text.
+
 Text is written in the background, so groups show their lead's title, and
 items the source's text, until it's ready. It's written again whenever
 anything the model is told changes (the items, the instructions or the
@@ -318,8 +328,11 @@ and the source has no default due date.
   description and location, each once. As with items' links, bugs,
   revisions, GitHub issues and pull requests and Google Drive files are
   recognised (Drive files are named by looking them up, so an attached Doc
-  and a link to it are one link) and shortened links are followed. Links
-  to the event's own page and to its video call are left out.
+  and a link to it are one link, named by the attachment's title when no
+  account can see it) and shortened links are followed. Links to the
+  event's own page and to its video call are left out. With
+  [`[summaries]`](#group-summaries) set, other links are labelled from the
+  description.
 - An event in several calendars of a context (the same event, starting at
   the same time) is shown once: the copy you're a guest of, else the one
   from the source first by name. An event you've declined isn't shown at

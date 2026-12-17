@@ -237,6 +237,9 @@ export interface Reference {
   url: string | null;
   /** The service's icon: a URL or `symbol:<name>`. */
   icon: string | null;
+  /** A few words, written by an LLM, saying what it is, for references
+   * whose name is generic (a web link's hostname, "Google Drive file"). */
+  label: string | null;
 }
 
 export type ServerEvent =

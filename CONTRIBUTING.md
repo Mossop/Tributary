@@ -216,9 +216,10 @@ registry of source types and the running sources.
   start) and none the user declined. `PUT
   /api/agenda/{source}/{event}/response` accepts or declines one through
   `Source::respond`, then refreshes the source.
-- **Summaries** (`summaries.rs`) asks the language model for group titles
-  and item text in the background, remembering results by a hash of the
-  request.
+- **Summaries** (`summaries.rs`) asks the language model for group titles,
+  item text and labels for links in the background, remembering results by
+  a hash of the request. Links' labels are kept in `link_labels`, apart
+  from the items and events a fetch replaces.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
   context), stored in SQLite and changed at runtime;
   `Workspace::run`/`stop` start and stop sources as they change.
@@ -384,7 +385,10 @@ with `references::in_text` as for items), deduplicated with
 the event itself, and links the agenda shows already (the event's own
 page, its video call) are best left out. Shortened links are resolved and
 Drive files looked up as for items' references, and the API sends them
-described. Copies of an
+described. Set `links_text` as for items (see [Link labels](#link-labels)),
+and `attachments` to the titles and icons of attached Drive files by file
+id (`EventAttachment`), which name them when the Drive lookup can't; the
+model doesn't label those. Copies of an
 occurrence in several of a context's sources (the same `ical_uid` and
 start) are shown once, preferring one the user is an attendee of, so
 return declined events rather than leaving them out: declining any copy
@@ -453,6 +457,20 @@ item's kind, title and description. A group's summary is made again when
 what the model is told about its items changes, so leave out details that
 change often.
 
+### Link labels
+
+Set `links_text` on items and events to the text their `references` were
+found in with `references::in_text`, as the source wrote it (HTML, Slack's
+mrkdwn), e.g. a task's notes. With
+[`[summaries]`](INSTALL.md#group-summaries) set, the model labels each link
+there to a place that can't otherwise be named (a `web` reference, or a
+`google_drive` one no account can see) from the text and the owner's
+title, unless the text is only links. `references::written_links` finds
+the links as written beside their references, and short links are followed
+through `short_links` to the references they became. Labels are sent as
+references' `label`. Leave it out for text with too many links (emails,
+which use `references::known_in_text`).
+
 ### References
 
 An item's `references` name what it's about, starting with itself: every
@@ -481,6 +499,8 @@ Use the helpers in `server/src/sources/references.rs`:
 - `web`: any other web link, id the URL without its fragment, shown as its
   hostname with the site's `/favicon.ico`, or a generic icon if that fails
   to load. A published Google Form's is "Google Form" with the Forms icon.
+  Both, and Drive files no account can see, may also have a `label` from
+  the model (see [Link labels](#link-labels)).
 
 `references::in_text` finds them as links in free text, converting links to
 the same id whatever their form (`bugzil.la` links; a Slack message's on

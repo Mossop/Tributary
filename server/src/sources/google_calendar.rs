@@ -3,13 +3,14 @@
 //! tomorrow are covered.
 //!
 //! Each event refers to its attachments and to the links in its description
-//! and location, but not to its own page or its video call.
+//! and location, but not to its own page or its video call. Attached Drive
+//! files' titles and icons name them when the Drive lookup can't.
 //!
 //! The user's answer to an event's invitation can be changed, as the
 //! attendee the event marks as them, which isn't always the account's
 //! address (e.g. in a calendar shared with them).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, anyhow};
@@ -21,8 +22,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    EventResponse, EventTime, Field, FieldKind, FieldOption, Source, SourceContext, SourceEntry,
-    SourceError, SourceEvent, SourceType, references,
+    EventAttachment, EventResponse, EventTime, Field, FieldKind, FieldOption, Source,
+    SourceContext, SourceEntry, SourceError, SourceEvent, SourceType, references,
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
@@ -206,6 +207,10 @@ struct Attachment {
     file_id: Option<String>,
     #[serde(rename = "fileUrl", default)]
     file_url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(rename = "iconLink", default)]
+    icon_link: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -302,15 +307,27 @@ impl Event {
             .or(self.hangout_link.clone());
 
         // Attached Drive files are referred to by id alone, so they're named
-        // by looking them up, as the same files linked elsewhere are.
+        // by looking them up, as the same files linked elsewhere are, or
+        // else by the attachment's title.
         let mut found = Vec::new();
+        let mut attachments = BTreeMap::new();
         for attachment in self.attachments {
             match (attachment.file_id, attachment.file_url) {
-                (Some(id), _) => found.push(references::google_drive(&id)),
+                (Some(id), _) => {
+                    found.push(references::google_drive(&id));
+                    if let Some(name) = attachment.title.filter(|t| !t.trim().is_empty()) {
+                        let icon = attachment.icon_link;
+                        attachments.insert(id, EventAttachment { name, icon });
+                    }
+                }
                 (None, Some(url)) => found.extend(references::in_text(&url)),
                 (None, None) => {}
             }
         }
+        let links_text = match (&self.description, &self.location) {
+            (Some(description), Some(location)) => Some(format!("{description}\n{location}")),
+            (description, location) => description.clone().or(location.clone()),
+        };
         for text in [&self.description, &self.location].into_iter().flatten() {
             found.extend(references::in_text(text));
         }
@@ -350,6 +367,8 @@ impl Event {
             response,
             recurring: self.recurring_event_id.is_some(),
             references: event_references,
+            links_text,
+            attachments,
             time,
         })
     }

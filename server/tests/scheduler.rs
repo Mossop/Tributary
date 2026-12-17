@@ -216,6 +216,8 @@ fn event(id: &str) -> SourceEvent {
         recurring: false,
         response: EventResponse::Accepted,
         references: Vec::new(),
+        links_text: None,
+        attachments: Default::default(),
         time: EventTime::Timed {
             start: now - chrono::Duration::hours(1),
             end: now + chrono::Duration::hours(1),

@@ -38,6 +38,8 @@ struct EventRow {
     conference_url: Option<String>,
     recurring: bool,
     refs: String,
+    links_text: Option<String>,
+    attachments: String,
     response: String,
     all_day: bool,
     start_time: Option<i64>,
@@ -72,6 +74,8 @@ impl EventRow {
                 response: EventResponse::parse(&self.response).unwrap_or_default(),
                 recurring: self.recurring,
                 references: serde_json::from_str(&self.refs).unwrap_or_default(),
+                links_text: self.links_text,
+                attachments: serde_json::from_str(&self.attachments).unwrap_or_default(),
                 time,
             },
             // Described once the copies are merged.
@@ -105,8 +109,10 @@ pub async fn replace_events(
             r#"
             INSERT OR REPLACE INTO agenda_events
                 (source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-                 start_time, end_time, start_date, end_date, conference_url, refs, recurring)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                 start_time, end_time, start_date, end_date, conference_url, refs, recurring,
+                 links_text, attachments)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                    ?18)
             "#,
         )
         .bind(source_id)
@@ -125,6 +131,8 @@ pub async fn replace_events(
         .bind(&event.conference_url)
         .bind(serde_json::to_string(&event.references).expect("references serialize"))
         .bind(event.recurring)
+        .bind(&event.links_text)
+        .bind(serde_json::to_string(&event.attachments).expect("attachments serialize"))
         .execute(&mut *tx)
         .await?;
     }
@@ -162,12 +170,17 @@ fn start_midnight(date: NaiveDate) -> DateTime<Utc> {
 /// calendars) are listed once: the first copy the user is an attendee of,
 /// else the first, with that copy's references. An occurrence the user
 /// declined in any copy isn't listed at all.
+///
+/// A reference to a Drive file is named by the Drive lookup if it found the
+/// file, else by the attachment it is, else generically. Links not named
+/// otherwise have the labels the model gave them in the kept copy.
 pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result<Vec<AgendaEvent>> {
     let ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<EventRow> = sqlx::query_as(
         r#"
         SELECT source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-               start_time, end_time, start_date, end_date, conference_url, refs, recurring
+               start_time, end_time, start_date, end_date, conference_url, refs, recurring,
+               links_text, attachments
         FROM agenda_events
         WHERE source_id IN (SELECT value FROM json_each(?1))
         ORDER BY event_id
@@ -213,12 +226,32 @@ pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result
 
     let references: Vec<&Reference> = events.iter().flat_map(|e| &e.event.references).collect();
     let files = db::referenced_drive_files(pool, references).await?;
+    let labels = db::link_labels(pool, "event", source_ids).await?;
     for event in &mut events {
+        let attachments = &event.event.attachments;
         event.references = event
             .event
             .references
             .iter()
-            .map(|reference| db::describe(reference.clone(), &files))
+            .map(|reference| {
+                let attachment = reference
+                    .drive_file()
+                    .filter(|id| !files.contains_key(*id))
+                    .and_then(|id| attachments.get(id));
+                if let Some(attachment) = attachment {
+                    let mut described = reference.clone().describe();
+                    described.name = Some(attachment.name.clone());
+                    described.icon = attachment.icon.clone().or(described.icon);
+                    return described;
+                }
+                let key = (
+                    event.source_id.clone(),
+                    event.event.id.clone(),
+                    reference.clone(),
+                );
+                let label = labels.get(&key);
+                db::describe(reference.clone(), &files, label)
+            })
             .collect();
     }
     Ok(events)

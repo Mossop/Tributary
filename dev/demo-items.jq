@@ -97,7 +97,8 @@ def gmail(id): {source: "gmail", id: id};
       slack("C0123ABCD"; "1796000000.123456"),
       drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
       web("https://wiki.mozilla.org/Release_Management/Release_Process")
-    ]
+    ],
+    links_text: "@dave could you look over the rollout plan before Thursday? https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz It follows the usual release process (https://wiki.mozilla.org/Release_Management/Release_Process)."
   },
   {
     id: "email",
@@ -139,10 +140,12 @@ def gmail(id): {source: "gmail", id: id};
       github_pr("owner/repo"; 42),
       web("https://developer.mozilla.org/en-US/docs/Web/CSS/text-overflow"),
       web("https://this-host-name-is-far-too-long-to-show-in-full.of-an-internal-service.example.org/x"),
+      web("https://github.com/orgs/example/projects/7/views/2"),
       slack_channel("C0456EFGH"),
       drive("1ZyXwVuTsRqPoNmLkJiHgFeDcBa"),
       github_issue("a-rather-long-organisation-name/an-even-longer-repository-name-that-goes-on-and-on-and-on"; 4)
-    ]
+    ],
+    links_text: "The ellipsis rules are documented at https://developer.mozilla.org/en-US/docs/Web/CSS/text-overflow and the work is tracked on our team's sprint board, https://github.com/orgs/example/projects/7/views/2. Also https://this-host-name-is-far-too-long-to-show-in-full.of-an-internal-service.example.org/x"
   },
   {
     id: "task-bare",
