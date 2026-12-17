@@ -217,6 +217,8 @@ export interface AgendaEvent {
   conference_url: string | null;
   /** The user's answer to the invitation; declined events aren't listed. */
   response: "accepted" | "tentative" | "unanswered" | "none";
+  /** Whether it's an occurrence of a recurring event. */
+  recurring: boolean;
   all_day: boolean;
   /** For timed events an instant; for all-day events a date "YYYY-MM-DD". */
   start: string;
@@ -391,6 +393,20 @@ export function performAction(item: Item, action: string) {
   return request<void>(
     "POST",
     `${itemPath(item)}/actions/${encodeURIComponent(action)}`,
+  );
+}
+
+/** Answers an agenda event's invitation, with an optional note to the
+ * organizer, resolving once its source has been refreshed. */
+export function respondToEvent(
+  event: AgendaEvent,
+  response: "accepted" | "declined",
+  note?: string,
+) {
+  return request<void>(
+    "PUT",
+    `/api/agenda/${encodeURIComponent(event.source_id)}/${encodeURIComponent(event.id)}/response`,
+    { response, note },
   );
 }
 

@@ -42,7 +42,11 @@ Remove what a change makes untrue as well as adding what's new.
   Events are placed relative to when `demo` starts: today's around now
   (over, happening, to come), tomorrow's at fixed local times, all-day ones
   on both days, with "Planning review" in both calendars (merged) and
-  "Vendor call" declined (hidden), video calls on some, and references
+  "Vendor call" declined (hidden), video calls on some, the standups, the
+  1:1 and "All hands" `recurring`, some unanswered or tentative (the
+  interview, "Sprint retro", "Design review", all-day "Team offsite") to
+  try accepting and declining (kept by the stub until the server
+  restarts), and references
   on "Scheduler deep dive" (happening now, with a Zoom call) and work's "Planning review"
   (a Drive file, not looked up, so "Google Drive file", a bug, a PR, web
   links). Items like real sources' have a
@@ -110,7 +114,8 @@ Remove what a change makes untrue as well as adding what's new.
   has `id`, `title`, `url`, `link`, `color`, `ical_uid`, `conference_url`
   (its video call's address, if it has one), `response`
   (`EventResponse`: `accepted`, `tentative`, `unanswered`, `declined`,
-  `none` when the user isn't an attendee), `references` (what it links
+  `none` when the user isn't an attendee), `recurring` (an occurrence of
+  a recurring event; may be left out when deserializing), `references` (what it links
   to, without a self-reference unlike items'; `skip_serializing`, as the
   API sends them described through `AgendaEvent`) and `time` (`EventTime::Timed`
   with instants, or `AllDay` with dates, the end exclusive), which is
@@ -121,6 +126,9 @@ Remove what a change makes untrue as well as adding what's new.
   `/api/source-types`, so the frontend hides default due dates; there's
   nothing for them to apply to). `FieldKind::Checkbox` is a JSON boolean,
   missing meaning off, and is never checked as required.
+  `Source::respond(event_id, response, note)` answers an event's
+  invitation, only ever with `Accepted` or `Declined` (the note only sent
+  when declining); its default refuses, and there's no capability for it.
   `Capabilities` (`EDIT_DUE`, `EDIT_SCHEDULED`, `CREATE`, `RENAME`) are
   declared per type, and a source can narrow its own with
   `Source::capabilities` (Slack's saved messages lack `EDIT_DUE`); the API
@@ -135,7 +143,9 @@ Remove what a change makes untrue as well as adding what's new.
   `sources/slack/` (Slack's MCP tools through a gateway such as Runlayer;
   `results.rs` parses the search tool's LLM-oriented text output)
   and `sources/stub.rs` are implementations; stub is unlisted (tests/dev
-  only), returning the `items` and `events` arrays of its config. `sources/references.rs` builds and finds item references, which
+  only), returning the `items` and `events` arrays of its config, with
+  `respond`'s answers (kept in memory by event id, until it's rebuilt)
+  applied to the events. `sources/references.rs` builds and finds item references, which
   group related items. They name things in services, not Tributary
   sources: bugs, revisions, GitHub issues and PRs, Google Drive files
   (`google_drive` by file id, from Docs/Sheets/Slides or Drive links), Slack
@@ -207,7 +217,8 @@ Remove what a change makes untrue as well as adding what's new.
     `focusTime` types, and all-day events unless `all_day`; declined events
     are kept for the agenda's merging. `response` is the `self: true`
     attendee's `responseStatus` (`needsAction` is `unanswered`), `none`
-    without one; `conference_url` is the `uri` of `conferenceData`'s first
+    without one; `recurring` is whether it has a `recurringEventId`;
+    `conference_url` is the `uri` of `conferenceData`'s first
     `video` entry point (Meet's, or an add-on's such as Zoom's), else
     `hangoutLink`, else the first `web` reference found in the
     description, then location, that `is_video_call` (`VIDEO_CALLS`: hosts,
@@ -224,7 +235,19 @@ Remove what a change makes untrue as well as adding what's new.
     calendar's; titles default to "(No title)"; `link` goes through the
     account chooser. Scopes are `calendar.calendarlist.readonly` (which
     Google documents as covering `calendarList.list`/`get` and
-    `colors.get`) and `calendar.events.readonly` (`events.list`).
+    `colors.get`) and `calendar.events` (`events.list` and answering,
+    replacing `calendar.events.readonly`, so accounts needed reconnecting).
+    `respond` sends one `PATCH /calendars/{calendar}/events/{id}
+    ?sendUpdates=all` with `{"attendeesOmitted": true, "attendees":
+    [{"email", "responseStatus"}]}` (plus `comment`, the note, when
+    declining with one), which the user checked changes only their own
+    answer and leaves the other attendees alone: no GET first, and no other
+    attendees sent. The email is the `self: true` attendee's, which isn't
+    always the account's address (e.g. a calendar shared with the user), so
+    each successful fetch replaces `self_emails` (event id to that email,
+    in memory); an event it doesn't know, or without a self attendee, is
+    refused ("you aren't invited to this event"). Failures are reported
+    like `CalendarClient::get`'s (`CalendarClient::patch`).
   - Gmail lists conversations (`threads`), not messages. Item ids are thread
     ids, and the quick actions modify the whole thread. Threads are fetched
     with `format=full` so every message's text and HTML bodies are scanned
@@ -452,8 +475,9 @@ Remove what a change makes untrue as well as adding what's new.
 - `agenda.rs` — calendar events for the agenda in `agenda_events` (keyed
   by source and event id; timed events' `start_time`/`end_time` in epoch
   milliseconds, all-day events' `start_date`/`end_date` as `YYYY-MM-DD`
-  TEXT, references as JSON in `refs`, like items'). `replace_events`
-  replaces a source's; `list_events` returns those
+  TEXT, references as JSON in `refs`, like items', and `recurring`).
+  `replace_events` replaces a source's; `has_event` says whether a source
+  has an event stored; `list_events` returns those
   of the given sources as `AgendaEvent` (`source_id` plus the flattened
   `SourceEvent`, and `references` described as `list_groups` describes
   items', with Drive files' names from `drive_files`), merging copies of an occurrence (same non-null
@@ -470,7 +494,13 @@ Remove what a change makes untrue as well as adding what's new.
   streams end on `Workspace::shutdown` so graceful shutdown doesn't hang.
 - `api/` — HTTP routes, all listed in `mod.rs` (`items.rs`, which also has
   `GET /api/contexts/{context}/agenda` (`agenda::list_events` for the
-  context's sources, 404 for an unknown context), `settings_api.rs`, `accounts_api.rs`
+  context's sources, 404 for an unknown context) and `PUT
+  /api/agenda/{source}/{event}/response` (`respond_to_event`: body
+  `{"response": "accepted" | "declined", "note"?}`, a blank note being
+  none; 400 for any other response, 404 for an unknown source or an event
+  not stored for it, 409 if the source isn't running, 502 if it fails,
+  then a refresh, like `perform_action`; the frontend sends the merged
+  event's kept copy's `source_id` and `id`), `settings_api.rs`, `accounts_api.rs`
   including the OAuth connect/callback redirects: connecting takes an
   optional `return_to`, a local path kept with the pending OAuth state
   (`Accounts::begin_connect`; anything not on the dashboard, checked as
@@ -499,7 +529,10 @@ Remove what a change makes untrue as well as adding what's new.
   items view `fetchItems` loads the context's agenda (`State.agenda`,
   `api.getAgenda`) alongside the items and snoozed groups, so it reloads
   whenever they do (source updates, the tick) and fails the same way; the
-  Snoozed view and settings don't load it. Kind and
+  Snoozed view and settings don't load it. `respondToEvent`
+  (`api.respondToEvent`, `PUT /api/agenda/.../response`) goes through
+  `mutate`, so a failure shows in the error callout and a success
+  reloads. Kind and
   section toggles are applied at once and rolled back if saving fails. It
   remembers the last context viewed (`lastContext`, also in
   `sessionStorage` so it survives reloads and connecting a Google account),
@@ -589,6 +622,10 @@ Remove what a change makes untrue as well as adding what's new.
   19rem column on the right, sticky, at most the viewport's height and
   scrolling itself; below that it's a card above the lists. Otherwise the
   page is as it was, without `.layout`. The agenda keeps its own clock.
+  `app-shell` handles the panel's `agenda-action` (`onAgendaAction`):
+  accepting calls `store.respondToEvent` at once, declining first asks
+  its `decline-dialog` (`pick`, with the event's title), sending the note
+  if one was given, and nothing if cancelled.
   Titles show the item count and collapse or expand the
   card; the collapsed ones are saved per context in
   `contexts.collapsed_sections` (`today`, `rest`), like `hidden_kinds`.
@@ -667,23 +704,49 @@ Remove what a change makes untrue as well as adding what's new.
   `item-row`'s `renderReferenceIcon` with its failed-favicon fallback, the
   name cut off with an ellipsis and in full in a `wa-tooltip`; `.reference
   .reference-name` undoes `referenceStyles`' badge limits), all
-  siblings as links can't nest. In the day lists every event with
-  `references` has a "Links" menu of them instead, always (not only past
-  three as in rows): `item-row`'s exported `renderReferencesMenu` with
-  `iconOnly`, whose trigger is a bare link icon (`.links.icon-only`, no
-  label or arrow), styled by its `referenceStyles`. It's a sibling of the
-  event's link in `.event`, its trigger (`.links`, as `wa-dropdown` is
-  `display: contents`) placed absolutely in the top right corner, on the
-  row of a timed event's times, or centred at the end of an all-day
-  event's line. `.has-links` makes room for it on the times' row, so a
-  timed event's title keeps the whole width, or at the end of an all-day
-  event's line. A hovered event in the day lists has the
+  siblings as links can't nest; the Now section has no answer buttons or
+  recurring icon. In the day lists each event is a `.event` box (`.timed`
+  or `.all-day`, `.tentative`, and the colour style, so the border, bar,
+  tint, stripes and hover are on the box) holding a link to `link ?? url`
+  in a new tab (the dot or times, then the title, which has the
+  `wa-tooltip`), then `.controls` as its sibling, as links can't nest (the link's
+  `::after` covers the whole box, with the buttons above it, so anywhere
+  but a button opens the event),
+  when the event has `references` or a `response` other than `none`
+  (`renderControls`): a row under a timed event's title, and for an
+  all-day event the end of its line (the `.event.all-day` wrapper is the
+  flex line: the link, with the dot, the ellipsised title taking the
+  remaining width and the recurring icon, then the controls side by side,
+  inside the line's hover highlight, vertically centred). First is a "Links" menu of its
+  references, always (not only past three as in rows): `item-row`'s
+  exported `renderReferencesMenu` with `iconOnly`, whose trigger is a
+  small icon-only brand `wa-button` (`.links-button`, the `link` icon
+  labelled "Links"; item rows' "Links" badge is unchanged); then
+  (`.answers`, on the right of a timed event's row) matching small brand
+  icon `wa-button.answer`s, each with a `wa-tooltip`: Accept (`check`, for `unanswered` and `tentative`)
+  and Decline (`close`, for those and `accepted`). The row's buttons have
+  their height cut to 1.5rem (`--wa-form-control-height`) and their
+  padding to `--wa-space-2xs` (`--wa-form-control-padding-inline`), with
+  a little room under a timed event's row, and follow the event's colour as Join does, sharing its CSS rule
+  (`.join-call, .controls wa-button`). The answers fire a composed
+  `agenda-action` (`AgendaActionEvent`, `{action: "accept" | "decline",
+  event}`) for `app-shell`; the panel doesn't call the API. A `recurring` event has a
+  `repeat` icon labelled "Recurring event" (`.recurring`, not a control)
+  in its top right corner: at the end of a timed event's times' row (`.time`
+  is a flex row), so the title keeps the whole width, or of an all-day
+  event's line, inside the link. It's moved without changing the layout
+  (`position: relative`): down `--wa-space-2xs` and right `--wa-space-xs`
+  on timed events, a quarter rem from the box's edge; on all-day lines it
+  isn't moved (`position: static`), staying centred, the line's gap
+  before any controls and its padding from the edge without them. A hovered event in the day lists has the
   neutral fill, by changing `--event-tint`; `unanswered` and `tentative` ones have soft diagonal
   stripes, 7% more of their colour laid over the tint (`--event-fill`),
-  kept close to it so the text stays readable, or a hollow dot. Each event is a link to `link ?? url` in a new tab, in a
-  `.event` wrapper. The Links menu is the only other control in the day
-  lists: video calls are only joined from the Now section. An empty day says "Nothing scheduled", or "Nothing else
+  kept close to it so the text stays readable, or a hollow dot. Video
+  calls are only joined from the Now section. An empty day says "Nothing scheduled", or "Nothing else
   today" when today's events are over), `date-dialog`,
+  `decline-dialog` (asks before declining an event, naming it, with an
+  optional note: `pick(title)` resolves with the trimmed note, empty for
+  none, or null if cancelled; the note field is cleared on each opening),
   `title-dialog` (renaming a group or item, with its description when it's
   renamed in its source), `create-item-dialog`,
   `settings-page` (a tab per context, icon and name, then Accounts, in a
@@ -758,8 +821,11 @@ Remove what a change makes untrue as well as adding what's new.
   registers a `test` source type and an unlisted, events-only
   `test-events` one sharing its sources; `add_source(key, context)` (or
   `add_events_source`) creates one via the API and `source(key)` returns its controllable `TestSource`
-  (`set_items`, `set_events`; `set_error` fails fetches, events included).
-  `tests/agenda.rs` covers the agenda API, seeding `drive_files` and
+  (`set_items`, `set_events`; `set_error` fails fetches, events included;
+  `respond` records `(event, response, note)`, read with `responses`, and
+  applies the answer to its events).
+  `tests/agenda.rs` covers the agenda API, answering invitations
+  included, seeding `drive_files` and
   `short_links` (`db::save_drive_file`, `db::save_short_link`) to test
   events' references without requests.
 - Real sources are tested by intercepting HTTP with wiremock (see

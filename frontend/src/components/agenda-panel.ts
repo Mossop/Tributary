@@ -16,17 +16,30 @@ import {
   timeRange,
 } from "../agenda.ts";
 import { localDate } from "../format.ts";
-import { TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
+import { CONTROL_TOOLTIP_DELAY, TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   referenceStyles,
   renderReferenceIcon,
   renderReferencesMenu,
 } from "./item-row.ts";
 
+/** What the user picked for an agenda event's invitation. */
+export interface AgendaAction {
+  action: "accept" | "decline";
+  event: AgendaEvent;
+}
+
+/** Fired (bubbling, composed) when the user accepts or declines an event. */
+export class AgendaActionEvent extends Event {
+  constructor(public detail: AgendaAction) {
+    super("agenda-action", { bubbles: true, composed: true });
+  }
+}
+
 /** The calendar events happening now, and today's and tomorrow's, as a
  * card. Each links to the event, and to what it links to: those happening
  * now in a list, with their video call if they have one, and the others in
- * a "Links" menu. */
+ * a "Links" menu, beside buttons to accept or decline their invitations. */
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
@@ -104,15 +117,34 @@ export class AgendaPanel extends LitElement {
         padding: 0 var(--wa-space-s) var(--wa-space-s);
       }
 
-      a.all-day,
-      a.timed {
+      /* An event in the day lists: a link to it, then perhaps a row of its
+         Links menu and buttons to answer its invitation, beside the link as
+         links can't nest. The link covers the whole box, so clicking
+         anywhere but a button opens the event. */
+      .event {
+        position: relative;
+        border-radius: var(--wa-border-radius-s);
+      }
+
+      .event > a::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+      }
+
+      .controls wa-button {
+        position: relative;
+        z-index: 1;
+      }
+
+      .event > a {
         display: block;
         color: inherit;
         text-decoration: none;
         border-radius: var(--wa-border-radius-s);
       }
 
-      a.all-day:hover {
+      .event.all-day:hover {
         background: var(--wa-color-neutral-fill-quiet);
       }
 
@@ -127,13 +159,24 @@ export class AgendaPanel extends LitElement {
         white-space: nowrap;
       }
 
-      /* All-day events: a line each, with a dot of their colour. */
-      a.all-day {
+      /* All-day events: a line each, with a dot of their colour, then their
+         controls at the end of the line, beside the link as links can't
+         nest. */
+      .event.all-day,
+      .event.all-day > a {
         display: flex;
         align-items: center;
         gap: var(--wa-space-xs);
+      }
+
+      .event.all-day {
         padding: var(--wa-space-3xs) var(--wa-space-xs);
         font-size: var(--wa-font-size-s);
+      }
+
+      .event.all-day > a {
+        flex: 1;
+        min-width: 0;
       }
 
       .marker {
@@ -150,7 +193,7 @@ export class AgendaPanel extends LitElement {
        their colour and a light tint of it behind, then the times above
        the title. Hovering changes the tint, not the background, so the
        stripes below stay. */
-      a.timed,
+      .event.timed,
       .current {
         position: relative;
         --event-tint: color-mix(
@@ -170,7 +213,33 @@ export class AgendaPanel extends LitElement {
         color: var(--wa-color-text-quiet);
       }
 
-      a.timed:hover {
+      /* A recurring event's icon, in the top right corner: at the end of
+         the times' row, so the title keeps the whole width, or of an
+         all-day event's line. On timed events it's moved down and right
+         without changing the layout, to a quarter rem from the box's right
+         edge. */
+      .event .time {
+        display: flex;
+        justify-content: space-between;
+        gap: var(--wa-space-xs);
+      }
+
+      .recurring {
+        flex: none;
+        margin-inline-start: auto;
+        position: relative;
+        top: var(--wa-space-2xs);
+        inset-inline-start: var(--wa-space-xs);
+        font-size: var(--wa-font-size-s);
+        color: var(--wa-color-text-quiet);
+      }
+
+      /* Centred on an all-day event's line, before any controls. */
+      .event.all-day .recurring {
+        position: static;
+      }
+
+      .event.timed:hover {
         --event-tint: var(--wa-color-neutral-fill-quiet);
       }
 
@@ -209,7 +278,7 @@ export class AgendaPanel extends LitElement {
       /* Events not accepted yet have soft stripes, a little more of their
        colour over the tint, close enough to it that the text stays
        readable, or an empty dot. */
-      a.timed.tentative,
+      .event.timed.tentative,
       .current.tentative {
         --event-fill:
           repeating-linear-gradient(
@@ -256,10 +325,14 @@ export class AgendaPanel extends LitElement {
         text-decoration: underline;
       }
 
-      /* Filled with the event's colour, mixed with the card's so the text
-       stays readable in both themes. */
       .join-call {
         width: 100%;
+      }
+
+      /* Filled with the event's colour, mixed with the card's so the text
+       stays readable in both themes: Join, and the day lists' buttons. */
+      .join-call,
+      .controls wa-button {
         --wa-color-fill-loud: color-mix(
           in srgb,
           var(--event-color, var(--wa-color-neutral-border-loud)) 45%,
@@ -306,39 +379,36 @@ export class AgendaPanel extends LitElement {
         white-space: nowrap;
       }
 
-      /* The Links menu is beside the event's link, as links can't nest: a
-         link icon in the top right corner of a timed event's box, on the
-         row of its times, and at the end of an all-day event's line. */
-      .event {
-        position: relative;
-      }
-
-      /* The dropdown is display: contents, so its trigger is placed. */
-      .event > wa-dropdown > .links {
-        position: absolute;
-        top: calc(var(--wa-border-width-s) + var(--wa-space-2xs));
-        inset-inline-end: var(--wa-space-xs);
+      /* The row under the title: the Links menu's button on the left, and
+         buttons to answer the invitation on the right, small icon buttons
+         with their height and padding cut. All-day events have them at
+         the end of their line instead, side by side. */
+      .controls {
         display: flex;
-        padding: var(--wa-space-3xs);
-        font-size: var(--wa-font-size-s);
-        color: var(--wa-color-text-quiet);
+        align-items: center;
+        margin-top: var(--wa-space-3xs);
       }
 
-      .event > wa-dropdown > .links:hover {
-        color: var(--wa-color-text-normal);
-        background: var(--wa-color-neutral-fill-quiet);
+      .event.all-day > .controls {
+        flex: none;
+        gap: var(--wa-space-3xs);
+        margin-top: 0;
       }
 
-      .event:has(> a.all-day) > wa-dropdown > .links {
-        top: 50%;
-        transform: translateY(-50%);
+      .answers {
+        display: flex;
+        gap: var(--wa-space-3xs);
+        margin-inline-start: auto;
       }
 
-      /* Room for the icon, on the times' row for timed events, so their
-         titles keep the whole width. */
-      .event > a.timed.has-links .time,
-      .event > a.all-day.has-links {
-        padding-inline-end: var(--wa-space-xl);
+      .controls wa-button {
+        --wa-form-control-height: 1.5rem;
+        --wa-form-control-padding-inline: var(--wa-space-2xs);
+      }
+
+      /* A little room under a timed event's row. */
+      .event.timed > .controls {
+        margin-bottom: var(--wa-space-2xs);
       }
 
       .empty {
@@ -380,6 +450,65 @@ export class AgendaPanel extends LitElement {
           true,
         )
       : nothing;
+  }
+
+  private renderAnswer(
+    event: AgendaEvent,
+    action: AgendaAction["action"],
+    label: string,
+    icon: string,
+    id: string,
+  ) {
+    return html`<wa-button
+        id=${id}
+        class="answer"
+        variant="brand"
+        size="small"
+        @click=${() =>
+          this.dispatchEvent(new AgendaActionEvent({ action, event }))}
+      >
+        <wa-icon name=${icon} label=${label}></wa-icon>
+      </wa-button>
+      <wa-tooltip trigger="hover" for=${id} show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${label}</wa-tooltip
+      >`;
+  }
+
+  /** The row under a timed event's title, or the end of an all-day event's
+   * line, if it has links or an invitation to answer: the Links menu, then
+   * Accept for one not accepted yet, and Decline. */
+  private renderControls(event: AgendaEvent, id: string) {
+    let answerable = event.response != "none";
+    if (event.references.length == 0 && !answerable) {
+      return nothing;
+    }
+    return html`<div class="controls">
+      ${this.renderLinks(event, id)}
+      <div class="answers">
+        ${
+          isTentative(event)
+            ? this.renderAnswer(
+                event,
+                "accept",
+                "Accept",
+                "check",
+                `${id}-accept`,
+              )
+            : nothing
+        }
+        ${
+          answerable
+            ? this.renderAnswer(
+                event,
+                "decline",
+                "Decline",
+                "close",
+                `${id}-decline`,
+              )
+            : nothing
+        }
+      </div>
+    </div>`;
   }
 
   /** An event happening now, or about to. */
@@ -424,9 +553,9 @@ export class AgendaPanel extends LitElement {
 
   private renderEvent(event: AgendaEvent, day: AgendaDay, id: string) {
     let classes = [
+      "event",
       event.all_day ? "all-day" : "timed",
       isTentative(event) ? "tentative" : "",
-      event.references.length > 0 ? "has-links" : "",
     ].join(" ");
     // How long until it starts, on the day it does: one over midnight
     // still says "Until 01:00" under tomorrow.
@@ -434,26 +563,33 @@ export class AgendaPanel extends LitElement {
     let time =
       (startsOnDay ? startsIn(event, this.now) : null) ??
       timeRange(event, day.date);
-    return html`<div class="event">
+    let recurring = event.recurring
+      ? html`<wa-icon
+          class="recurring"
+          name="repeat"
+          label="Recurring event"
+        ></wa-icon>`
+      : nothing;
+    return html`<div class=${classes} style=${colorStyle(event)}>
       <a
         id=${id}
-        class=${classes}
-        style=${colorStyle(event)}
         href=${event.link ?? event.url}
         target="_blank"
         rel="noopener"
       >
         ${
           event.all_day
-            ? html`<span class="marker"></span>`
-            : html`<div class="time">${time}</div>`
+            ? html`<span class="marker"></span>
+                <div class="title">${event.title}</div>
+                ${recurring}`
+            : html`<div class="time"><span>${time}</span>${recurring}</div>
+                <div class="title">${event.title}</div>`
         }
-        <div class="title">${event.title}</div>
       </a>
       <wa-tooltip trigger="hover" for=${id} show-delay=${TEXT_TOOLTIP_DELAY}
         >${event.title}</wa-tooltip
       >
-      ${this.renderLinks(event, id)}
+      ${this.renderControls(event, id)}
     </div>`;
   }
 
@@ -514,5 +650,8 @@ function colorStyle(event: AgendaEvent): string {
 declare global {
   interface HTMLElementTagNameMap {
     "agenda-panel": AgendaPanel;
+  }
+  interface HTMLElementEventMap {
+    "agenda-action": AgendaActionEvent;
   }
 }

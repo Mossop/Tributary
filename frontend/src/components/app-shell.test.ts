@@ -73,7 +73,7 @@ import {
   mockFetch,
   withTooltip,
 } from "../test-helpers.ts";
-import type { AgendaPanel } from "./agenda-panel.ts";
+import { type AgendaPanel, AgendaActionEvent } from "./agenda-panel.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
@@ -398,6 +398,66 @@ describe("app-shell agenda", () => {
     expect(agenda(shell)).toBeNull();
     expect(shell.shadowRoot!.querySelector(".layout")).toBeNull();
     expect(shell.hasAttribute("agenda")).toBe(false);
+  });
+
+  /** Mocks the reloads after answering an invitation. */
+  function reloads(): Call[] {
+    return mockFetch({
+      "GET /api/contexts/work/items": [rest],
+      "GET /api/contexts/work/snoozed": [rest],
+      "GET /api/contexts/work/agenda": [],
+    });
+  }
+
+  it("accepts events at once", async () => {
+    let shell = await show("/c/work", [calendarSource], [event]);
+    let calls = reloads();
+    agenda(shell)!.dispatchEvent(
+      new AgendaActionEvent({ action: "accept", event }),
+    );
+    await vi.waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)).toEqual([
+      {
+        method: "PUT",
+        url: "/api/agenda/cal/e1/response",
+        body: { response: "accepted" },
+      },
+    ]);
+  });
+
+  it("asks before declining events, for a note", async () => {
+    let shell = await show("/c/work", [calendarSource], [event]);
+    let dialog = shell.shadowRoot!.querySelector("decline-dialog")!;
+    let pick = vi.spyOn(dialog, "pick");
+    let calls = reloads();
+
+    pick.mockResolvedValueOnce(null);
+    agenda(shell)!.dispatchEvent(
+      new AgendaActionEvent({ action: "decline", event }),
+    );
+    await vi.waitFor(() => expect(pick).toHaveBeenCalledWith("Meeting"));
+    pick.mockResolvedValueOnce("");
+    agenda(shell)!.dispatchEvent(
+      new AgendaActionEvent({ action: "decline", event }),
+    );
+    pick.mockResolvedValueOnce("Away");
+    agenda(shell)!.dispatchEvent(
+      new AgendaActionEvent({ action: "decline", event }),
+    );
+    await vi.waitFor(() => expect(changes(calls)).toHaveLength(2));
+    // Not when cancelled.
+    expect(changes(calls)).toEqual([
+      {
+        method: "PUT",
+        url: "/api/agenda/cal/e1/response",
+        body: { response: "declined" },
+      },
+      {
+        method: "PUT",
+        url: "/api/agenda/cal/e1/response",
+        body: { response: "declined", note: "Away" },
+      },
+    ]);
   });
 
   it("has no agenda in the snoozed view or settings", async () => {

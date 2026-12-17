@@ -5,7 +5,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{body_json, header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start_with};
@@ -284,6 +284,7 @@ async fn fetches_events_around_now() {
             "conference_url": null,
             // The user's own event.
             "response": "none",
+            "recurring": false,
             "references": [],
             "all_day": false,
             "start": "2026-01-05T09:00:00Z",
@@ -686,4 +687,170 @@ async fn fails_when_the_calendar_is_gone() {
         sources[0]["status"]["last_error"],
         "Google Calendar can't find the calendar; choose another in the source's settings"
     );
+}
+
+/// Mocks answering `event`'s invitation with exactly `body`, notifying the
+/// other guests.
+async fn mock_answer(google: &MockServer, event: &str, body: Value) {
+    Mock::given(method("PATCH"))
+        .and(path(format!("/calendar/v3/calendars/work/events/{event}")))
+        .and(header("authorization", "Bearer access-token"))
+        .and(query_param("sendUpdates", "all"))
+        .and(body_json(body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(google)
+        .await;
+}
+
+async fn answer(app: &TestApp, source: &str, event: &str, body: Value) -> (StatusCode, Value) {
+    app.request(
+        Method::PUT,
+        &format!("/api/agenda/{source}/{event}/response"),
+        Some(body),
+    )
+    .await
+}
+
+/// An event the user is invited to as `email`, among other guests.
+fn invited(id: &str, email: &str) -> Value {
+    let mut event = timed(id, "2026-01-05T09:00:00Z", "2026-01-05T10:00:00Z");
+    event["attendees"] = json!([
+        { "email": "them@example.com", "responseStatus": "accepted" },
+        { "email": email, "self": true, "responseStatus": "needsAction" },
+    ]);
+    event
+}
+
+#[tokio::test]
+async fn answers_invitations_as_the_events_own_attendee() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut not_invited = timed("mine", "2026-01-05T11:00:00Z", "2026-01-05T12:00:00Z");
+    not_invited["attendees"] =
+        json!([{ "email": "them@example.com", "responseStatus": "accepted" }]);
+    mock_events(
+        &google,
+        vec![
+            invited("accept", "me@example.com"),
+            invited("decline", "me@example.com"),
+            // In a calendar shared with the user, as another address.
+            invited("note", "team@example.com"),
+            not_invited,
+        ],
+        vec![],
+    )
+    .await;
+    let source = add_calendar_source(&app, &account, false).await;
+
+    mock_answer(
+        &google,
+        "accept",
+        json!({
+            "attendeesOmitted": true,
+            "attendees": [{ "email": "me@example.com", "responseStatus": "accepted" }],
+        }),
+    )
+    .await;
+    mock_answer(
+        &google,
+        "decline",
+        json!({
+            "attendeesOmitted": true,
+            "attendees": [{ "email": "me@example.com", "responseStatus": "declined" }],
+        }),
+    )
+    .await;
+    mock_answer(
+        &google,
+        "note",
+        json!({
+            "attendeesOmitted": true,
+            "attendees": [{
+                "email": "team@example.com",
+                "responseStatus": "declined",
+                "comment": "On holiday",
+            }],
+        }),
+    )
+    .await;
+
+    let (status, body) = answer(&app, &source, "accept", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = answer(&app, &source, "decline", json!({ "response": "declined" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = answer(
+        &app,
+        &source,
+        "note",
+        json!({ "response": "declined", "note": "On holiday" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // Not an attendee, so there's no answer to give.
+    let (status, body) = answer(&app, &source, "mine", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body, json!({ "error": "you aren't invited to this event" }));
+    let patches = google
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PATCH")
+        .count();
+    assert_eq!(patches, 3);
+}
+
+#[tokio::test]
+async fn reports_failures_to_answer() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    mock_events(&google, vec![invited("a", "me@example.com")], vec![]).await;
+    let source = add_calendar_source(&app, &account, false).await;
+    Mock::given(method("PATCH"))
+        .and(path("/calendar/v3/calendars/work/events/a"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "error": { "message": "Forbidden" },
+        })))
+        .mount(&google)
+        .await;
+
+    let (status, body) = answer(&app, &source, "a", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        body,
+        json!({ "error": "Google Calendar returned 403 Forbidden: Forbidden" })
+    );
+}
+
+#[tokio::test]
+async fn marks_occurrences_of_recurring_events() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut weekly = timed(
+        "weekly_20260105T090000Z",
+        "2026-01-05T09:00:00Z",
+        "2026-01-05T10:00:00Z",
+    );
+    weekly["recurringEventId"] = "weekly".into();
+    mock_events(
+        &google,
+        vec![
+            weekly,
+            timed("once", "2026-01-05T11:00:00Z", "2026-01-05T12:00:00Z"),
+        ],
+        vec![],
+    )
+    .await;
+    add_calendar_source(&app, &account, false).await;
+    let events = agenda(&app).await;
+    assert_eq!(events[0]["recurring"], true);
+    assert_eq!(events[1]["recurring"], false);
 }

@@ -266,6 +266,9 @@ pub struct SourceEvent {
     /// The user's answer to the invitation.
     #[serde(default)]
     pub response: EventResponse,
+    /// Whether this is an occurrence of a recurring event.
+    #[serde(default)]
+    pub recurring: bool,
     /// What the event links to, e.g. its attachments and the links in its
     /// description (see [`references`]). Unlike items', there's no
     /// reference to the event itself. Not serialized: the API sends them
@@ -429,6 +432,20 @@ pub trait Source: Send + Sync {
     async fn perform(&self, _item_id: &str, _action: &str) -> Result<(), SourceError> {
         Err(SourceError::Message(
             "this source has no quick actions".to_string(),
+        ))
+    }
+
+    /// Answers an event's invitation for the user: only
+    /// [`EventResponse::Accepted`] or [`EventResponse::Declined`], with an
+    /// optional note to the organizer. The source is refreshed afterwards.
+    async fn respond(
+        &self,
+        _event_id: &str,
+        _response: EventResponse,
+        _note: Option<&str>,
+    ) -> Result<(), SourceError> {
+        Err(SourceError::Message(
+            "this source can't answer invitations".to_string(),
         ))
     }
 
@@ -962,6 +979,7 @@ mod tests {
             color: None,
             ical_uid: None,
             conference_url: None,
+            recurring: false,
             response: EventResponse::Unanswered,
             references: Vec::new(),
             time,

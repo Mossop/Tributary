@@ -26,11 +26,14 @@ import { parseIcon } from "../icons.ts";
 import { CONTROL_TOOLTIP_DELAY, toggleTriggerTooltip } from "../tooltips.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
 import { Store, type State, itemKey } from "../store.ts";
+import type { AgendaActionEvent } from "./agenda-panel.ts";
 import "./agenda-panel.ts";
 import type { CreateItemDialog } from "./create-item-dialog.ts";
 import "./create-item-dialog.ts";
 import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
+import type { DeclineDialog } from "./decline-dialog.ts";
+import "./decline-dialog.ts";
 import type { TitleDialog } from "./title-dialog.ts";
 import "./title-dialog.ts";
 import "./group-drawer.ts";
@@ -53,6 +56,7 @@ export class AppShell extends LitElement {
   @state() private dropTarget: Section | null = null;
   @query("date-dialog") private dateDialog!: DateDialog;
   @query("title-dialog") private titleDialog!: TitleDialog;
+  @query("decline-dialog") private declineDialog!: DeclineDialog;
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
   @query("settings-page") private settingsPage!: SettingsPage;
 
@@ -400,6 +404,23 @@ export class AppShell extends LitElement {
     this.connectError = null;
     history.pushState(null, "", routeUrl(route, this.hideSwitcher));
     await this.store.navigate(route);
+  }
+
+  /** Accepts an event at once; declining asks first, for a note. */
+  private async onAgendaAction(event: AgendaActionEvent) {
+    let { action, event: agendaEvent } = event.detail;
+    if (action == "accept") {
+      await this.store.respondToEvent(agendaEvent, "accepted");
+      return;
+    }
+    let note = await this.declineDialog.pick(agendaEvent.title);
+    if (note != null) {
+      await this.store.respondToEvent(
+        agendaEvent,
+        "declined",
+        note || undefined,
+      );
+    }
   }
 
   private async onItemAction(event: ItemActionEvent) {
@@ -1042,7 +1063,10 @@ export class AppShell extends LitElement {
     </div>`;
     if (this.showsAgenda()) {
       return html`<div class="layout">
-        <agenda-panel .events=${this.state.agenda}></agenda-panel>
+        <agenda-panel
+          .events=${this.state.agenda}
+          @agenda-action=${this.onAgendaAction}
+        ></agenda-panel>
         ${cards}
       </div>`;
     }
@@ -1060,6 +1084,7 @@ export class AppShell extends LitElement {
       ${this.renderErrors()} ${this.renderBody()} ${this.renderDrawer()}
       <date-dialog></date-dialog>
       <title-dialog></title-dialog>
+      <decline-dialog></decline-dialog>
       <create-item-dialog></create-item-dialog>
     `;
   }

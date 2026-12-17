@@ -1,13 +1,15 @@
 //! A source with fixed items and events, given in its config as `items` and
 //! `events` arrays. Not offered in the settings UI; useful for tests and
-//! development.
+//! development. Answers to events' invitations are kept in memory and
+//! applied to its events, until it's rebuilt.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::{Source, SourceEntry, SourceError, SourceEvent, SourceItem, SourceType};
+use super::{EventResponse, Source, SourceEntry, SourceError, SourceEvent, SourceItem, SourceType};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct StubConfig {
@@ -30,6 +32,8 @@ pub fn source_type() -> SourceType {
 pub struct StubSource {
     items: Vec<SourceItem>,
     events: Vec<SourceEvent>,
+    /// The user's answers to events' invitations, by event id.
+    responses: Mutex<HashMap<String, EventResponse>>,
 }
 
 impl StubSource {
@@ -37,6 +41,7 @@ impl StubSource {
         Self {
             items,
             events: Vec::new(),
+            responses: Mutex::new(HashMap::new()),
         }
     }
 
@@ -54,7 +59,26 @@ impl Source for StubSource {
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
         let items = self.items.iter().cloned().map(SourceEntry::Item);
-        let events = self.events.iter().cloned().map(SourceEntry::Event);
+        let responses = self.responses.lock().unwrap().clone();
+        let events = self.events.iter().cloned().map(|mut event| {
+            if let Some(response) = responses.get(&event.id) {
+                event.response = *response;
+            }
+            SourceEntry::Event(event)
+        });
         Ok(items.chain(events).collect())
+    }
+
+    async fn respond(
+        &self,
+        event_id: &str,
+        response: EventResponse,
+        _note: Option<&str>,
+    ) -> Result<(), SourceError> {
+        self.responses
+            .lock()
+            .unwrap()
+            .insert(event_id.to_string(), response);
+        Ok(())
     }
 }

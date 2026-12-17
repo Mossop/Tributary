@@ -64,7 +64,9 @@ starts and then seeded through the API by `dev/demo.sh` with a "Demo"
 context holding one stub source of the items in `dev/demo-items.jq` and two
 of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
-merging them). Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
+merging them, some recurring, and some unanswered or tentative to try
+accepting and declining, which the stub source keeps in memory until the
+server restarts). Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 
 ### Running a build
 
@@ -211,7 +213,9 @@ registry of source types and the running sources.
 - **Agenda.** Calendar events (`agenda.rs`) aren't items: they have no
   groups, user state or dates to change. `agenda::list_events` lists a
   context's, each occurrence once (copies share an iCalendar UID and
-  start) and none the user declined.
+  start) and none the user declined. `PUT
+  /api/agenda/{source}/{event}/response` accepts or declines one through
+  `Source::respond`, then refreshes the source.
 - **Summaries** (`summaries.rs`) asks the language model for group titles
   and item text in the background, remembering results by a hash of the
   request.
@@ -264,7 +268,7 @@ pub trait Source: Send + Sync {
     fn icon(&self) -> String;
     /// The complete current list of items and events.
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError>;
-    // Optional: capabilities, google_account, perform, set_due,
+    // Optional: capabilities, google_account, perform, respond, set_due,
     // set_scheduled, rename, create.
 }
 ```
@@ -372,7 +376,8 @@ occurrence of a recurring event its own), `title`, `url` and `time`, either
 items), `color` (a CSS colour such as `#7986cb`), `ical_uid`,
 `conference_url` (where to join its video call),
 `response` (the user's answer: `Accepted`, `Tentative`, `Unanswered`,
-`Declined`, or `None` when they aren't an attendee) and `references`, what
+`Declined`, or `None` when they aren't an attendee), `recurring` (whether
+it's an occurrence of a recurring event) and `references`, what
 it links to (e.g. its attachments and the links in its description, found
 with `references::in_text` as for items), deduplicated with
 `references::push`. Unlike items', they don't start with a reference to
@@ -384,6 +389,13 @@ occurrence in several of a context's sources (the same `ical_uid` and
 start) are shown once, preferring one the user is an attendee of, so
 return declined events rather than leaving them out: declining any copy
 hides them all.
+
+Sources that can answer invitations implement `Source::respond(event_id,
+response, note)`, which is only given `EventResponse::Accepted` or
+`EventResponse::Declined` (with an optional note to the organizer, which
+the dashboard only offers when declining); the default refuses. The agenda
+offers the buttons for any event the user is an attendee of, whatever its
+source, and the dashboard refreshes the source afterwards.
 
 ### Quick actions
 

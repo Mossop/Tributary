@@ -103,6 +103,24 @@ describe("api", () => {
     expect(calls[0].url).toBe("/api/items/gh/inbox%2Ft1/actions/complete");
   });
 
+  it("answers events' invitations", async () => {
+    let calls = mockFetch();
+    let event = makeEvent(new Date(), new Date(), {
+      source_id: "cal",
+      id: "a/b",
+    });
+    await api.respondToEvent(event, "accepted");
+    await api.respondToEvent(event, "declined", "Away");
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["PUT", "/api/agenda/cal/a%2Fb/response", { response: "accepted" }],
+      [
+        "PUT",
+        "/api/agenda/cal/a%2Fb/response",
+        { response: "declined", note: "Away" },
+      ],
+    ]);
+  });
+
   it("groups items by hand", async () => {
     let calls = mockFetch();
     await api.joinGroups(makeGroup({ id: 2 }), makeGroup({ id: 5 }));

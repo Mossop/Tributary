@@ -4,6 +4,10 @@
 //!
 //! Each event refers to its attachments and to the links in its description
 //! and location, but not to its own page or its video call.
+//!
+//! The user's answer to an event's invitation can be changed, as the
+//! attendee the event marks as them, which isn't always the account's
+//! address (e.g. in a calendar shared with them).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -14,7 +18,7 @@ use chrono::{DateTime, Duration, FixedOffset, NaiveDate, SecondsFormat, Utc};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     EventResponse, EventTime, Field, FieldKind, FieldOption, Source, SourceContext, SourceEntry,
@@ -26,7 +30,8 @@ use crate::google;
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/calendar_2020q4_48dp.png";
 /// Listing calendars (`calendarList`), and the colour palette (`colors`).
 const CALENDAR_LIST_SCOPE: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
-const EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
+/// Listing events, and answering their invitations.
+const EVENTS_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
 /// Event types that aren't shown: they're more status than event.
 const HIDDEN_TYPES: &[&str] = &["workingLocation", "outOfOffice", "focusTime"];
 /// Links that join video calls, for events whose call is only linked to in
@@ -167,6 +172,9 @@ struct Event {
     color_id: Option<String>,
     #[serde(rename = "iCalUID", default)]
     ical_uid: Option<String>,
+    /// Set for occurrences of recurring events.
+    #[serde(rename = "recurringEventId", default)]
+    recurring_event_id: Option<String>,
     #[serde(rename = "eventType", default)]
     event_type: Option<String>,
     // Cancelled occurrences may have no times.
@@ -229,11 +237,21 @@ struct Attendee {
     /// Whether this attendee is the calendar's owner.
     #[serde(rename = "self", default)]
     is_self: bool,
+    #[serde(default)]
+    email: Option<String>,
     #[serde(rename = "responseStatus", default)]
     response_status: Option<String>,
 }
 
 impl Event {
+    /// The email address of the attendee who's the user, if they're one.
+    fn self_email(&self) -> Option<String> {
+        self.attendees
+            .iter()
+            .find(|attendee| attendee.is_self)
+            .and_then(|attendee| attendee.email.clone())
+    }
+
     /// The event to show, if it should be: `palette` maps colour ids to
     /// colours, and `calendar_color` is for events without one.
     fn into_event(
@@ -330,6 +348,7 @@ impl Event {
             ical_uid: self.ical_uid,
             conference_url,
             response,
+            recurring: self.recurring_event_id.is_some(),
             references: event_references,
             time,
         })
@@ -407,6 +426,30 @@ impl CalendarClient {
             .context("unexpected response from Google Calendar")
     }
 
+    async fn patch(
+        &self,
+        token: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: &Value,
+    ) -> anyhow::Result<()> {
+        let response = self
+            .http
+            .patch(format!("{}{path}", self.api_url))
+            .bearer_auth(token)
+            .query(query)
+            .json(body)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Calendar returned {status}: {message}"));
+        }
+        Ok(())
+    }
+
     /// Fetches every page of a list endpoint.
     async fn get_all<T: DeserializeOwned>(
         &self,
@@ -447,6 +490,9 @@ struct GoogleCalendarSource {
     all_day: bool,
     /// Event colours by id, fetched once as they never change.
     palette: Mutex<Option<HashMap<String, String>>>,
+    /// The email address of the attendee who's the user, by event id, from
+    /// the last fetch, to answer invitations as.
+    self_emails: Mutex<HashMap<String, String>>,
 }
 
 impl GoogleCalendarSource {
@@ -456,6 +502,7 @@ impl GoogleCalendarSource {
             calendar: config.calendar,
             all_day: config.all_day,
             palette: Mutex::new(None),
+            self_emails: Mutex::new(HashMap::new()),
         })
     }
 
@@ -501,6 +548,10 @@ impl GoogleCalendarSource {
                 ],
             )
             .await?;
+        *self.self_emails.lock().unwrap() = events
+            .iter()
+            .filter_map(|event| Some((event.id.clone(), event.self_email()?)))
+            .collect();
         Ok(events
             .into_iter()
             .filter_map(|event| {
@@ -531,5 +582,39 @@ impl Source for GoogleCalendarSource {
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))?;
         Ok(events.into_iter().map(SourceEntry::Event).collect())
+    }
+
+    /// Changes only the user's own answer: with `attendeesOmitted` the other
+    /// attendees are left as they are.
+    async fn respond(
+        &self,
+        event_id: &str,
+        response: EventResponse,
+        note: Option<&str>,
+    ) -> Result<(), SourceError> {
+        let Some(email) = self.self_emails.lock().unwrap().get(event_id).cloned() else {
+            return Err(SourceError::Message(
+                "you aren't invited to this event".to_string(),
+            ));
+        };
+        let mut attendee = json!({ "email": email, "responseStatus": response.as_str() });
+        if let (EventResponse::Declined, Some(note)) = (response, note) {
+            attendee["comment"] = json!(note);
+        }
+        let body = json!({ "attendeesOmitted": true, "attendees": [attendee] });
+        let client = &self.client;
+        let path = format!(
+            "/calendars/{}/events/{}",
+            urlencode(&self.calendar),
+            urlencode(event_id)
+        );
+        async {
+            let token = client.accounts.access_token(&client.account).await?;
+            client
+                .patch(&token, &path, &[("sendUpdates", "all")], &body)
+                .await
+        }
+        .await
+        .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 }

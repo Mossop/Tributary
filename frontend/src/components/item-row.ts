@@ -265,8 +265,8 @@ export function renderReferences(
 
 /** A "Links" badge opening a menu of `references`, which choosing one opens
  * in a new tab; as `renderReferences` shows more than `MAX_REFERENCES`.
- * With `iconOnly` the trigger is just a link icon (`.links.icon-only`),
- * styled by the caller. */
+ * With `iconOnly` the trigger is a small icon-only brand `wa-button`
+ * (`.links-button`), sized and coloured by the caller. */
 export function renderReferencesMenu(
   references: Reference[],
   onFailed: () => void,
@@ -288,9 +288,15 @@ export function renderReferencesMenu(
     >
       ${
         iconOnly
-          ? html`<button id=${id} slot="trigger" class="links icon-only">
+          ? html`<wa-button
+              id=${id}
+              slot="trigger"
+              class="links-button"
+              variant="brand"
+              size="small"
+            >
               <wa-icon name="link" label="Links"></wa-icon>
-            </button>`
+            </wa-button>`
           : html`<button id=${id} slot="trigger" class="links">
               <wa-tag size="s" variant="neutral">
                 <span class="tag-content">

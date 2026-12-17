@@ -90,6 +90,10 @@ pub fn router(workspace: AppState) -> Router {
             "/items/{source}/{item}/actions/{action}",
             post(items::perform_action),
         )
+        .route(
+            "/agenda/{source}/{event}/response",
+            put(items::respond_to_event),
+        )
         .route("/activity", post(items::activity))
         .route("/events", get(items::events))
         .fallback(|| async { ApiError::NotFound("not found".to_string()) });

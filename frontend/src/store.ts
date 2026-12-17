@@ -477,6 +477,15 @@ export class Store extends EventTarget {
     return this.mutate(api.removeFromGroup(item));
   }
 
+  /** Answers an agenda event's invitation (see `api.respondToEvent`). */
+  respondToEvent(
+    event: AgendaEvent,
+    response: "accepted" | "declined",
+    note?: string,
+  ) {
+    return this.mutate(api.respondToEvent(event, response, note));
+  }
+
   async performAction(item: Item, action: string) {
     let key = itemKey(item);
     this.update({ busy: [...this.state.busy, key] });

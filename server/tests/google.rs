@@ -19,7 +19,7 @@ const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.metadata.readonly";
 const CALENDAR_SCOPES: &str = "https://www.googleapis.com/auth/calendar.calendarlist.readonly \
-                               https://www.googleapis.com/auth/calendar.events.readonly";
+                               https://www.googleapis.com/auth/calendar.events";
 
 async fn google_app(google: &MockServer) -> TestApp {
     google_app_at(google, Some("http://dash.test")).await

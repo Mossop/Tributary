@@ -6,6 +6,9 @@
 # happening now, and work's "Planning review" have references (their
 # attachments and links); the Drive file isn't looked up, so it's named
 # "Google Drive file". "Scheduler deep dive"'s video call is on Zoom.
+# The standups, the 1:1 and "All hands" are recurring. Some are unanswered
+# or tentative (including "Team offsite", all day), to try accepting and
+# declining; the stub keeps answers until the server restarts.
 
 # Seconds the local time zone is ahead of UTC.
 def offset: (now | localtime | mktime) - (now | gmtime | mktime);
@@ -34,8 +37,10 @@ def all_day(id; title; days; color):
 
 {
   work: [
-    timed("standup"; "Team standup"; from_now(-3); from_now(-2.75); "#7986cb"; "accepted"),
-    timed("one-on-one"; "1:1 with Alice"; from_now(-1.5); from_now(-1); "#33b679"; "accepted"),
+    timed("standup"; "Team standup"; from_now(-3); from_now(-2.75); "#7986cb"; "accepted")
+      + {recurring: true},
+    timed("one-on-one"; "1:1 with Alice"; from_now(-1.5); from_now(-1); "#33b679"; "accepted")
+      + {recurring: true},
     timed("deep-dive"; "Scheduler deep dive"; from_now(-0.5); from_now(0.5); "#039be5"; "accepted")
       + {references: [
           {source: "google_drive", id: "1DemoSchedulerDesignDocument0000"},
@@ -51,16 +56,18 @@ def all_day(id; title; days; color):
     timed("interview"; "Interview: frontend engineer"; from_now(1.5); from_now(2.5); "#e67c73"; "unanswered"),
     timed("vendor"; "Vendor call"; from_now(3); from_now(3.5); "#f6bf26"; "declined"),
     timed("retro"; "Sprint retro"; from_now(4); from_now(5); "#8e24aa"; "tentative"),
-    timed("tomorrow-standup"; "Team standup"; tomorrow(9.5); tomorrow(9.75); "#7986cb"; "accepted"),
+    timed("tomorrow-standup"; "Team standup"; tomorrow(9.5); tomorrow(9.75); "#7986cb"; "accepted")
+      + {recurring: true},
     timed("design"; "Design review: agenda"; tomorrow(11); tomorrow(12); "#039be5"; "unanswered"),
     timed("lunch"; "Lunch with Bob"; tomorrow(12.5); tomorrow(13.5); null; "none"),
     all_day("release"; "Release day"; 0; "#f4511e"),
-    all_day("offsite"; "Team offsite"; 1; "#33b679")
+    all_day("offsite"; "Team offsite"; 1; "#33b679") + {response: "unanswered"}
   ],
   team: [
     # The same occurrence as work's, which the user is an attendee of.
     timed("planning"; "Planning review"; from_now(1); from_now(2); "#e67c73"; "none"),
-    timed("all-hands"; "All hands"; tomorrow(16); tomorrow(17); "#f6bf26"; "accepted"),
+    timed("all-hands"; "All hands"; tomorrow(16); tomorrow(17); "#f6bf26"; "accepted")
+      + {recurring: true},
     all_day("holiday"; "Alice on holiday"; 0; "#e67c73")
   ]
 }

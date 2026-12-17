@@ -36,6 +36,7 @@ struct EventRow {
     color: Option<String>,
     ical_uid: Option<String>,
     conference_url: Option<String>,
+    recurring: bool,
     refs: String,
     response: String,
     all_day: bool,
@@ -69,6 +70,7 @@ impl EventRow {
                 ical_uid: self.ical_uid,
                 conference_url: self.conference_url,
                 response: EventResponse::parse(&self.response).unwrap_or_default(),
+                recurring: self.recurring,
                 references: serde_json::from_str(&self.refs).unwrap_or_default(),
                 time,
             },
@@ -103,8 +105,8 @@ pub async fn replace_events(
             r#"
             INSERT OR REPLACE INTO agenda_events
                 (source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-                 start_time, end_time, start_date, end_date, conference_url, refs)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 start_time, end_time, start_date, end_date, conference_url, refs, recurring)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             "#,
         )
         .bind(source_id)
@@ -122,10 +124,22 @@ pub async fn replace_events(
         .bind(end_date)
         .bind(&event.conference_url)
         .bind(serde_json::to_string(&event.references).expect("references serialize"))
+        .bind(event.recurring)
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await
+}
+
+/// Whether a source has an event stored.
+pub async fn has_event(pool: &SqlitePool, source_id: &str, event_id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agenda_events WHERE source_id = ?1 AND event_id = ?2)",
+    )
+    .bind(source_id)
+    .bind(event_id)
+    .fetch_one(pool)
+    .await
 }
 
 /// Orders events by start, all-day events (from midnight UTC) before timed
@@ -153,7 +167,7 @@ pub async fn list_events(pool: &SqlitePool, source_ids: &[&str]) -> sqlx::Result
     let rows: Vec<EventRow> = sqlx::query_as(
         r#"
         SELECT source_id, event_id, title, url, link, color, ical_uid, response, all_day,
-               start_time, end_time, start_date, end_date, conference_url, refs
+               start_time, end_time, start_date, end_date, conference_url, refs, recurring
         FROM agenda_events
         WHERE source_id IN (SELECT value FROM json_each(?1))
         ORDER BY event_id

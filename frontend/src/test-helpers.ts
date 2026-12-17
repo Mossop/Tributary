@@ -56,6 +56,7 @@ export function makeEvent(
     ical_uid: null,
     conference_url: null,
     response: "accepted",
+    recurring: false,
     all_day: false,
     start: start.toISOString(),
     end: end.toISOString(),

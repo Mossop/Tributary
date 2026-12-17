@@ -20,7 +20,7 @@ use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::groups;
 use crate::settings;
-use crate::sources::Capabilities;
+use crate::sources::{Capabilities, EventResponse};
 
 async fn find_group(ws: &Workspace, id: i64) -> ApiResult<()> {
     if db::group_exists(&ws.pool, id).await? {
@@ -443,6 +443,51 @@ pub async fn perform_action(
     running
         .source
         .perform(&item, &action)
+        .await
+        .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    running.handle.refresh().await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ResponseBody {
+    /// `accepted` or `declined`.
+    response: String,
+    /// A note to the organizer.
+    note: Option<String>,
+}
+
+/// Answers an agenda event's invitation, then refreshes its source so the
+/// answer shows straight away.
+pub async fn respond_to_event(
+    State(ws): State<AppState>,
+    Path((source, event)): Path<(String, String)>,
+    Json(body): Json<ResponseBody>,
+) -> ApiResult<StatusCode> {
+    let response = match EventResponse::parse(&body.response) {
+        Some(response @ (EventResponse::Accepted | EventResponse::Declined)) => response,
+        _ => {
+            return Err(ApiError::BadRequest(format!(
+                "can't answer `{}`",
+                body.response
+            )));
+        }
+    };
+    find_source(&ws, &source).await?;
+    if !agenda::has_event(&ws.pool, &source, &event).await? {
+        return Err(ApiError::NotFound(format!("unknown event `{event}`")));
+    }
+    let note = body
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let running = ws
+        .running(&source)
+        .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+    running
+        .source
+        .respond(&event, response, note)
         .await
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
     running.handle.refresh().await;

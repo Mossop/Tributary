@@ -247,6 +247,46 @@ describe("Store", () => {
     ]);
   });
 
+  it("answers events' invitations, then reloads", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes();
+    await store.respondToEvent(
+      makeEvent(new Date(), new Date(), { source_id: "cal", id: "e1" }),
+      "declined",
+      "Away",
+    );
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      [
+        "PUT",
+        "/api/agenda/cal/e1/response",
+        { response: "declined", note: "Away" },
+      ],
+      ["GET", "/api/contexts/work/items", undefined],
+      ["GET", "/api/contexts/work/snoozed", undefined],
+      ["GET", "/api/contexts/work/agenda", undefined],
+    ]);
+  });
+
+  it("reports failures to answer invitations", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes({
+      "PUT /api/agenda/cal/e1/response": new Response(
+        JSON.stringify({ error: "you aren't invited to this event" }),
+        { status: 502 },
+      ),
+    });
+    await store.respondToEvent(
+      makeEvent(new Date(), new Date(), { source_id: "cal", id: "e1" }),
+      "accepted",
+    );
+    expect(store.state.error).toBe("you aren't invited to this event");
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "PUT /api/agenda/cal/e1/response",
+    ]);
+  });
+
   it("hides kinds in the current context", async () => {
     routes();
     await store.start(work);

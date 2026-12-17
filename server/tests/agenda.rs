@@ -22,6 +22,7 @@ fn event(id: &str, hour: i64) -> SourceEvent {
         color: None,
         ical_uid: None,
         conference_url: None,
+        recurring: false,
         response: EventResponse::None,
         references: Vec::new(),
         time: EventTime::Timed {
@@ -110,6 +111,7 @@ async fn lists_a_contexts_events_by_start() {
             "ical_uid": null,
             "conference_url": null,
             "response": "none",
+            "recurring": false,
             "references": [],
             "all_day": true,
             "start": "2026-01-05",
@@ -334,4 +336,130 @@ async fn unknown_contexts_have_no_agenda() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body, json!({ "error": "unknown context `nope`" }));
+}
+
+async fn respond(app: &TestApp, source: &str, event: &str, body: Value) -> (StatusCode, Value) {
+    app.request(
+        Method::PUT,
+        &format!("/api/agenda/{source}/{event}/response"),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn stores_whether_events_recur() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.source("a").set_events(vec![
+        SourceEvent {
+            recurring: true,
+            ..event("weekly", 9)
+        },
+        event("once", 10),
+    ]);
+    app.refresh("default").await;
+    let events = agenda(&app, "default").await;
+    assert_eq!(events[0]["recurring"], true);
+    assert_eq!(events[1]["recurring"], false);
+}
+
+#[tokio::test]
+async fn answers_invitations() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a").set_events(vec![
+        copy("one", "one@x", 9, EventResponse::Unanswered),
+        copy("two", "two@x", 10, EventResponse::Tentative),
+        copy("three", "three@x", 11, EventResponse::Accepted),
+    ]);
+    app.refresh("default").await;
+
+    let (status, body) = respond(&app, &a, "one", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // Refreshed, so the answer shows straight away.
+    assert_eq!(agenda(&app, "default").await[0]["response"], "accepted");
+
+    let (status, _) = respond(
+        &app,
+        &a,
+        "two",
+        json!({ "response": "declined", "note": "  Away  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // A blank note is no note.
+    let (status, _) = respond(
+        &app,
+        &a,
+        "three",
+        json!({ "response": "declined", "note": " " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert_eq!(
+        app.source("a").responses(),
+        [
+            ("one".to_string(), EventResponse::Accepted, None),
+            (
+                "two".to_string(),
+                EventResponse::Declined,
+                Some("Away".to_string())
+            ),
+            ("three".to_string(), EventResponse::Declined, None),
+        ]
+    );
+    // Declined events aren't listed.
+    assert_eq!(agenda_ids(&app, "default").await, ["a/one"]);
+}
+
+#[tokio::test]
+async fn answers_the_kept_copy_of_a_merged_event() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.source("a")
+        .set_events(vec![copy("review", "review@x", 9, EventResponse::None)]);
+    app.source("b").set_events(vec![copy(
+        "review-b",
+        "review@x",
+        9,
+        EventResponse::Unanswered,
+    )]);
+    app.refresh("default").await;
+
+    let events = agenda(&app, "default").await;
+    let (source, id) = (
+        events[0]["source_id"].as_str().unwrap(),
+        events[0]["id"].as_str().unwrap(),
+    );
+    let (status, _) = respond(&app, source, id, json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        app.source("b").responses(),
+        [("review-b".to_string(), EventResponse::Accepted, None)]
+    );
+    assert!(app.source("a").responses().is_empty());
+    assert_eq!(agenda(&app, "default").await[0]["response"], "accepted");
+}
+
+#[tokio::test]
+async fn refuses_bad_answers() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![copy("one", "one@x", 9, EventResponse::Unanswered)]);
+    app.refresh("default").await;
+
+    for response in ["tentative", "unanswered", "none", "maybe"] {
+        let (status, _) = respond(&app, &a, "one", json!({ "response": response })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    }
+    let (status, body) = respond(&app, &a, "nope", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({ "error": "unknown event `nope`" }));
+    let (status, _) = respond(&app, "nope", "one", json!({ "response": "accepted" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(app.source("a").responses().is_empty());
 }

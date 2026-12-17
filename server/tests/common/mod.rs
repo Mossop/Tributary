@@ -17,8 +17,8 @@ use tower::ServiceExt;
 
 use tributary::config::Config;
 use tributary::sources::{
-    Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceEntry, SourceError,
-    SourceEvent, SourceItem, SourceType,
+    EventResponse, Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceEntry,
+    SourceError, SourceEvent, SourceItem, SourceType,
 };
 use tributary::{Workspace, api, db};
 
@@ -31,6 +31,8 @@ pub struct TestSource {
     /// `(item, action)` for each quick action performed.
     performed: Mutex<Vec<(String, String)>>,
     perform_error: Mutex<Option<String>>,
+    /// `(event, response, note)` for each invitation answered.
+    responses: Mutex<Vec<(String, EventResponse, Option<String>)>>,
 }
 
 impl TestSource {
@@ -41,6 +43,7 @@ impl TestSource {
             fetches: AtomicUsize::new(0),
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
+            responses: Mutex::new(Vec::new()),
         })
     }
 
@@ -62,6 +65,10 @@ impl TestSource {
 
     pub fn performed(&self) -> Vec<(String, String)> {
         self.performed.lock().unwrap().clone()
+    }
+
+    pub fn responses(&self) -> Vec<(String, EventResponse, Option<String>)> {
+        self.responses.lock().unwrap().clone()
     }
 
     pub fn set_perform_error(&self, error: &str) {
@@ -102,6 +109,26 @@ impl Source for TestSource {
             .push((item_id.to_string(), action.to_string()));
         if let Ok(items) = &mut *self.result.lock().unwrap() {
             items.retain(|item| item.id != item_id);
+        }
+        Ok(())
+    }
+
+    /// Records the answer and applies it to the event.
+    async fn respond(
+        &self,
+        event_id: &str,
+        response: EventResponse,
+        note: Option<&str>,
+    ) -> Result<(), SourceError> {
+        self.responses.lock().unwrap().push((
+            event_id.to_string(),
+            response,
+            note.map(str::to_string),
+        ));
+        for event in &mut *self.events.lock().unwrap() {
+            if event.id == event_id {
+                event.response = response;
+            }
         }
         Ok(())
     }

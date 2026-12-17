@@ -24,7 +24,7 @@ vi.mock(
 
 import type { AgendaEvent, Reference } from "../api.ts";
 import { makeAllDayEvent, makeEvent, tooltipText } from "../test-helpers.ts";
-import type { AgendaPanel } from "./agenda-panel.ts";
+import { type AgendaActionEvent, type AgendaPanel } from "./agenda-panel.ts";
 import "./agenda-panel.ts";
 
 /** Wednesday 14 January 2026, at `hour` local time (may be past 24). */
@@ -41,11 +41,14 @@ async function render(events: AgendaEvent[], now = at(12)) {
   return panel.shadowRoot!;
 }
 
+/** The Today and Tomorrow events, in order. */
+function boxes(root: ShadowRoot): HTMLElement[] {
+  return [...root.querySelectorAll<HTMLElement>(".day .event")];
+}
+
 /** The Today and Tomorrow events' links, in order. */
 function links(root: ShadowRoot): HTMLAnchorElement[] {
-  return [
-    ...root.querySelectorAll<HTMLAnchorElement>(".day a:is(.all-day, .timed)"),
-  ];
+  return [...root.querySelectorAll<HTMLAnchorElement>(".day .event > a")];
 }
 
 /** The events happening now. */
@@ -75,7 +78,12 @@ const REFERENCES: Reference[] = [
 function expectLinksMenu(parent: HTMLElement) {
   let menu = parent.querySelector("wa-dropdown")!;
   let trigger = menu.querySelector("[slot=trigger]")!;
-  // Just a link icon, so it fits beside the times.
+  // A small button of just a link icon.
+  expect(trigger.tagName).toBe("WA-BUTTON");
+  expect(trigger.getAttribute("size")).toBe("small");
+  // Coloured like the event, as Join is.
+  expect(trigger.getAttribute("variant")).toBe("brand");
+  expect(trigger.hasAttribute("appearance")).toBe(false);
   expect(trigger.textContent!.trim()).toBe("");
   expect(
     [...trigger.querySelectorAll("wa-icon")].map((i) => [
@@ -144,11 +152,11 @@ describe("agenda-panel", () => {
       makeEvent(at(13), at(14), { title: "Timed" }),
       makeAllDayEvent("2026-01-14", "2026-01-15", { title: "Holiday" }),
     ]);
-    let [allDay, timed] = links(root);
+    let [allDay, timed] = boxes(root);
     expect(allDay.classList).toContain("all-day");
-    expect(allDay.querySelector(".title")!.textContent).toBe("Holiday");
+    expect(allDay.querySelector("a .title")!.textContent).toBe("Holiday");
     expect(allDay.querySelector(".time")).toBeNull();
-    expect(allDay.querySelector(".marker")).not.toBeNull();
+    expect(allDay.querySelector("a .marker")).not.toBeNull();
     expect(timed.classList).toContain("timed");
   });
 
@@ -351,7 +359,7 @@ describe("agenda-panel", () => {
     expect(
       current(root2).map((e) => e.classList.contains("tentative")),
     ).toEqual([true, false]);
-    expect(links(root).map((a) => a.classList.contains("tentative"))).toEqual([
+    expect(boxes(root).map((e) => e.classList.contains("tentative"))).toEqual([
       false,
       true,
       true,
@@ -364,9 +372,133 @@ describe("agenda-panel", () => {
       makeEvent(at(13), at(14), { color: "#9fe1e7" }),
       makeEvent(at(14), at(15), { id: "e2" }),
     ]);
-    let [coloured, plain] = links(root);
+    let [coloured, plain] = boxes(root);
     expect(coloured.style.getPropertyValue("--event-color")).toBe("#9fe1e7");
     // The stylesheet's neutral colour instead.
     expect(plain.style.getPropertyValue("--event-color")).toBe("");
+  });
+
+  /** The labels of an event's answer buttons. */
+  function answers(event: HTMLElement): string[] {
+    return [...event.querySelectorAll(".answer wa-icon")].map((i) =>
+      i.getAttribute("label")!,
+    );
+  }
+
+  it("offers to accept or decline invitations not declined", async () => {
+    let root = await render(
+      (["accepted", "tentative", "unanswered", "none"] as const).map(
+        (response, i) =>
+          makeEvent(at(13 + i), at(14 + i), { id: `e${i}`, response }),
+      ),
+    );
+    let events = boxes(root);
+    expect(events.map(answers)).toEqual([
+      ["Decline"],
+      ["Accept", "Decline"],
+      ["Accept", "Decline"],
+      [],
+    ]);
+    // Without links or an invitation to answer, there's no row.
+    expect(events.map((e) => e.querySelector(".controls") != null)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    let [accept, decline] = events[1].querySelectorAll<HTMLElement>(".answer");
+    for (let button of [accept, decline]) {
+      expect(button.tagName).toBe("WA-BUTTON");
+      expect(button.getAttribute("size")).toBe("small");
+      expect(button.getAttribute("variant")).toBe("brand");
+      expect(button.hasAttribute("appearance")).toBe(false);
+    }
+    expect(tooltipText(accept)).toBe("Accept");
+    expect(tooltipText(decline)).toBe("Decline");
+    expect(accept.querySelector("wa-icon")!.getAttribute("name")).toBe("check");
+    expect(decline.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "close",
+    );
+    // Beside the event's link, as links can't nest.
+    expect(events[1].querySelector("a .answer")).toBeNull();
+  });
+
+  it("puts the Links menu before the answers", async () => {
+    let root = await render([
+      makeEvent(at(13), at(14), { references: REFERENCES }),
+      makeEvent(at(14), at(15), {
+        id: "e2",
+        response: "none",
+        references: REFERENCES,
+      }),
+      makeAllDayEvent("2026-01-14", "2026-01-15", {
+        id: "e3",
+        response: "unanswered",
+        recurring: true,
+        references: REFERENCES,
+      }),
+    ]);
+    let [allDay, timed, notInvited] = boxes(root);
+    let row = timed.querySelector(".controls")!;
+    expect(row.firstElementChild!.tagName).toBe("WA-DROPDOWN");
+    expect(row.lastElementChild!.className).toBe("answers");
+    expect(answers(notInvited)).toEqual([]);
+    expect(notInvited.querySelector(".controls wa-dropdown")).not.toBeNull();
+    // All-day events have them at the end of their line: the dot, title
+    // and recurring icon in the link, then the controls beside it.
+    expect(answers(allDay)).toEqual(["Accept", "Decline"]);
+    let link = allDay.querySelector(":scope > a")!;
+    expect([...link.children].map((c) => c.className)).toEqual([
+      "marker",
+      "title",
+      "recurring",
+    ]);
+    let controls = allDay.lastElementChild!;
+    expect(controls.className).toBe("controls");
+    expect(controls.firstElementChild!.tagName).toBe("WA-DROPDOWN");
+    expect(controls.querySelector("a")).toBeNull();
+  });
+
+  it("fires an agenda-action when an answer is picked", async () => {
+    let event = makeEvent(at(13), at(14), { response: "unanswered" });
+    let root = await render([event]);
+    let picked: AgendaActionEvent[] = [];
+    document.body.addEventListener("agenda-action", (e) => picked.push(e));
+    for (let button of root.querySelectorAll<HTMLElement>(".answer")) {
+      button.click();
+    }
+    expect(picked.map((e) => e.detail)).toEqual([
+      { action: "accept", event },
+      { action: "decline", event },
+    ]);
+  });
+
+  it("marks recurring events", async () => {
+    let root = await render([
+      makeEvent(at(13), at(14), { recurring: true }),
+      makeEvent(at(14), at(15), { id: "e2" }),
+      makeAllDayEvent("2026-01-14", "2026-01-15", {
+        id: "e3",
+        recurring: true,
+      }),
+    ]);
+    let [allDay, recurring, once] = boxes(root);
+    let icon = recurring.querySelector(".recurring")!;
+    expect(icon.getAttribute("name")).toBe("repeat");
+    expect(icon.getAttribute("label")).toBe("Recurring event");
+    // On the times' row, so the title keeps the whole width.
+    expect(icon.parentElement!.className).toBe("time");
+    expect(once.querySelector(".recurring")).toBeNull();
+    expect(allDay.querySelector("a > .recurring")).not.toBeNull();
+  });
+
+  it("doesn't offer answers or mark recurring events happening now", async () => {
+    let root = await render([
+      makeEvent(at(11), at(13), { response: "unanswered", recurring: true }),
+    ]);
+    let [event] = current(root);
+    expect(event.querySelector(".answer")).toBeNull();
+    expect(event.querySelector(".controls")).toBeNull();
+    expect(event.querySelector(".recurring")).toBeNull();
   });
 });

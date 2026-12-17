@@ -186,7 +186,8 @@ client of your own:
    apply.
 2. Configure the OAuth consent screen. Choose the user type with the
    7-day limit below in mind; while an External app is in testing, add
-   yourself as a test user.
+   yourself as a test user. If you list the app's scopes there, include
+   those below, such as `calendar.events`.
 3. Create an OAuth client ID of type "Web application" with the authorised
    redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
@@ -208,15 +209,18 @@ Then use "Add account" → Google on the Accounts tab of settings.
 Every account is asked for the access all of the Google source types need:
 read and write access to Google Tasks, read-only access to the list of
 calendars (`calendar.calendarlist.readonly`, which also covers Google's
-event colours) and to their events (`calendar.events.readonly`) for Google
-Calendar, `gmail.modify` for Gmail (which Google treats as a restricted
+event colours) and access to their events (`calendar.events`, to list them
+and to accept and decline invitations) for Google Calendar, `gmail.modify` for Gmail (which Google treats as a restricted
 scope) and `drive.metadata.readonly`, to name the Docs, Sheets and other
 Drive files that items link to. If an account's access is revoked or
 expires, or a later version of Tributary needs more access, the account is
 marked as needing reconnecting. Google Calendar's access was added after
 the other sources', so after upgrading to a version with it every Google
 account needs connecting again, whether or not it's used for a
-calendar.
+calendar. Likewise accepting and declining invitations from the agenda
+needed `calendar.events` in place of `calendar.events.readonly`, so after
+upgrading to a version with it every Google account needs reconnecting
+again.
 
 #### Staying connected past 7 days
 
@@ -298,7 +302,12 @@ and the source has no default due date.
   and focus time entries, and all-day events unless they're asked for.
 - Each event has your answer to its invitation: accepted, tentative,
   unanswered, declined, or none when you aren't a guest (such as your own
-  event without guests).
+  event without guests). You can accept or decline it from the agenda,
+  which changes only your own answer, as the guest the event lists as you
+  (in a calendar shared with you that may not be the account's address),
+  and tells the organizer and other guests, as Google Calendar does. A
+  note given when declining goes with your answer.
+- Occurrences of recurring events are marked as such.
 - Events are coloured with their own colour, else their calendar's.
 - An event with a video call attached (Google Meet, or one added by an
   add-on such as Zoom's) has a Join button while it's in the agenda's Now
@@ -465,10 +474,19 @@ how long until it does ("In 45 minutes") instead of its times. Events are
 hidden once they're over.
 Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
-Google Calendar. An event linking to anything (documents, bugs and other
-pages linked from it) has a link icon in its corner, opening a menu of
-them; events happening now list them instead. A day without events says "Nothing scheduled", or for
-today, once its events are over, "Nothing else today".
+Google Calendar. An occurrence of a recurring event has a repeat icon in
+its top right corner. Under a timed event's title, or at the end of an
+all-day event's line, are its controls, when it has any, in the event's
+colour: first a small link button, if it links to anything (documents,
+bugs and other pages linked from it), opening a menu of them; then (on
+the right, for timed events) small buttons to accept (for an invitation you haven't answered or
+answered as tentative) and decline (for one you haven't declined). Events
+you aren't a guest of have no buttons. Accepting happens at once;
+declining asks first, with an optional note for the organizer, and the
+event then disappears from the agenda. Events happening now list their
+links instead, and have no buttons or repeat icon. A day without events
+says "Nothing scheduled", or for today, once its events are over,
+"Nothing else today".
 
 Above today, a "Now" section shows the events happening now, from five
 minutes before each starts until it ends, instead of under Today or

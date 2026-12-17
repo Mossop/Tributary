@@ -213,6 +213,7 @@ fn event(id: &str) -> SourceEvent {
         color: None,
         ical_uid: None,
         conference_url: None,
+        recurring: false,
         response: EventResponse::Accepted,
         references: Vec::new(),
         time: EventTime::Timed {
