@@ -504,8 +504,8 @@ says "Nothing scheduled", or for today, once its events are over,
 
 Above today, a "Now" section shows the events happening now, from five
 minutes before each starts until it ends, instead of under Today or
-Tomorrow. Each has a pulsing dot of its colour, its title in larger
-type, how long until it starts ("In 3 minutes") or how long it has left
+Tomorrow. Each has, once it has started, a pulsing dot of its colour,
+its title in larger type, how long until it starts ("In 3 minutes") or how long it has left
 ("23 min left"), a Join button for its video call if it has one, and links
 to what it's about (documents, bugs and other pages linked from it), one
 per line. In its last five minutes an event gives way to any other

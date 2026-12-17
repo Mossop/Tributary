@@ -245,8 +245,8 @@ export class AgendaPanel extends LitElement {
         --event-tint: var(--wa-color-neutral-fill-quiet);
       }
 
-      /* A dot of the event's colour in the corner, its colour gently fading
-       and returning. */
+      /* A dot of the event's colour in the corner of one that has started,
+       its colour gently fading and returning. */
       .now {
         position: absolute;
         top: var(--wa-space-xs);
@@ -515,7 +515,11 @@ export class AgendaPanel extends LitElement {
   private renderCurrent(event: AgendaEvent, id: string) {
     let classes = ["current", isTentative(event) ? "tentative" : ""].join(" ");
     return html`<div class=${classes} style=${colorStyle(event)}>
-      <span class="now"></span>
+      ${
+        Date.parse(event.start) <= this.now.getTime()
+          ? html`<span class="now"></span>`
+          : nothing
+      }
       <a
         id=${id}
         class="current-title"

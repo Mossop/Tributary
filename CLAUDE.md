@@ -769,7 +769,8 @@ Remove what a change makes untrue as well as adding what's new.
   events have a light tint of it behind them (`--event-tint`, 12% of the
   colour over the card), so text stays readable in both themes. Events
   in the Now section are the same box (`.current`, a `div`, sharing the
-  timed events' CSS) with a dot of their colour, the size of all-day
+  timed events' CSS) with, once they've started (not in the five minutes
+  before), a dot of their colour, the size of all-day
   events', in its top right corner (`.now`), which fades and returns
   (its size is fixed) unless the user prefers reduced motion; then the
   title (`.current-title`, a link to `link ?? url`, semibold, a size up,

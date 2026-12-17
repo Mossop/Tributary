@@ -229,7 +229,8 @@ describe("agenda-panel", () => {
   it("shows events about to start as happening now", async () => {
     let root = await render([makeEvent(at(12, 3), at(13))]);
     let [event] = current(root);
-    expect(event.querySelector(".now")).not.toBeNull();
+    // Not in progress yet, so no indicator.
+    expect(event.querySelector(".now")).toBeNull();
     expect(event.querySelector(".time")!.textContent).toBe("In 3 minutes");
     expect(links(root)).toEqual([]);
   });
