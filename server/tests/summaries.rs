@@ -413,7 +413,9 @@ async fn links_are_labelled_from_their_text() {
     let agenda = app.get("/api/contexts/work/agenda").await;
     assert_eq!(agenda[0]["references"][0]["label"], "Kickoff slides");
     // Events first, and each link once, by the text around where it's
-    // first written.
+    // first written. They're asked about one at a time, so the last may
+    // not have been yet.
+    eventually(async || asked_links(&llm).await.len() >= 4).await;
     assert_eq!(
         asked_links(&llm).await,
         [
