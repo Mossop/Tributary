@@ -17,8 +17,8 @@ use tower::ServiceExt;
 
 use tributary::config::Config;
 use tributary::sources::{
-    EventResponse, Field, FieldKind, ItemKind, QuickAction, Registry, Source, SourceEntry,
-    SourceError, SourceEvent, SourceItem, SourceJob, SourceType,
+    Capabilities, EventResponse, Field, FieldKind, ItemKind, QuickAction, Registry, Source,
+    SourceEntry, SourceError, SourceEvent, SourceItem, SourceJob, SourceType,
 };
 use tributary::{Workspace, api, db};
 
@@ -41,6 +41,9 @@ pub struct TestSource {
     perform_error: Mutex<Option<String>>,
     /// `(event, response, note)` for each invitation answered.
     responses: Mutex<Vec<(String, EventResponse, Option<String>)>>,
+    /// `(item, date)` for each due or scheduled date changed.
+    dates_set: Mutex<Vec<(String, Option<NaiveDate>)>>,
+    date_error: Mutex<Option<String>>,
 }
 
 impl TestSource {
@@ -56,6 +59,8 @@ impl TestSource {
             performed: Mutex::new(Vec::new()),
             perform_error: Mutex::new(None),
             responses: Mutex::new(Vec::new()),
+            dates_set: Mutex::new(Vec::new()),
+            date_error: Mutex::new(None),
         })
     }
 
@@ -104,6 +109,39 @@ impl TestSource {
 
     pub fn set_perform_error(&self, error: &str) {
         *self.perform_error.lock().unwrap() = Some(error.to_string());
+    }
+
+    /// The due and scheduled dates changed, in order (only for `test-dates`
+    /// sources, whose type can).
+    pub fn dates_set(&self) -> Vec<(String, Option<NaiveDate>)> {
+        self.dates_set.lock().unwrap().clone()
+    }
+
+    pub fn set_date_error(&self, error: &str) {
+        *self.date_error.lock().unwrap() = Some(error.to_string());
+    }
+
+    /// Records a due or scheduled date change and applies it to the item,
+    /// or fails if told to.
+    fn set_date(
+        &self,
+        item_id: &str,
+        date: Option<NaiveDate>,
+        field: fn(&mut SourceItem) -> &mut Option<NaiveDate>,
+    ) -> Result<(), SourceError> {
+        if let Some(error) = self.date_error.lock().unwrap().clone() {
+            return Err(SourceError::Message(error));
+        }
+        self.dates_set
+            .lock()
+            .unwrap()
+            .push((item_id.to_string(), date));
+        if let Ok(items) = &mut *self.result.lock().unwrap() {
+            for item in items.iter_mut().filter(|item| item.id == item_id) {
+                *field(item) = date;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -173,6 +211,19 @@ impl Source for TestSource {
         }
         Ok(())
     }
+
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
+        self.set_date(item_id, due, |item| &mut item.due)
+    }
+
+    async fn set_scheduled(
+        &self,
+        item_id: &str,
+        scheduled: Option<NaiveDate>,
+    ) -> Result<bool, SourceError> {
+        self.set_date(item_id, scheduled, |item| &mut item.scheduled)
+            .map(|()| true)
+    }
 }
 
 pub fn time(day: u32) -> DateTime<Utc> {
@@ -220,7 +271,8 @@ pub fn item_with_action(id: &str, modified: u32) -> SourceItem {
 
 type TestSources = Arc<Mutex<HashMap<String, Arc<TestSource>>>>;
 
-/// A source type (`test`, or `test-events` for an unlisted events-only one) whose
+/// A source type (`test`, `test-events` for an unlisted events-only one, or
+/// `test-dates` for an unlisted one that can edit due and scheduled dates) whose
 /// config is `{ "key": "<name>" }`, plus an optional, unused `password`
 /// secret. Each key gets its own [`TestSource`], shared between builds (and
 /// both types) so tests can control it.
@@ -311,6 +363,11 @@ async fn start_with_sources(
             .events_only()
             .unlisted(),
     );
+    registry.register(
+        test_source_type("test-dates", "Test dates", test_sources.clone())
+            .with_capabilities(Capabilities::EDIT_DUE | Capabilities::EDIT_SCHEDULED)
+            .unlisted(),
+    );
 
     let workspace = Workspace::start(config, pool.clone(), registry)
         .await
@@ -376,6 +433,12 @@ impl TestApp {
     /// Adds an events-only test source in `context`, returning its id.
     pub async fn add_events_source(&self, key: &str, context: &str) -> String {
         self.add_source_of_type("test-events", key, context).await
+    }
+
+    /// Adds a test source in `context` whose type can edit due and scheduled
+    /// dates, returning its id.
+    pub async fn add_dates_source(&self, key: &str, context: &str) -> String {
+        self.add_source_of_type("test-dates", key, context).await
     }
 
     async fn add_source_of_type(&self, kind: &str, key: &str, context: &str) -> String {

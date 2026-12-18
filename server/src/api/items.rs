@@ -14,7 +14,6 @@ use tokio_stream::wrappers::BroadcastStream;
 use tracing::info;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
-use crate::Workspace;
 use crate::agenda::{self, AgendaEvent};
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
@@ -22,6 +21,7 @@ use crate::groups;
 use crate::jobs::{self, Job, Snooze};
 use crate::settings;
 use crate::sources::{Capabilities, EventResponse};
+use crate::{RunningSource, Workspace};
 
 fn unknown_group(id: i64) -> ApiError {
     ApiError::NotFound(format!("unknown group `{id}`"))
@@ -207,6 +207,29 @@ pub async fn unsnooze_group(
     Ok(state_changed(&ws, group))
 }
 
+/// The running source of each of a group's items, found before any is
+/// changed so that one that isn't running leaves them all as they were.
+fn running_sources(ws: &Workspace, items: &[(String, String)]) -> ApiResult<Vec<RunningSource>> {
+    items
+        .iter()
+        .map(|(source, _)| {
+            ws.running(source)
+                .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))
+        })
+        .collect()
+}
+
+/// Refreshes the sources whose items' dates were changed, so the dashboard
+/// shows what they hold. When a later source refuses a change this still
+/// happens for the earlier ones, whose services keep the new date.
+async fn refresh_sources(ws: &Workspace, sources: &[String]) {
+    for source in sources {
+        if let Some(running) = ws.running(source) {
+            running.handle.refresh().await;
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct DueBody {
     /// The date, `YYYY-MM-DD`. Null removes the due date of the group's
@@ -218,7 +241,8 @@ pub struct DueBody {
 /// edit due dates are changed themselves. If every item was, the group
 /// tracks its items' dates; otherwise it gets the date (or none) as an
 /// override, which every current item's own date is ignored for (see
-/// [`db::set_due_override`]).
+/// [`db::set_due_override`]). If a source fails to change its item, those
+/// already changed keep the date and the override is left as it was.
 pub async fn set_due(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
@@ -236,16 +260,13 @@ pub async fn set_due(
             others = true;
         }
     }
+    let running = running_sources(&ws, &editable)?;
     let mut refresh = Vec::new();
-    for (source, item) in &editable {
-        let running = ws
-            .running(source)
-            .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
-        running
-            .source
-            .set_due(item, body.due)
-            .await
-            .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    for ((source, item), running) in editable.iter().zip(running) {
+        if let Err(error) = running.source.set_due(item, body.due).await {
+            refresh_sources(&ws, &refresh).await;
+            return Err(ApiError::Upstream(error.to_string()));
+        }
         if !refresh.contains(source) {
             refresh.push(source.clone());
         }
@@ -258,11 +279,7 @@ pub async fn set_due(
     info!(group, due = ?body.due, stored_by = ?editable, kept = ?due_override,
         "user set the group's due date");
     let written = db::set_due_override(&ws.pool, group, due_override).await?;
-    for source in refresh {
-        if let Some(running) = ws.running(&source) {
-            running.handle.refresh().await;
-        }
-    }
+    refresh_sources(&ws, &refresh).await;
     found(written, group)?;
     Ok(state_changed(&ws, group))
 }
@@ -296,16 +313,16 @@ pub async fn set_scheduled(
             others = true;
         }
     }
+    let running = running_sources(&ws, &editable)?;
     let mut refresh = Vec::new();
-    for (source, item) in &editable {
-        let running = ws
-            .running(source)
-            .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
-        let stored = running
-            .source
-            .set_scheduled(item, body.scheduled)
-            .await
-            .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    for ((source, item), running) in editable.iter().zip(running) {
+        let stored = match running.source.set_scheduled(item, body.scheduled).await {
+            Ok(stored) => stored,
+            Err(error) => {
+                refresh_sources(&ws, &refresh).await;
+                return Err(ApiError::Upstream(error.to_string()));
+            }
+        };
         if stored {
             if !refresh.contains(source) {
                 refresh.push(source.clone());
@@ -320,11 +337,7 @@ pub async fn set_scheduled(
     info!(group, scheduled = ?body.scheduled, asked = ?editable, kept = ?scheduled_override,
         "user set the group's scheduled date");
     let written = db::set_scheduled_override(&ws.pool, group, scheduled_override).await?;
-    for source in refresh {
-        if let Some(running) = ws.running(&source) {
-            running.handle.refresh().await;
-        }
-    }
+    refresh_sources(&ws, &refresh).await;
     found(written, group)?;
     Ok(state_changed(&ws, group))
 }

@@ -11,7 +11,7 @@ use serde_json::json;
 use tower::ServiceExt;
 use tributary::sources::{bugzilla, phabricator, references};
 
-use common::{TestApp, item, item_with_action, start, start_with, time};
+use common::{TestApp, date, item, item_with_action, start, start_with, time};
 
 /// Context `work` with sources `a` and `b`.
 async fn setup() -> TestApp {
@@ -544,6 +544,109 @@ async fn scheduled_override() {
     let groups = app.get("/api/contexts/work/items").await;
     assert!(groups[0]["scheduled"].is_null());
     assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
+}
+
+/// An app whose `work` context has two sources that can edit dates, with an
+/// item each (`1` and `2`) joined in one group. Returns their keys in the
+/// order the group's items are changed in.
+async fn setup_dates() -> (TestApp, &'static str, &'static str) {
+    let app = start().await;
+    app.add_context("work").await;
+    let a = app.add_dates_source("a", "work").await;
+    let b = app.add_dates_source("b", "work").await;
+    let (first, second) = if a < b { ("a", "b") } else { ("b", "a") };
+    app.source(first).set_items(vec![item("1", 1, None)]);
+    app.source(second).set_items(vec![item("2", 1, None)]);
+    app.refresh("work").await;
+    let group = app.group(&app.id(first), "1").await;
+    let other = app.group(&app.id(second), "2").await;
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{group}/join"),
+            Some(json!({ "group": other })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    (app, first, second)
+}
+
+#[tokio::test]
+async fn dates_change_nothing_unless_every_source_runs() {
+    let (app, first, second) = setup_dates().await;
+    let path = group_path(&app, first, "1", "due").await;
+    app.workspace.stop(&app.id(second));
+
+    let (status, body) = app
+        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(app.source(first).dates_set().is_empty());
+
+    let path = group_path(&app, first, "1", "scheduled").await;
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &path,
+            Some(json!({ "scheduled": "2026-01-05" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(app.source(first).dates_set().is_empty());
+}
+
+#[tokio::test]
+async fn due_date_a_source_refuses_shows_those_changed() {
+    let (app, first, second) = setup_dates().await;
+    app.source(second).set_date_error("refused");
+    let path = group_path(&app, first, "1", "due").await;
+    let fetches = app.source(first).fetches();
+
+    let (status, body) = app
+        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"], "refused");
+    assert_eq!(
+        app.source(first).dates_set(),
+        [("1".to_string(), Some(date(5)))]
+    );
+
+    // The source that took the date is refreshed, without waiting for a
+    // poll, and the group gets no override.
+    assert_eq!(app.source(first).fetches(), fetches + 1);
+    let groups = app.get("/api/contexts/work/items").await;
+    let items = groups[0]["items"].as_array().unwrap();
+    let due =
+        |id: String| items.iter().find(|item| item["source_id"] == id).unwrap()["due"].clone();
+    assert_eq!(due(app.id(first)), "2026-01-05");
+    assert!(due(app.id(second)).is_null());
+    let group = groups[0]["id"].as_i64().unwrap();
+    assert_eq!(app.due_override(group).await, None);
+}
+
+#[tokio::test]
+async fn scheduled_date_a_source_refuses_shows_those_changed() {
+    let (app, first, second) = setup_dates().await;
+    app.source(second).set_date_error("refused");
+    let path = group_path(&app, first, "1", "scheduled").await;
+
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &path,
+            Some(json!({ "scheduled": "2026-01-05" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let items = app.items("work").await;
+    let first_item = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["source_id"] == app.id(first).as_str())
+        .unwrap();
+    assert_eq!(first_item["scheduled"], "2026-01-05");
 }
 
 #[tokio::test]
