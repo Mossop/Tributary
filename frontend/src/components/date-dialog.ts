@@ -1,5 +1,6 @@
 import { LitElement, html } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
+import { live } from "lit/directives/live.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/dialog/dialog.js";
 import "@awesome.me/webawesome/dist/components/input/input.js";
@@ -16,6 +17,7 @@ export class DateDialog extends LitElement {
   /** Asking for a date without a time. */
   @state() private dateOnly = false;
   @query("wa-input") private input!: WaInput;
+  @query("form") private form!: HTMLFormElement;
 
   /** Resolves with the input's value, or null if cancelled. */
   private resolve: ((value: string | null) => void) | null = null;
@@ -73,8 +75,9 @@ export class DateDialog extends LitElement {
             type=${this.dateOnly ? "date" : "datetime-local"}
             label=${this.dateOnly ? "Date" : "Date and time"}
             required
-            .value=${this.value}
+            .value=${live(this.value)}
           ></wa-input>
+          <button type="submit" hidden></button>
         </form>
         <wa-button
           slot="footer"
@@ -82,7 +85,10 @@ export class DateDialog extends LitElement {
           @click=${() => this.finish(null)}
           >Cancel</wa-button
         >
-        <wa-button slot="footer" variant="brand" @click=${this.submit}
+        <wa-button
+          slot="footer"
+          variant="brand"
+          @click=${() => this.form.requestSubmit()}
           >Save</wa-button
         >
       </wa-dialog>

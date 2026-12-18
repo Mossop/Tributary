@@ -345,7 +345,9 @@ tab, or by editing it. A source's account field can add an account too;
 when that means going to Google and back, the source's form is reopened as
 it was, with the new account chosen (or unchanged, with the reason, if
 connecting failed), except for secrets typed into it, which must be entered
-again. Every source
+again. Changing a source's account clears a choice the new account doesn't
+have, such as a calendar or task list, so another must be chosen before
+saving. Every source
 has a name, the context it belongs to and, optionally, a
 [default due date](#default-due-dates). Sources could once be shown in
 several contexts; upgrading keeps such a source in the first of them, in

@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, query, state } from "lit/decorators.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/callout/callout.js";
 import "@awesome.me/webawesome/dist/components/checkbox/checkbox.js";
@@ -83,6 +83,7 @@ export class SourceDialog extends LitElement {
   private save: Save = async () => {};
   private addAccount: AddAccount | null = null;
   private optionsSequence = 0;
+  @query("form") private form!: HTMLFormElement;
 
   static styles = css`
     form {
@@ -161,8 +162,20 @@ export class SourceDialog extends LitElement {
           result = { loading: false, options: [], error: message };
         }
         // Ignore results overtaken by a later load.
-        if (sequence == this.optionsSequence) {
-          this.options = { ...this.options, [field.key]: result };
+        if (sequence != this.optionsSequence) {
+          return;
+        }
+        this.options = { ...this.options, [field.key]: result };
+        // A choice the options no longer have (e.g. another account's
+        // calendar) mustn't be saved.
+        let value = this.values.fields[field.key];
+        if (
+          !result.error &&
+          typeof value == "string" &&
+          value != "" &&
+          !result.options.some((option) => option.value == value)
+        ) {
+          this.setField(field.key, "");
         }
       }),
     );
@@ -184,9 +197,14 @@ export class SourceDialog extends LitElement {
     this.loadOptions();
   }
 
+  private loadingOptions() {
+    return Object.values(this.options).some((options) => options.loading);
+  }
+
   private async submit(event: Event) {
     event.preventDefault();
-    if (!this.type) {
+    // While options load, the choice held may be one they won't have.
+    if (!this.type || this.saving || this.loadingOptions()) {
       return;
     }
     this.saving = true;
@@ -442,7 +460,8 @@ export class SourceDialog extends LitElement {
           slot="footer"
           variant="brand"
           ?loading=${this.saving}
-          @click=${this.submit}
+          ?disabled=${this.loadingOptions()}
+          @click=${() => this.form.requestSubmit()}
           >Save</wa-button
         >
       </wa-dialog>

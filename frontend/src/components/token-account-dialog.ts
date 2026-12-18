@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, query, state } from "lit/decorators.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/callout/callout.js";
 import "@awesome.me/webawesome/dist/components/dialog/dialog.js";
@@ -33,6 +33,7 @@ export class TokenAccountDialog extends LitElement {
   @state() private error: string | null = null;
   @state() private saving = false;
   private save: Save = async () => {};
+  @query("form") private form!: HTMLFormElement;
 
   static styles = css`
     form {
@@ -60,6 +61,9 @@ export class TokenAccountDialog extends LitElement {
 
   private async submit(event: Event) {
     event.preventDefault();
+    if (this.saving) {
+      return;
+    }
     this.saving = true;
     this.error = null;
     try {
@@ -154,7 +158,7 @@ export class TokenAccountDialog extends LitElement {
           slot="footer"
           variant="brand"
           ?loading=${this.saving}
-          @click=${this.submit}
+          @click=${() => this.form.requestSubmit()}
           >${this.account ? "Reconnect" : "Add"}</wa-button
         >
       </wa-dialog>

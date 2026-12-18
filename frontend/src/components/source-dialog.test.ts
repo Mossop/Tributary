@@ -273,7 +273,13 @@ describe("source-dialog", () => {
 
     select.value = "work";
     select.dispatchEvent(new Event("change"));
-    root.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+    let button = root.querySelector<HTMLElement>("wa-button[variant='brand']")!;
+    // Not while the list's options load.
+    await vi.waitFor(async () => {
+      await dialog.updateComplete;
+      expect(button.hasAttribute("disabled")).toBe(false);
+    });
+    button.click();
     await vi.waitFor(() => expect(save).toHaveBeenCalled());
     expect(save.mock.calls[0]).toEqual([
       expect.objectContaining({ context: "work" }),
@@ -378,6 +384,202 @@ describe("source-dialog", () => {
     let [settings] = save.mock.calls[0] as unknown as [SourceSettings];
     expect(settings.config).toEqual({ all_day: false });
     expect(settings.default_due).toBeUndefined();
+  });
+
+  it("saves once when submitted again while saving", async () => {
+    mockFetch({
+      "POST /api/source-types/google-tasks/fields/list/options": [],
+    });
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let save = vi.fn(() => new Promise<void>(() => {}));
+    dialog.show(tasks, null, [], [], "work", save);
+    await dialog.updateComplete;
+    let form = dialog.shadowRoot!.querySelector("form")!;
+    let button = dialog.shadowRoot!.querySelector(
+      "wa-button[variant='brand']",
+    )!;
+    // Not while the list's options load.
+    await vi.waitFor(async () => {
+      await dialog.updateComplete;
+      expect(button.hasAttribute("disabled")).toBe(false);
+    });
+    // Enter twice.
+    form.requestSubmit();
+    form.requestSubmit();
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't save when Save is clicked with an invalid form", async () => {
+    let { dialog, waDialog } = await open();
+    let save = vi.fn(async () => {});
+    dialog.show(tasks, null, [], [], "work", save);
+    await dialog.updateComplete;
+    let form = waDialog.querySelector("form")!;
+    // Web Awesome's controls are mocked, so stand in for their validation.
+    vi.spyOn(form, "checkValidity").mockReturnValue(false);
+    waDialog.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+    await dialog.updateComplete;
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  describe("changing account", () => {
+    let account = (id: string): Account => ({
+      id,
+      provider: "google",
+      name: id,
+      api_url: null,
+      workspace_id: null,
+      missing_scopes: false,
+      revoked: false,
+    });
+
+    /** Edits a source using account "a" and list `list`, the accounts'
+     * lists coming from `lists` (an error where it has none). */
+    async function edit(list: string, lists: Record<string, string[]>) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          let { config } = JSON.parse(String(init.body));
+          let values = lists[config.account];
+          if (!values) {
+            return new Response(JSON.stringify({ error: "Failed" }), {
+              status: 500,
+            });
+          }
+          return new Response(
+            JSON.stringify(values.map((value) => ({ value, label: value }))),
+            { headers: { "content-type": "application/json" } },
+          );
+        }),
+      );
+      let dialog = document.createElement("source-dialog") as SourceDialog;
+      document.body.append(dialog);
+      let save = vi.fn(async () => {});
+      dialog.show(
+        tasks,
+        makeSource({
+          type: "google-tasks",
+          name: "Tasks",
+          config: { account: "a", list },
+        }),
+        [],
+        [account("a"), account("b")],
+        null,
+        save,
+      );
+      await dialog.updateComplete;
+      let root = dialog.shadowRoot!;
+      let listSelect = root.querySelector<HTMLSelectElement>(
+        "wa-select[label='Task list']",
+      )!;
+      let accountSelect = root.querySelector<HTMLSelectElement>(
+        "wa-select[label='Google account']",
+      )!;
+      let form = root.querySelector("form")!;
+      let clickSave = async () => {
+        root.querySelector<HTMLElement>("wa-button[variant='brand']")!.click();
+        await dialog.updateComplete;
+      };
+      let loaded = () =>
+        vi.waitFor(async () => {
+          await dialog.updateComplete;
+          expect(listSelect.hasAttribute("disabled")).toBe(false);
+        });
+      return {
+        dialog,
+        save,
+        listSelect,
+        accountSelect,
+        form,
+        clickSave,
+        loaded,
+      };
+    }
+
+    it("keeps the saved choice once its options load", async () => {
+      let { save, listSelect, clickSave, loaded } = await edit("one", {
+        a: ["one", "two"],
+      });
+      expect(listSelect.value).toBe("one");
+      await loaded();
+      expect(listSelect.value).toBe("one");
+      await clickSave();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { account: "a", list: "one" } }),
+      );
+    });
+
+    it("keeps the saved choice when its options fail to load", async () => {
+      let { dialog, save, listSelect, clickSave } = await edit("one", {});
+      await vi.waitFor(async () => {
+        await dialog.updateComplete;
+        expect(listSelect.getAttribute("hint")).toContain("Failed");
+      });
+      expect(listSelect.value).toBe("one");
+      await clickSave();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { account: "a", list: "one" } }),
+      );
+    });
+
+    it("clears a choice the new account doesn't have", async () => {
+      let { dialog, save, listSelect, accountSelect, form, clickSave, loaded } =
+        await edit("one", { a: ["one"], b: ["other"] });
+      await loaded();
+      accountSelect.value = "b";
+      accountSelect.dispatchEvent(new Event("change"));
+      await dialog.updateComplete;
+      await loaded();
+      expect(listSelect.value).toBe("");
+
+      // The empty required select makes the form invalid; Web Awesome's
+      // controls are mocked, so stand in for their validation.
+      let validity = vi.spyOn(form, "checkValidity").mockReturnValue(false);
+      await clickSave();
+      expect(save).not.toHaveBeenCalled();
+
+      // And the old account's list isn't what would be sent.
+      validity.mockRestore();
+      await clickSave();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { account: "b" } }),
+      );
+    });
+
+    it("doesn't save while the new account's options load", async () => {
+      let { dialog, save, accountSelect, clickSave, loaded } = await edit(
+        "one",
+        { a: ["one"], b: ["other"] },
+      );
+      await loaded();
+      accountSelect.value = "b";
+      accountSelect.dispatchEvent(new Event("change"));
+      await dialog.updateComplete;
+      // The old account's list is still held.
+      await clickSave();
+      expect(save).not.toHaveBeenCalled();
+      await loaded();
+      await clickSave();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { account: "b" } }),
+      );
+    });
+
+    it("keeps a choice the new account also has", async () => {
+      let { dialog, save, listSelect, accountSelect, clickSave, loaded } =
+        await edit("*", { a: ["*"], b: ["*", "other"] });
+      await loaded();
+      accountSelect.value = "b";
+      accountSelect.dispatchEvent(new Event("change"));
+      await dialog.updateComplete;
+      await loaded();
+      expect(listSelect.value).toBe("*");
+      await clickSave();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({ config: { account: "b", list: "*" } }),
+      );
+    });
   });
 
   it("has no default due date for types only giving jobs", async () => {

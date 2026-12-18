@@ -1,5 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
-import { customElement, state } from "lit/decorators.js";
+import { customElement, query, state } from "lit/decorators.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/callout/callout.js";
 import "@awesome.me/webawesome/dist/components/dialog/dialog.js";
@@ -24,6 +24,7 @@ export class ContextDialog extends LitElement {
   /** Whether the URL name follows the name, until edited by hand. */
   private slugFollowsName = true;
   private save: Save = async () => {};
+  @query("form") private form!: HTMLFormElement;
 
   static styles = css`
     form {
@@ -48,6 +49,9 @@ export class ContextDialog extends LitElement {
 
   private async submit(event: Event) {
     event.preventDefault();
+    if (this.saving) {
+      return;
+    }
     this.saving = true;
     this.error = null;
     try {
@@ -136,7 +140,7 @@ export class ContextDialog extends LitElement {
           slot="footer"
           variant="brand"
           ?loading=${this.saving}
-          @click=${this.submit}
+          @click=${() => this.form.requestSubmit()}
           >Save</wa-button
         >
       </wa-dialog>
