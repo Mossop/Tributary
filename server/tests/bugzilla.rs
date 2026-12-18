@@ -118,6 +118,17 @@ async fn mock_end(bugzilla: &MockServer, field: &str, offset: usize) {
         .await;
 }
 
+/// Mocks a bug's attachments, as BMO sends them: `[]` for none.
+async fn mock_attachments(bugzilla: &MockServer, bug: u64, attachments: Value) {
+    Mock::given(path(format!("/rest/bug/{bug}/attachment")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bugs": { bug.to_string(): attachments },
+            "attachments": {},
+        })))
+        .mount(bugzilla)
+        .await;
+}
+
 /// The searches' offsets, in order.
 async fn offsets(bugzilla: &MockServer) -> Vec<String> {
     bugzilla
@@ -382,21 +393,27 @@ async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
         .mount(&conduit)
         .await;
     // Phabricator, not Bugzilla, knows who the author is now.
-    let revision = |id: u64| {
+    let revision = |id: u64, value: &str, name: &str, closed: bool| {
         json!({
             "id": id,
             "fields": {
                 "title": "A patch",
                 "uri": format!("https://phabricator.example.com/D{id}"),
                 "authorPHID": "PHID-USER-me",
-                "status": { "value": "needs-review", "name": "Needs Review" },
+                "status": { "value": value, "name": name, "closed": closed },
                 "dateModified": 0,
             },
         })
     };
+    // D11 has landed and D31 was abandoned with their bugs still open, and
+    // only D61 is in flight.
     Mock::given(path("/api/differential.revision.search"))
         .respond_with(conduit_ok(json!({
-            "data": [revision(11), revision(61)],
+            "data": [
+                revision(11, "published", "Closed", true),
+                revision(31, "abandoned", "Abandoned", true),
+                revision(61, "needs-review", "Needs Review", false),
+            ],
             "cursor": { "after": null },
         })))
         .mount(&conduit)
@@ -431,7 +448,7 @@ async fn leaves_out_assigned_bugs_with_my_phabricator_patches() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    assert_eq!(assigned_ids(&app).await, ["2", "3", "4", "5"]);
+    assert_eq!(assigned_ids(&app).await, ["1", "2", "3", "4", "5"]);
 
     // Each fetch searches the revisions that aren't abandoned for mine.
     let searches: Vec<Value> = conduit
@@ -515,6 +532,7 @@ async fn lists_bugs_with_a_flag_requested_of_me() {
             .mount(&bugzilla)
             .await;
     }
+    mock_attachments(&bugzilla, 1, json!([])).await;
 
     add_source(&app, &bugzilla, "request:needinfo").await;
     app.refresh("default").await;
@@ -557,6 +575,7 @@ async fn lists_bugs_with_any_flag_requested_of_me() {
         .mount(&bugzilla)
         .await;
     mock_end(&bugzilla, "requestees.login_name", 1).await;
+    mock_attachments(&bugzilla, 5, json!([])).await;
 
     add_source(&app, &bugzilla, "request:*").await;
     app.refresh("default").await;
@@ -589,6 +608,7 @@ async fn requests_for_review_ask_for_a_review() {
         .mount(&bugzilla)
         .await;
     mock_end(&bugzilla, "requestees.login_name", 1).await;
+    mock_attachments(&bugzilla, 6, json!([])).await;
 
     add_source(&app, &bugzilla, "request:*").await;
     app.refresh("default").await;
@@ -599,6 +619,118 @@ async fn requests_for_review_ask_for_a_review() {
              on bug 6 \"Bug summary 6\"."
         )
     );
+}
+
+#[tokio::test]
+async fn lists_attachment_requests_alongside_the_bugs_own() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", "requestees.login_name"))
+        .and(query_param("offset", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
+            bug(7, json!([flag("needinfo", "?", ME, "alice@example.com", "2026-02-09T09:00:00Z")])),
+        ]})))
+        .mount(&bugzilla)
+        .await;
+    mock_end(&bugzilla, "requestees.login_name", 1).await;
+    // Requested on Friday, before the needinfo, and changed after it.
+    let mut review = flag("review", "?", ME, "bob@example.com", "2026-02-06T09:00:00Z");
+    review["modification_date"] = json!("2026-02-12T09:00:00Z");
+    mock_attachments(
+        &bugzilla,
+        7,
+        json!([{ "id": 10, "is_obsolete": 0, "flags": [review] }]),
+    )
+    .await;
+    mock_whoami(&bugzilla).await;
+    let (_, account) = add_account(&app, &bugzilla, KEY).await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "bugzilla",
+                "name": "Bugs",
+                "context": "default",
+                "config": { "account": account["id"], "show": "request:*" },
+                "default_due": { "days": 2, "business_days": true, "from": "requested" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(
+        items(&app).await,
+        [(
+            "7".to_string(),
+            json!(
+                "Bug 7 · needinfo? from alice@example.com, review? from bob@example.com (attachment)"
+            )
+        )]
+    );
+    assert_eq!(
+        app.context("7").await.as_deref(),
+        Some(
+            "The user has to answer a needinfo request from alice@example.com and \
+             review a patch, at bob@example.com's request on bug 7 \"Bug summary 7\"."
+        )
+    );
+    let items = app.items("default").await;
+    // Last asked on the attachment.
+    assert_eq!(items[0]["modified"], "2026-02-12T09:00:00Z");
+    // Due from the oldest request, the attachment's: Friday + 2 business
+    // days is Tuesday.
+    assert_eq!(items[0]["due"], "2026-02-10");
+}
+
+#[tokio::test]
+async fn fails_when_attachments_are_not_understood() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    let mock_search = |bugzilla| async move {
+        Mock::given(path("/rest/bug"))
+            .and(query_param("f1", "requestees.login_name"))
+            .and(query_param("offset", "0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
+                bug(1, json!([flag("needinfo", "?", ME, "alice@example.com", "2026-02-03T00:00:00Z")])),
+            ]})))
+            .mount(bugzilla)
+            .await;
+        mock_end(bugzilla, "requestees.login_name", 1).await;
+    };
+    mock_search(&bugzilla).await;
+    mock_attachments(&bugzilla, 1, json!([])).await;
+    add_source(&app, &bugzilla, "request:*").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(assigned_ids(&app).await, ["1"]);
+
+    for (response, error) in [
+        // No list for the bug.
+        (
+            json!({ "bugs": {}, "attachments": {} }),
+            "unexpected response from Bugzilla: no attachments for bug 1",
+        ),
+        // A flag without its fields.
+        (
+            json!({ "bugs": { "1": [{ "id": 10, "flags": [{ "name": "review" }] }] } }),
+            "unexpected response from Bugzilla: bug 1's attachments: missing field `status`",
+        ),
+    ] {
+        bugzilla.reset().await;
+        mock_whoami(&bugzilla).await;
+        mock_search(&bugzilla).await;
+        Mock::given(path("/rest/bug/1/attachment"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .mount(&bugzilla)
+            .await;
+        app.refresh("default").await;
+        assert_eq!(last_error(&app).await, error);
+        // What was stored is kept.
+        assert_eq!(assigned_ids(&app).await, ["1"]);
+    }
 }
 
 #[tokio::test]
@@ -739,6 +871,7 @@ async fn requests_are_due_after_they_were_made() {
         .mount(&bugzilla)
         .await;
     mock_end(&bugzilla, "requestees.login_name", 1).await;
+    mock_attachments(&bugzilla, 1, json!([])).await;
     mock_whoami(&bugzilla).await;
     let (_, account) = add_account(&app, &bugzilla, KEY).await;
     let (status, body) = app

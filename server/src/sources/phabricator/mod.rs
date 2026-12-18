@@ -711,6 +711,7 @@ mod tests {
                 status: RevisionStatus {
                     value: "needs-review".into(),
                     name: "Needs Review".into(),
+                    closed: false,
                 },
                 date_modified: 0,
                 date_created: 0,

@@ -207,7 +207,7 @@ impl BugzillaSource {
         }
     }
 
-    /// Leaves out the items whose bugs have revisions by the Phabricator
+    /// Leaves out the items whose bugs have open revisions by the Phabricator
     /// `account`.
     async fn without_my_patches(
         &self,
@@ -242,7 +242,12 @@ impl BugzillaSource {
                     account.name
                 )
             }
-            result => result?.iter().map(|r| r.id).collect(),
+            // Only revisions still in flight have patch items of their own.
+            result => result?
+                .iter()
+                .filter(|r| !r.fields.status.closed)
+                .map(|r| r.id)
+                .collect(),
         };
         Ok(items
             .into_iter()
@@ -373,21 +378,14 @@ async fn request_item(
 ) -> Result<Option<SourceItem>, BugzillaError> {
     // The search matches attachment flags too, which aren't in the bug's
     // flags.
-    let mut matching: Vec<(&Flag, bool)> = bug
+    let attachment_flags = client.attachment_flags(bug.id).await?;
+    let matching: Vec<(&Flag, bool)> = bug
         .flags
         .iter()
-        .filter(|f| requested_of_me(f, me, flag))
         .map(|f| (f, false))
+        .chain(attachment_flags.iter().map(|f| (f, true)))
+        .filter(|(f, _)| requested_of_me(f, me, flag))
         .collect();
-    let attachment_flags;
-    if matching.is_empty() {
-        attachment_flags = client.attachment_flags(bug.id).await?;
-        matching = attachment_flags
-            .iter()
-            .filter(|f| requested_of_me(f, me, flag))
-            .map(|f| (f, true))
-            .collect();
-    }
     if matching.is_empty() {
         return Ok(None);
     }

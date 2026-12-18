@@ -202,6 +202,8 @@ pub struct RevisionFields {
 pub struct RevisionStatus {
     pub value: String,
     pub name: String,
+    /// Abandoned and published revisions are closed.
+    pub closed: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

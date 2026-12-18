@@ -171,7 +171,9 @@ Mozilla's Phabricator; give an API URL (e.g.
 Add the account ("Add account" → Bugzilla) with an API key: in Bugzilla,
 open Preferences, then API Keys, and generate one. The account is named
 after your Bugzilla login. It defaults to Mozilla's Bugzilla; give its URL
-(e.g. `https://bugzilla.example.com`) for another instance.
+(e.g. `https://bugzilla.example.com`) for another instance, though the
+Bugzilla source is written for and tested against Mozilla's, and parts of
+it don't work elsewhere (see Bugzilla under [Sources](#sources)).
 
 ### Slack
 
@@ -406,8 +408,10 @@ A Bugzilla account and what to show:
 
 - **Bugs assigned to me**: your open bugs. Choosing a Phabricator account
   under "Leave out bugs with my patches" leaves out bugs with a revision by
-  that account that isn't abandoned (who wrote it is checked in
-  Phabricator, since a Bugzilla attachment keeps its original creator).
+  that account that's still open, as the Phabricator source lists those
+  (who wrote it is checked in Phabricator, since a Bugzilla attachment
+  keeps its original creator). A bug whose revisions have all landed or
+  been abandoned is listed again.
 - **Requests: _flag_**: bugs with that flag (e.g. needinfo) requested of you,
   whether on the bug or on one of its attachments (except obsolete ones),
   including closed bugs. Each item says who asked and is dated by when you
@@ -415,7 +419,24 @@ A Bugzilla account and what to show:
   recently. **Requests: any flag** lists every request of you.
 
 Up to 2,500 bugs are read; with more, the source shows an error instead,
-keeping what it last showed.
+keeping what it last showed. If Bugzilla gives an answer Tributary doesn't
+understand, the source fails (keeping what it last showed) until it can.
+
+The source is written for and tested against Mozilla's Bugzilla. On another
+instance:
+
+- Items are still grouped by the bug's number as if it were on Mozilla's
+  Bugzilla: their "Bug _n_" reference links there, they're grouped with
+  items from other sources that mention Mozilla's bug _n_, and links to
+  your instance's bugs in other items' text aren't recognised.
+- Their icon is Mozilla's Bugzilla's.
+- The flags offered under "Show" come from an extension only Mozilla's
+  Bugzilla has, so once an account on another instance is chosen the
+  choices show an error instead. needinfo, always offered, is a flag
+  Mozilla's Bugzilla defines and other instances may not have.
+- "Leave out bugs with my patches" finds a bug's revisions from the
+  attachments Mozilla's Bugzilla adds for Phabricator revisions
+  (`phabricator-D<id>-url.txt`), so elsewhere it leaves nothing out.
 
 ### Slack
 

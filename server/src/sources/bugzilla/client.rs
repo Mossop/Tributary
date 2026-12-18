@@ -127,8 +127,16 @@ impl Bugzilla {
                 &[("include_fields", "id,is_obsolete,flags".to_string())],
             )
             .await?;
+        // A bug without attachments has an empty list; a missing one means
+        // the response isn't understood, and treating it as empty would drop
+        // the bug from the list without a sign.
+        let attachments = result["bugs"]
+            .get(bug.to_string())
+            .ok_or_else(|| BugzillaError::Unexpected(format!("no attachments for bug {bug}")))?;
         let attachments: Vec<Attachment> =
-            serde_json::from_value(result["bugs"][bug.to_string()].clone()).unwrap_or_default();
+            serde_json::from_value(attachments.clone()).map_err(|error| {
+                BugzillaError::Unexpected(format!("bug {bug}'s attachments: {error}"))
+            })?;
         Ok(attachments
             .into_iter()
             .filter(|a| !a.is_obsolete)
