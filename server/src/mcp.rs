@@ -16,6 +16,11 @@ pub enum McpError {
     /// about why.
     #[error("the MCP server didn't accept the token ({0})")]
     Rejected(String),
+    /// The server doesn't know the session (a 404 to a request carrying its
+    /// id): it expired or the server forgot it. The client is expected to
+    /// connect again, with a new session.
+    #[error("the MCP server ended the session")]
+    SessionEnded,
     #[error("{0}")]
     Api(String),
     #[error("unexpected response from the MCP server: {0}")]
@@ -80,6 +85,9 @@ impl Mcp {
         let status = response.status();
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
             return Err(refused(response).await);
+        }
+        if status == StatusCode::NOT_FOUND && self.session.is_some() {
+            return Err(McpError::SessionEnded);
         }
         let session = response
             .headers()

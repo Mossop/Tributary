@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{body_partial_json, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start};
@@ -27,9 +27,15 @@ fn tool_text(text: &str) -> ResponseTemplate {
 /// Mocks a gateway's handshake, tools and profile at `/mcp`. Requests after
 /// `initialize` must carry its session id.
 async fn mock_gateway(gateway: &MockServer) {
+    mock_session(gateway, TOKEN, "session-1").await;
+}
+
+/// Mocks a gateway's handshake, tools and profile at `/mcp`, giving the
+/// session id `session` to `token`.
+async fn mock_session(gateway: &MockServer, token: &str, session: &str) {
     Mock::given(method("POST"))
         .and(path("/mcp"))
-        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
+        .and(header("authorization", format!("Bearer {token}").as_str()))
         .and(body_partial_json(json!({ "method": "initialize" })))
         .respond_with(
             rpc(json!({
@@ -37,13 +43,13 @@ async fn mock_gateway(gateway: &MockServer) {
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "Gateway", "version": "1" },
             }))
-            .insert_header("mcp-session-id", "session-1"),
+            .insert_header("mcp-session-id", session),
         )
         .mount(gateway)
         .await;
     Mock::given(method("POST"))
         .and(path("/mcp"))
-        .and(header("mcp-session-id", "session-1"))
+        .and(header("mcp-session-id", session))
         .and(body_partial_json(
             json!({ "method": "notifications/initialized" }),
         ))
@@ -52,7 +58,7 @@ async fn mock_gateway(gateway: &MockServer) {
         .await;
     Mock::given(method("POST"))
         .and(path("/mcp"))
-        .and(header("mcp-session-id", "session-1"))
+        .and(header("mcp-session-id", session))
         .and(body_partial_json(json!({ "method": "tools/list" })))
         .respond_with(rpc(json!({ "tools": [
             { "name": "slack_search_public__xyz" },
@@ -811,4 +817,158 @@ async fn to_dos_are_the_same_item_whether_the_search_finds_them_or_not() {
         seen[0].0,
         "https://example.slack.com/archives/C1/p1795694701000100?thread_ts=1795694700.000100&cid=C1"
     );
+}
+
+/// The requests the gateway was sent for the MCP `method`, and their
+/// tokens.
+async fn requests(gateway: &MockServer, rpc_method: &str) -> Vec<String> {
+    gateway
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            serde_json::from_slice::<Value>(&r.body).is_ok_and(|b| b["method"] == rpc_method)
+        })
+        .map(|r| r.headers["authorization"].to_str().unwrap().to_string())
+        .collect()
+}
+
+/// Mocks a search finding one saved message.
+async fn mock_saved(gateway: &MockServer) {
+    call(SEARCH, json!({ "filters": "is:saved" }))
+        .respond_with(tool_text(&page(&[result(1, "#general", "Hi")], None)))
+        .mount(gateway)
+        .await;
+}
+
+#[tokio::test]
+async fn polls_and_actions_share_one_session() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_todos(&gateway).await;
+    call(UPDATE_TODO, json!({ "todo_id": "T1" }))
+        .respond_with(tool_text("## To-do updated"))
+        .mount(&gateway)
+        .await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    let source = add_source(&app, &account, "todos").await;
+    let source = source["id"].as_str().unwrap();
+
+    app.refresh("default").await;
+    app.refresh("default").await;
+    let group = app.group(source, "T1").await;
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-12-12" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/items/{source}/T1/actions/complete"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+    // One session to check the account's token, and one for the source's
+    // first poll, both refreshes and the changes.
+    assert_eq!(requests(&gateway, "initialize").await.len(), 2);
+    assert_eq!(requests(&gateway, "tools/list").await.len(), 2);
+}
+
+#[tokio::test]
+async fn ended_sessions_are_opened_again_once() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_saved(&gateway).await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "saved").await;
+    app.refresh("default").await;
+
+    // The gateway forgot session 1, and gives session 2.
+    gateway.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("mcp-session-id", "session-1"))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .expect(1)
+        .mount(&gateway)
+        .await;
+    mock_session(&gateway, TOKEN, "session-2").await;
+    mock_saved(&gateway).await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+    assert_eq!(app.items("default").await.as_array().unwrap().len(), 1);
+    assert_eq!(requests(&gateway, "initialize").await.len(), 1);
+    gateway.verify().await;
+
+    // It forgets every session at once.
+    gateway.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header_exists("mcp-session-id"))
+        .and(body_partial_json(json!({ "method": "tools/call" })))
+        .respond_with(ResponseTemplate::new(404))
+        .with_priority(1)
+        .mount(&gateway)
+        .await;
+    mock_gateway(&gateway).await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["last_error"],
+        "Slack request failed: the MCP server ended the session"
+    );
+    assert_eq!(requests(&gateway, "initialize").await.len(), 1);
+    assert_eq!(requests(&gateway, "tools/call").await.len(), 2);
+}
+
+#[tokio::test]
+async fn changed_tokens_open_new_sessions() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_saved(&gateway).await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "saved").await;
+    app.refresh("default").await;
+
+    // Reconnected with another token, which the source isn't rebuilt for.
+    gateway.reset().await;
+    mock_session(&gateway, "pat-456", "session-2").await;
+    mock_saved(&gateway).await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/accounts/slack",
+            Some(json!({
+                "token": "pat-456",
+                "api_url": format!("{}/mcp", gateway.uri()),
+                "account": account["id"],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+    // One to check the token, and one for the source.
+    assert_eq!(
+        requests(&gateway, "initialize").await,
+        ["Bearer pat-456", "Bearer pat-456"]
+    );
+    let calls = requests(&gateway, "tools/call").await;
+    assert!(calls.iter().any(|t| t == "Bearer pat-456"));
+    assert!(calls.iter().all(|t| t == "Bearer pat-456"), "{calls:?}");
 }

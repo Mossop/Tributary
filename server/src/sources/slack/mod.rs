@@ -110,6 +110,7 @@ pub fn source_type() -> SourceType {
                 done,
                 todos: show == TODOS,
                 timezone: context.timezone,
+                session: tokio::sync::Mutex::new(None),
             }))
         },
     )
@@ -141,6 +142,16 @@ async fn connect(url: &str, token: &str) -> Result<(Mcp, Vec<String>), McpError>
     let mcp = Mcp::connect(http()?, url, token).await?;
     let names = mcp.tool_names().await?;
     Ok((mcp, names))
+}
+
+/// An open session with a gateway, reused by a source's requests until the
+/// token or URL changes or the gateway ends it.
+struct Session {
+    url: String,
+    token: String,
+    mcp: Mcp,
+    /// The gateway's tools, listed once per session.
+    names: Vec<String>,
 }
 
 /// The name of the tool `base` among `names`, or an error saying the
@@ -183,13 +194,18 @@ pub struct SlackSource {
     todos: bool,
     /// The server's time zone, which to-dos' local times are read in.
     timezone: Tz,
+    /// The session with the gateway, kept across polls so each doesn't open
+    /// another. The lock is held while connecting, so callers at the same
+    /// time share one session; it's not held while the session is used.
+    session: tokio::sync::Mutex<Option<Arc<Session>>>,
 }
 
 impl SlackSource {
     /// The messages the search finds with `filter`. For to-dos, whose
     /// messages it just enriches, only the first [`ENRICHING_PAGES`] pages
     /// are read; otherwise more than [`MAX_PAGES`] is an error.
-    async fn messages(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Message>, McpError> {
+    async fn messages(&self, session: &Session) -> Result<Vec<Message>, McpError> {
+        let (mcp, names) = (&session.mcp, &session.names);
         let search = tool(names, SEARCH_TOOL, "search")?;
         let mut messages = Vec::new();
         let mut cursor = None;
@@ -226,7 +242,8 @@ impl SlackSource {
     }
 
     /// The unfinished to-dos, pending or snoozed.
-    async fn list_todos(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Todo>, McpError> {
+    async fn list_todos(&self, session: &Session) -> Result<Vec<Todo>, McpError> {
+        let (mcp, names) = (&session.mcp, &session.names);
         let list = tool(names, LIST_TODOS_TOOL, "to-dos")?;
         let mut todos: Vec<Todo> = Vec::new();
         for status in UNFINISHED {
@@ -259,18 +276,73 @@ impl SlackSource {
         Ok(todos)
     }
 
+    /// The session for `url` and `token`: the open one if it was made with
+    /// them, or a new one.
+    async fn session(&self, url: &str, token: &str) -> Result<Arc<Session>, McpError> {
+        let mut current = self.session.lock().await;
+        if let Some(session) = current.as_ref()
+            && session.url == url
+            && session.token == token
+        {
+            return Ok(session.clone());
+        }
+        let (mcp, names) = connect(url, token).await?;
+        let session = Arc::new(Session {
+            url: url.to_string(),
+            token: token.to_string(),
+            mcp,
+            names,
+        });
+        *current = Some(session.clone());
+        Ok(session)
+    }
+
+    /// Runs `requests` in the session for `url` and `token`. If the gateway
+    /// ended the session, they run once more in a new one.
+    async fn in_session<T, F, Fut>(
+        &self,
+        url: &str,
+        token: &str,
+        requests: F,
+    ) -> Result<T, McpError>
+    where
+        F: Fn(Arc<Session>) -> Fut,
+        Fut: Future<Output = Result<T, McpError>>,
+    {
+        let session = self.session(url, token).await?;
+        match requests(session.clone()).await {
+            Err(McpError::SessionEnded) => {
+                self.forget(&session).await;
+                requests(self.session(url, token).await?).await
+            }
+            Err(error @ McpError::Rejected(_)) => {
+                // Reconnecting the account may save the same token again.
+                self.forget(&session).await;
+                Err(error)
+            }
+            result => result,
+        }
+    }
+
+    /// Forgets `session` if it's still the open one; another caller may have
+    /// replaced it already.
+    async fn forget(&self, session: &Arc<Session>) {
+        let mut current = self.session.lock().await;
+        if current.as_ref().is_some_and(|s| Arc::ptr_eq(s, session)) {
+            *current = None;
+        }
+    }
+
     async fn fetch_items(
         &self,
         account: &Account,
-        url: &str,
-        token: &str,
+        session: &Session,
     ) -> Result<Vec<SourceItem>, McpError> {
-        let (mcp, names) = connect(url, token).await?;
-        let messages = self.messages(&mcp, &names).await?;
+        let messages = self.messages(session).await?;
         if !self.todos {
             return Ok(messages.iter().map(|m| item(m, self.done)).collect());
         }
-        let todos = self.list_todos(&mcp, &names).await?;
+        let todos = self.list_todos(session).await?;
         let messages: HashMap<(&str, &str), &Message> = messages
             .iter()
             .map(|m| ((m.channel_id.as_str(), m.ts.as_str()), m))
@@ -311,25 +383,29 @@ impl SlackSource {
 
     async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
         let (account, token, url) = self.connection().await?;
-        self.fetch_items(&account, &url, &token)
-            .await
-            .map_err(|error| self.failed(&account, error))
+        let account = &account;
+        self.in_session(&url, &token, |session| async move {
+            self.fetch_items(account, &session).await
+        })
+        .await
+        .map_err(|error| self.failed(account, error))
     }
 
     /// Calls `slack_update_todo` for the to-do `id` with `changes`.
     async fn update_todo(&self, id: &str, changes: Value) -> anyhow::Result<()> {
         let (account, token, url) = self.connection().await?;
-        let update = async {
-            let (mcp, names) = connect(&url, &token).await?;
-            let update = tool(&names, UPDATE_TODO_TOOL, "to-do updates")?;
-            let mut arguments = changes;
-            arguments["todo_id"] = json!(id);
-            mcp.call_tool(&update, arguments).await
-        };
-        update
-            .await
-            .map(|_| ())
-            .map_err(|error| self.failed(&account, error))
+        let mut arguments = changes;
+        arguments["todo_id"] = json!(id);
+        self.in_session(&url, &token, |session| {
+            let arguments = arguments.clone();
+            async move {
+                let update = tool(&session.names, UPDATE_TODO_TOOL, "to-do updates")?;
+                session.mcp.call_tool(&update, arguments).await
+            }
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| self.failed(&account, error))
     }
 }
 
