@@ -167,3 +167,39 @@ export function timeRange(
   }
   return `${shortTime(start, locale)} – ${shortTime(end, locale)}`;
 }
+
+/** Free time of `FREE_MINIMUM` minutes or less isn't worth showing. */
+const FREE_MINIMUM = 15;
+
+/** For each of a day's timed events, by start, the free time before it,
+ * "30 minutes" or "1 hour 15 minutes", in whole minutes rounded up as
+ * `startsIn`'s are; null where that's `FREE_MINIMUM` minutes or less. It
+ * runs from the end of the events before it, or for the first from
+ * `from`, or with no `from` there is none before the first. */
+export function freeTimes(
+  timed: AgendaEvent[],
+  from: Date | null,
+): (string | null)[] {
+  let free = from?.getTime() ?? null;
+  return timed.map((event) => {
+    let start = Date.parse(event.start);
+    let label = free == null ? null : freeLabel(start - free);
+    let end = Date.parse(event.end);
+    free = free == null ? end : Math.max(free, end);
+    return label;
+  });
+}
+
+function freeLabel(ms: number): string | null {
+  let minutes = Math.ceil(ms / 60000);
+  if (minutes <= FREE_MINIMUM) {
+    return null;
+  }
+  let hours = Math.floor(minutes / 60);
+  let rest = minutes % 60;
+  let parts = [
+    hours > 0 ? `${hours} ${hours == 1 ? "hour" : "hours"}` : "",
+    rest > 0 ? `${rest} ${rest == 1 ? "minute" : "minutes"}` : "",
+  ];
+  return parts.filter((p) => p).join(" ");
+}

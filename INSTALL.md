@@ -746,6 +746,10 @@ browser's time zone; an event going on past midnight is on both days
 ("From 23:00", "Until 01:00"). One starting in less than an hour says
 how long until it does ("In 45 minutes") instead of its times. Events are
 hidden once they're over.
+Free time of more than 15 minutes is shown, as its length ("30 minutes",
+"1 hour 15 minutes"), before each of today's timed events, counting from
+now for the first, even while an event is happening now, and between
+tomorrow's.
 Events you haven't answered, or
 answered as tentative, have soft stripes behind them. Each opens in
 Google Calendar. An occurrence of a recurring event has a repeat icon in

@@ -158,6 +158,32 @@ describe("agenda-panel", () => {
     ).toEqual(["Nothing else today", "Nothing scheduled"]);
   });
 
+  it("shows free time before today's events, and between tomorrow's", async () => {
+    let root = await render([
+      // Happening now, which today's free time doesn't wait for.
+      makeEvent(at(11), at(12, 30), { id: "now" }),
+      makeEvent(at(13), at(14), { id: "a" }),
+      makeEvent(at(14, 10), at(15), { id: "b" }),
+      makeEvent(at(24 + 9), at(24 + 10), { id: "c" }),
+      makeEvent(at(24 + 11, 30), at(24 + 12), { id: "d" }),
+    ]);
+    let entries = [
+      ...root.querySelectorAll<HTMLElement>(".day .free, .day .event.timed"),
+    ].map((e) =>
+      e.classList.contains("free")
+        ? e.textContent!.trim()
+        : e.querySelector(".title")!.textContent,
+    );
+    expect(entries).toEqual([
+      "1 hour",
+      "Meeting",
+      "Meeting",
+      "Meeting",
+      "1 hour 30 minutes",
+      "Meeting",
+    ]);
+  });
+
   it("shows all-day events first, without times", async () => {
     let root = await render([
       makeEvent(at(13), at(14), { title: "Timed" }),

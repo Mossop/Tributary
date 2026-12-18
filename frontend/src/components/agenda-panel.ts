@@ -10,6 +10,7 @@ import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 import type { AgendaEvent, Reference } from "../api.ts";
 import {
   type AgendaDay,
+  freeTimes,
   nowLabel,
   splitAgenda,
   startsIn,
@@ -417,6 +418,13 @@ export class AgendaPanel extends LitElement {
         margin-bottom: var(--wa-space-2xs);
       }
 
+      /* Free time before a timed event: a little room with its length. */
+      .free {
+        padding: var(--wa-space-3xs) var(--wa-space-s);
+        font-size: var(--wa-font-size-xs);
+        color: var(--wa-color-text-quiet);
+      }
+
       .empty {
         margin: 0;
         padding: var(--wa-space-2xs) var(--wa-space-xs);
@@ -611,8 +619,10 @@ export class AgendaPanel extends LitElement {
     title: string,
     key: string,
     day: AgendaDay,
+    freeFrom: Date | null,
     finished = false,
   ) {
+    let free = freeTimes(day.timed, freeFrom);
     let empty = day.allDay.length == 0 && day.timed.length == 0;
     return html`<h3>${title}</h3>
       <div class="day">
@@ -626,8 +636,10 @@ export class AgendaPanel extends LitElement {
         ${day.allDay.map((event, i) =>
           this.renderEvent(event, day, `${key}-all-day-${i}`),
         )}
-        ${day.timed.map((event, i) =>
-          this.renderEvent(event, day, `${key}-timed-${i}`),
+        ${day.timed.map(
+          (event, i) =>
+            html`${free[i] ? html`<div class="free">${free[i]}</div>` : nothing}
+            ${this.renderEvent(event, day, `${key}-timed-${i}`)}`,
         )}
       </div>`;
   }
@@ -645,8 +657,8 @@ export class AgendaPanel extends LitElement {
             </div>`
         : nothing
     }
-    ${this.renderDay("Today", "today", today, finishedToday)}
-    ${this.renderDay("Tomorrow", "tomorrow", tomorrow)}`;
+    ${this.renderDay("Today", "today", today, this.now, finishedToday)}
+    ${this.renderDay("Tomorrow", "tomorrow", tomorrow, null)}`;
   }
 }
 

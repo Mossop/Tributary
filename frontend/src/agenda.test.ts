@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  freeTimes,
   isFinished,
   nowLabel,
   splitAgenda,
@@ -219,5 +220,46 @@ describe("timeRange", () => {
     expect(timeRange(late, "2026-01-15", "en-GB")).toBe("Until 01:00");
     let long = makeEvent(at(-1), at(25));
     expect(timeRange(long, "2026-01-14", "en-GB")).toBe("All day");
+  });
+});
+
+describe("freeTimes", () => {
+  it("gives the time before each event, from the end of those before", () => {
+    let events = [
+      makeEvent(at(13), at(14)),
+      makeEvent(at(14, 30), at(15)),
+      makeEvent(at(17, 1), at(18)),
+    ];
+    expect(freeTimes(events, now)).toEqual([
+      "1 hour",
+      "30 minutes",
+      "2 hours 1 minute",
+    ]);
+  });
+
+  it("rounds up to whole minutes, as startsIn does", () => {
+    let events = [makeEvent(at(13), at(14))];
+    let from = new Date(at(12, 9).getTime() + 30000);
+    expect(freeTimes(events, from)).toEqual(["51 minutes"]);
+    expect(startsIn(events[0], from)).toBe("In 51 minutes");
+  });
+
+  it("has none before the first event without a start", () => {
+    let events = [makeEvent(at(13), at(14)), makeEvent(at(15), at(16))];
+    expect(freeTimes(events, null)).toEqual([null, "1 hour"]);
+  });
+
+  it("leaves out 15 minutes or less", () => {
+    let events = [makeEvent(at(12, 15), at(13)), makeEvent(at(13, 16), at(14))];
+    expect(freeTimes(events, now)).toEqual([null, "16 minutes"]);
+  });
+
+  it("counts from the latest end of overlapping events", () => {
+    let events = [
+      makeEvent(at(13), at(16)),
+      makeEvent(at(14), at(15)),
+      makeEvent(at(16, 30), at(17)),
+    ];
+    expect(freeTimes(events, null)).toEqual([null, null, "30 minutes"]);
   });
 });
