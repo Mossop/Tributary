@@ -26,7 +26,7 @@ import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
 import { CONTROL_TOOLTIP_DELAY, toggleTriggerTooltip } from "../tooltips.ts";
 import { ITEM_KINDS, visibleGroups } from "../kinds.ts";
-import { Store, type State, itemKey } from "../store.ts";
+import { Store, type State, eventKey, itemKey } from "../store.ts";
 import type { AgendaActionEvent } from "./agenda-panel.ts";
 import "./agenda-panel.ts";
 import type { CreateItemDialog } from "./create-item-dialog.ts";
@@ -426,9 +426,13 @@ export class AppShell extends LitElement {
     await this.store.navigate(route);
   }
 
-  /** Accepts an event at once; declining asks first, for a note. */
+  /** Accepts an event at once; declining asks first, for a note. Does
+   * nothing while an answer to the event is being sent. */
   private async onAgendaAction(event: AgendaActionEvent) {
     let { action, event: agendaEvent } = event.detail;
+    if (this.state.busyEvents.includes(eventKey(agendaEvent))) {
+      return;
+    }
     if (action == "accept") {
       await this.store.respondToEvent(agendaEvent, "accepted");
       return;
@@ -1168,6 +1172,7 @@ export class AppShell extends LitElement {
         <div class="layout">
           <agenda-panel
             .events=${this.state.agenda}
+            .busy=${this.state.busyEvents}
             @agenda-action=${this.onAgendaAction}
           ></agenda-panel>
           ${cards}

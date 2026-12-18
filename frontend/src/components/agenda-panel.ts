@@ -16,6 +16,7 @@ import {
   timeRange,
 } from "../agenda.ts";
 import { localDate } from "../format.ts";
+import { eventKey } from "../store.ts";
 import { CONTROL_TOOLTIP_DELAY, TEXT_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   referenceStyles,
@@ -45,6 +46,9 @@ export class AgendaActionEvent extends Event {
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
+  /** Events with an answer being sent, as `eventKey`s: their answer
+   * buttons show they're busy, like an item's quick actions. */
+  @property({ attribute: false }) busy: string[] = [];
   /** Which events are happening now, and which are over and left out.
    * Kept up to date, on the minute, while the page is visible. */
   @property({ attribute: false }) now = new Date();
@@ -458,12 +462,15 @@ export class AgendaPanel extends LitElement {
     label: string,
     icon: string,
     id: string,
+    busy: boolean,
   ) {
     return html`<wa-button
         id=${id}
         class="answer"
         variant="brand"
         size="small"
+        ?loading=${busy}
+        ?disabled=${busy}
         @click=${() =>
           this.dispatchEvent(new AgendaActionEvent({ action, event }))}
       >
@@ -482,6 +489,7 @@ export class AgendaPanel extends LitElement {
     if (event.references.length == 0 && !answerable) {
       return nothing;
     }
+    let busy = this.busy.includes(eventKey(event));
     return html`<div class="controls">
       ${this.renderLinks(event, id)}
       <div class="answers">
@@ -493,6 +501,7 @@ export class AgendaPanel extends LitElement {
                 "Accept",
                 "check",
                 `${id}-accept`,
+                busy,
               )
             : nothing
         }
@@ -504,6 +513,7 @@ export class AgendaPanel extends LitElement {
                 "Decline",
                 "close",
                 `${id}-decline`,
+                busy,
               )
             : nothing
         }

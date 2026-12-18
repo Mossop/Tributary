@@ -150,6 +150,14 @@ describe("agenda-panel", () => {
     expect(links(root)).toEqual([]);
   });
 
+  it("doesn't say nothing's scheduled today during an event", async () => {
+    let root = await render([makeEvent(at(11), at(13))]);
+    expect(current(root)).toHaveLength(1);
+    expect(
+      [...root.querySelectorAll(".empty")].map((e) => e.textContent!.trim()),
+    ).toEqual(["Nothing else today", "Nothing scheduled"]);
+  });
+
   it("shows all-day events first, without times", async () => {
     let root = await render([
       makeEvent(at(13), at(14), { title: "Timed" }),
@@ -517,6 +525,38 @@ describe("agenda-panel", () => {
       { action: "accept", event },
       { action: "decline", event },
     ]);
+  });
+
+  it("shows an event busy while its answer is sent", async () => {
+    let event = makeEvent(at(13), at(14), { response: "unanswered" });
+    let other = makeEvent(at(14), at(15), {
+      id: "other",
+      response: "unanswered",
+    });
+    let panel = document.createElement("agenda-panel") as AgendaPanel;
+    panel.events = [event, other];
+    panel.now = at(12);
+    panel.busy = [`${event.source_id}/${event.id}`];
+    document.body.append(panel);
+    await panel.updateComplete;
+    let [busy, idle] = boxes(panel.shadowRoot!).map((box) => [
+      ...box.querySelectorAll(".answer"),
+    ]);
+    // Like an item's quick actions: all its buttons loading and disabled.
+    for (let button of busy) {
+      expect(button.hasAttribute("loading")).toBe(true);
+      expect(button.hasAttribute("disabled")).toBe(true);
+    }
+    for (let button of idle) {
+      expect(button.hasAttribute("loading")).toBe(false);
+      expect(button.hasAttribute("disabled")).toBe(false);
+    }
+    panel.busy = [];
+    await panel.updateComplete;
+    for (let button of busy) {
+      expect(button.hasAttribute("loading")).toBe(false);
+      expect(button.hasAttribute("disabled")).toBe(false);
+    }
   });
 
   it("marks recurring events", async () => {

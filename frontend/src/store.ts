@@ -26,6 +26,11 @@ export function itemKey(item: Item): string {
   return `${item.source_id}/${item.id}`;
 }
 
+/** Identifies an agenda event across sources. */
+export function eventKey(event: AgendaEvent): string {
+  return `${event.source_id}/${event.id}`;
+}
+
 /** How often to tell the server we're active and reload while visible. */
 export const ACTIVITY_INTERVAL_MS = 60_000;
 
@@ -77,6 +82,9 @@ export interface State {
   route: Route;
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
+  /** Agenda events with an answer to their invitation being sent, as
+   * `eventKey`s. */
+  busyEvents: string[];
   loaded: boolean;
   /** `items` has been loaded for the current route. */
   itemsLoaded: boolean;
@@ -174,6 +182,7 @@ export class Store extends EventTarget {
     jobs: [],
     route: { view: "items", context: null },
     busy: [],
+    busyEvents: [],
     loaded: false,
     itemsLoaded: false,
     refreshing: false,
@@ -725,13 +734,27 @@ export class Store extends EventTarget {
     return this.mutate(api.removeFromGroup(item));
   }
 
-  /** Answers an agenda event's invitation (see `api.respondToEvent`). */
-  respondToEvent(
+  /** Answers an agenda event's invitation (see `api.respondToEvent`),
+   * unless an answer to it is already being sent. The event is busy until
+   * the agenda has been reloaded, so it doesn't show its old answer
+   * meanwhile. */
+  async respondToEvent(
     event: AgendaEvent,
     response: "accepted" | "declined",
     note?: string,
   ) {
-    return this.mutate(api.respondToEvent(event, response, note));
+    let key = eventKey(event);
+    if (this.state.busyEvents.includes(key)) {
+      return;
+    }
+    this.update({ busyEvents: [...this.state.busyEvents, key] });
+    try {
+      await this.mutate(api.respondToEvent(event, response, note));
+    } finally {
+      this.update({
+        busyEvents: this.state.busyEvents.filter((k) => k != key),
+      });
+    }
   }
 
   /** Snoozes a job until a time, or with null until its status changes. */

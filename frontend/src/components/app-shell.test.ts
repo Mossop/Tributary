@@ -459,6 +459,8 @@ describe("app-shell agenda", () => {
     agenda(shell)!.dispatchEvent(
       new AgendaActionEvent({ action: "decline", event }),
     );
+    await vi.waitFor(() => expect(changes(calls)).toHaveLength(1));
+    await vi.waitFor(() => expect(shell.store.state.busyEvents).toEqual([]));
     pick.mockResolvedValueOnce("Away");
     agenda(shell)!.dispatchEvent(
       new AgendaActionEvent({ action: "decline", event }),
@@ -477,6 +479,47 @@ describe("app-shell agenda", () => {
         body: { response: "declined", note: "Away" },
       },
     ]);
+  });
+
+  it("shows an event busy while answering it, ignoring more answers", async () => {
+    let shell = await show("/c/work", [calendarSource], [event]);
+    let dialog = shell.shadowRoot!.querySelector("decline-dialog")!;
+    let pick = vi.spyOn(dialog, "pick");
+    for (let fails of [false, true]) {
+      let answered!: () => void;
+      let answer = new Promise<void>((resolve) => (answered = resolve));
+      let calls = reloads();
+      let fetch = globalThis.fetch;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (init?.method == "PUT") {
+          let response = fetch(url, init);
+          await answer;
+          return fails
+            ? new Response(JSON.stringify({ error: "offline" }), {
+                status: 502,
+              })
+            : response;
+        }
+        return fetch(url, init);
+      });
+      agenda(shell)!.dispatchEvent(
+        new AgendaActionEvent({ action: "accept", event }),
+      );
+      await shell.updateComplete;
+      expect(agenda(shell)!.busy).toEqual(["cal/e1"]);
+      // Another answer, even one asking first, sends nothing.
+      agenda(shell)!.dispatchEvent(
+        new AgendaActionEvent({ action: "accept", event }),
+      );
+      agenda(shell)!.dispatchEvent(
+        new AgendaActionEvent({ action: "decline", event }),
+      );
+      expect(pick).not.toHaveBeenCalled();
+      answered();
+      await vi.waitFor(() => expect(agenda(shell)!.busy).toEqual([]));
+      expect(changes(calls)).toHaveLength(1);
+      expect(shell.store.state.error).toBe(fails ? "offline" : null);
+    }
   });
 
   it("has no agenda in the snoozed view or settings", async () => {

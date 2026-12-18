@@ -114,6 +114,14 @@ describe("splitAgenda's current events", () => {
     expect(ids(agenda.current)).toEqual(["current", "overnight", "soon"]);
     expect(agenda.today.timed).toEqual([]);
     expect(agenda.tomorrow.timed).toEqual([]);
+    // So today doesn't say nothing is scheduled.
+    expect(agenda.finishedToday).toBe(true);
+  });
+
+  it("don't count for today when they start tomorrow", () => {
+    let soon = makeEvent(at(24, 3), at(24 + 1));
+    let agenda = splitAgenda([soon], at(23, 59));
+    expect(agenda.current).toEqual([soon]);
     expect(agenda.finishedToday).toBe(false);
   });
 
@@ -140,7 +148,7 @@ describe("splitAgenda's current events", () => {
       "ending",
     ]);
     expect(splitAgenda([other, ending], at(12, 5)).current).toEqual([]);
-    expect(splitAgenda([ending], now).finishedToday).toBe(false);
+    expect(splitAgenda([ending], now).finishedToday).toBe(true);
   });
 
   it("don't count a short event that hasn't started as ending", () => {
@@ -168,6 +176,18 @@ describe("nowLabel", () => {
     expect(nowLabel(event, new Date(2026, 0, 14, 12, 22, 59))).toBe(
       "1 min left",
     );
+  });
+
+  it("says hours and days from an hour left", () => {
+    let left = (minutes: number) =>
+      nowLabel(makeEvent(at(11), at(12, minutes)), now);
+    expect(left(59)).toBe("59 min left");
+    expect(left(60)).toBe("1 h left");
+    expect(left(90)).toBe("1 h 30 min left");
+    expect(left(24 * 60)).toBe("1 d left");
+    expect(left(27 * 60)).toBe("1 d 3 h left");
+    expect(left(27 * 60 + 59)).toBe("1 d 3 h left");
+    expect(left(48 * 60)).toBe("2 d left");
   });
 });
 

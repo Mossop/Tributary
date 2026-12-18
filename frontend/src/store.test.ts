@@ -277,11 +277,16 @@ describe("Store", () => {
     routes();
     await store.start(work);
     let calls = routes();
-    await store.respondToEvent(
-      makeEvent(new Date(), new Date(), { source_id: "cal", id: "e1" }),
-      "declined",
-      "Away",
-    );
+    let event = makeEvent(new Date(), new Date(), {
+      source_id: "cal",
+      id: "e1",
+    });
+    let done = store.respondToEvent(event, "declined", "Away");
+    // Busy until reloaded, sending nothing more meanwhile.
+    expect(store.state.busyEvents).toEqual(["cal/e1"]);
+    await store.respondToEvent(event, "accepted");
+    await done;
+    expect(store.state.busyEvents).toEqual([]);
     expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
       [
         "PUT",
@@ -304,11 +309,14 @@ describe("Store", () => {
         { status: 502 },
       ),
     });
-    await store.respondToEvent(
+    let done = store.respondToEvent(
       makeEvent(new Date(), new Date(), { source_id: "cal", id: "e1" }),
       "accepted",
     );
+    expect(store.state.busyEvents).toEqual(["cal/e1"]);
+    await done;
     expect(store.state.error).toBe("you aren't invited to this event");
+    expect(store.state.busyEvents).toEqual([]);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "PUT /api/agenda/cal/e1/response",
     ]);

@@ -14,8 +14,8 @@ export interface Agenda {
   current: AgendaEvent[];
   today: AgendaDay;
   tomorrow: AgendaDay;
-  /** Whether any of today's events are left out because they're over, or
-   * ending while another is happening. */
+  /** Whether any of today's events are left out of its list because
+   * they're over or happening now. */
   finishedToday: boolean;
 }
 
@@ -98,13 +98,12 @@ export function splitAgenda(events: AgendaEvent[], now: Date): Agenda {
   let current = (notEnding.length > 0 ? notEnding : candidates).sort(
     (a, b) => Date.parse(a.start) - Date.parse(b.start),
   );
-  let displaced = (e: AgendaEvent) => isNow(e, now) && !current.includes(e);
   return {
     current,
     today: day(events, today, now),
     tomorrow: day(events, localDate(now, 1), now),
     finishedToday: events.some(
-      (e) => isOn(e, today) && (isFinished(e, now) || displaced(e)),
+      (e) => isOn(e, today) && (isFinished(e, now) || isNow(e, now)),
     ),
   };
 }
@@ -125,10 +124,24 @@ export function startsIn(event: AgendaEvent, now: Date): string | null {
 }
 
 /** For an event happening now or about to: how long until it starts, "In 3
- * minutes", or once it has, how long it has left, "23 min left", in minutes
- * rounded up. */
+ * minutes", or once it has, how long it has left, in minutes rounded up:
+ * "23 min left", from an hour "1 h 30 min left", and from a day "1 d 3 h
+ * left", leaving out the minutes. */
 export function nowLabel(event: AgendaEvent, now: Date): string {
-  return startsIn(event, now) ?? `${minutesUntil(event.end, now)} min left`;
+  let starts = startsIn(event, now);
+  if (starts) {
+    return starts;
+  }
+  let minutes = minutesUntil(event.end, now);
+  let days = Math.floor(minutes / (24 * 60));
+  let hours = Math.floor(minutes / 60) % 24;
+  let parts =
+    days > 0
+      ? [`${days} d`, hours > 0 ? `${hours} h` : ""]
+      : hours > 0
+        ? [`${hours} h`, minutes % 60 > 0 ? `${minutes % 60} min` : ""]
+        : [`${minutes} min`];
+  return `${parts.filter((p) => p).join(" ")} left`;
 }
 
 /** A timed event's times on the local date "YYYY-MM-DD", e.g. "10:00 –
