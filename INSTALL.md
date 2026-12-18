@@ -610,7 +610,8 @@ several sources of a context list is one item, but one listed in two
 contexts is a separate row in each, with its own snooze, dates and title,
 so changing it in one context leaves the other alone. Moving a source to
 another context moves its items into that context's groups, taking along
-the snooze, dates and title of the groups they were in; joining a group
+the snooze, dates and title of the groups they were in (the title only if
+none of the group stays behind); joining a group
 there, the group is only snoozed if both were, and takes the earlier of
 their dates. Upgrading splits a group whose
 items were in several contexts into one for each, each keeping its snooze,
@@ -634,12 +635,17 @@ A row can be renamed. An item on its own is edited in its source if the
 source can (Google Tasks: its title and notes, from an "Edit" button);
 otherwise, and for groups, a "Rename" button keeps the title on the
 dashboard. Items in a group are edited in their source from the drawer.
+Items that leave a renamed group, because they no longer refer to the
+same thing or through "Remove from group", become a row of their own with
+the group's snooze and dates but not its title.
 
 ### Snoozing
 
 Snoozed items are hidden until a date and time, or forever. The Snoozed
 view (`/c/<context>/snoozed`) lists them and lets you unsnooze them.
-Snoozing leaves the scheduled date alone.
+Snoozing leaves the scheduled date alone. A new item joining a snoozed
+group (say a new email or review request about it) brings the group back,
+however long it was snoozed for, so you see that something arrived.
 
 ### Refreshing
 

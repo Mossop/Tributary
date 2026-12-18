@@ -218,7 +218,10 @@ registry of source types and the running sources.
   regroups, so a source moved to another context takes its items, and
   their groups' state, there. Regrouping replaces merged and split groups
   with new ones, so a group id the browser holds may be gone: ids are never
-  reused, and the API answers 404 when a change finds no group.
+  reused, and the API answers 404 when a change finds no group. A new
+  group takes the merged state of the groups its items were in, but not
+  the title of one that another part kept, and an item new to the context
+  joining others unsnoozes their group.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
   `due_from` and snoozes are instants. A group's date is the earliest of

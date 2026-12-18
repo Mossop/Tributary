@@ -136,6 +136,15 @@ async fn items_sharing_references_are_one_group() {
         app.ids("/api/contexts/work/snoozed").await,
         ["a/patch", "b/bug"]
     );
+
+    // A refresh leaves it snoozed, until a new item joins it.
+    app.refresh("work").await;
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["a/other"]);
+    app.source("b")
+        .set_items(vec![referring("bug", 2, None), referring("task", 3, None)]);
+    app.refresh("work").await;
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
+    assert_eq!(app.ids("/api/contexts/work/items").await.len(), 4);
 }
 
 #[tokio::test]

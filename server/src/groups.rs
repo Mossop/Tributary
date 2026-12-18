@@ -19,7 +19,7 @@
 //! stay with members as they move between groups, and only exist while their
 //! group has that override.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -59,7 +59,8 @@ impl GroupState {
     /// The state of a group made by merging groups with `states`: the
     /// earliest due and scheduled overrides (no date only if none gave one),
     /// and the earliest end of a snooze, so it's only snoozed if all of them
-    /// were. It keeps the first title.
+    /// were. It keeps the first title, though [`regroup`] only gives a new
+    /// group the title of stored groups that no group of items kept.
     fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
         let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
         let snoozed_until = if snoozed {
@@ -213,6 +214,14 @@ impl From<StateRow> for GroupState {
 /// An item that has left one context for another (its source moved) takes
 /// along the state of the group it was in, as if that group had merged into
 /// its new one.
+///
+/// A new group takes the title the user gave a stored group only if no group
+/// of items keeps that one: a part split off from a group, or moved to
+/// another context while the rest stays, doesn't take a copy of it.
+///
+/// A group of items that a new item (one not in its context before, nor
+/// moving from another) joins, alongside items that were there, isn't
+/// snoozed, so the user sees that something arrived.
 pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT s.context_id, i.url, i.refs
@@ -311,7 +320,8 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     .map(|row| (row.id, row.into()))
     .collect();
 
-    let mut assigned: Vec<(&str, &str, i64, bool, bool)> = Vec::new();
+    // Each group of items with what it's assigned, by context.
+    let mut assignments: Vec<(&str, &Vec<usize>, Assigned)> = Vec::new();
     for context_groups in groups.chunk_by(|a, b| items[a[0]].0 == items[b[0]].0) {
         let context = items[context_groups[0][0]].0;
         let urls: Vec<Vec<&str>> = context_groups
@@ -332,39 +342,89 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 }
                 assignment => assignment,
             };
-            let id = match assignment {
-                Assigned::Kept(id) => id,
-                Assigned::New(from) => {
-                    let previous: Vec<&GroupState> =
-                        from.iter().filter_map(|id| states.get(id)).collect();
-                    let state = GroupState::merge(&previous, now);
-                    let item = items[group[0]].1;
-                    if state.due_override.is_some() || state.scheduled_override.is_some() {
-                        info!(from = ?from, item, due_override = ?state.due_override,
-                            scheduled_override = ?state.scheduled_override,
-                            "new group takes dates from the groups its items were in");
-                    }
-                    let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
-                    sqlx::query_scalar(
-                        "INSERT INTO groups
-                             (snoozed_until, snoozed_forever, due_override, scheduled_override,
-                              title)
-                         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-                    )
-                    .bind(ms(state.snoozed_until))
-                    .bind(state.snoozed_forever)
-                    .bind(state.due_override)
-                    .bind(state.scheduled_override)
-                    .bind(state.title)
-                    .fetch_one(&mut *conn)
-                    .await?
-                }
-            };
-            assigned.extend(group.iter().map(|&index| {
-                let (_, due, scheduled) = member(items[index]).unwrap_or_default();
-                (context, items[index].1, id, due, scheduled)
-            }));
+            assignments.push((context, group, assignment));
         }
+    }
+    let kept: HashSet<i64> = assignments
+        .iter()
+        .filter_map(|(_, _, assignment)| match assignment {
+            Assigned::Kept(id) => Some(*id),
+            Assigned::New(_) => None,
+        })
+        .collect();
+
+    let mut assigned: Vec<(&str, &str, i64, bool, bool)> = Vec::new();
+    for (context, group, assignment) in assignments {
+        // A new item joining items that were already there wakes their group.
+        let new_item = group
+            .iter()
+            .map(|&index| items[index])
+            .find(|&item| member(item).is_none())
+            .map(|(_, url)| url)
+            .filter(|_| group.iter().any(|&index| member(items[index]).is_some()));
+        let id = match assignment {
+            Assigned::Kept(id) => {
+                if let Some(item) = new_item
+                    && states.get(&id).is_some_and(|state| state.is_snoozed(now))
+                {
+                    info!(group = id, item, "new item wakes its snoozed group");
+                    sqlx::query(
+                        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0
+                         WHERE id = ?1",
+                    )
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+                id
+            }
+            Assigned::New(from) => {
+                let previous: Vec<&GroupState> =
+                    from.iter().filter_map(|id| states.get(id)).collect();
+                let mut state = GroupState::merge(&previous, now);
+                // The title the user gave a group stays with the group of
+                // items that keeps it, so a part split off from it doesn't
+                // take a copy.
+                state.title = from
+                    .iter()
+                    .filter(|id| !kept.contains(id))
+                    .find_map(|id| states.get(id)?.title.clone());
+                let woken = new_item.is_some() && state.is_snoozed(now);
+                if woken {
+                    state.snoozed_until = None;
+                    state.snoozed_forever = false;
+                }
+                let item = items[group[0]].1;
+                if state.due_override.is_some() || state.scheduled_override.is_some() {
+                    info!(from = ?from, item, due_override = ?state.due_override,
+                        scheduled_override = ?state.scheduled_override,
+                        "new group takes dates from the groups its items were in");
+                }
+                let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
+                let id: i64 = sqlx::query_scalar(
+                    "INSERT INTO groups
+                         (snoozed_until, snoozed_forever, due_override, scheduled_override,
+                          title)
+                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                )
+                .bind(ms(state.snoozed_until))
+                .bind(state.snoozed_forever)
+                .bind(state.due_override)
+                .bind(state.scheduled_override)
+                .bind(state.title)
+                .fetch_one(&mut *conn)
+                .await?;
+                if let Some(item) = new_item.filter(|_| woken) {
+                    info!(group = id, from = ?from, item,
+                        "new item wakes the snoozed groups its group was made from");
+                }
+                id
+            }
+        };
+        assigned.extend(group.iter().map(|&index| {
+            let (_, due, scheduled) = member(items[index]).unwrap_or_default();
+            (context, items[index].1, id, due, scheduled)
+        }));
     }
 
     sqlx::query("DELETE FROM group_members")

@@ -1883,7 +1883,8 @@ mod tests {
         .await
         .unwrap();
         let id = group(&pool, "bug").await;
-        set_snooze(&pool, id, None).await.unwrap();
+        set_due_override(&pool, id, Some(date(9))).await.unwrap();
+        set_title(&pool, id, Some("Bug")).await.unwrap();
 
         replace_items(
             &pool,
@@ -1895,7 +1896,56 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(group(&pool, "patch").await, id);
-        assert!(ids(&pool, &["a", "b"], Filter::Active, 2).await.is_empty());
+        assert_eq!(
+            states(&pool, 2).await,
+            [(
+                "bug".to_string(),
+                GroupState {
+                    due_override: Some(date(9)),
+                    title: Some("Bug".into()),
+                    ..GroupState::default()
+                }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn new_items_wake_a_snoozed_group() {
+        let pool = pool().await;
+        let fetch = async |items: &[SourceItem], now: u32| {
+            replace_items(&pool, "a", items, &HashSet::new(), time(now))
+                .await
+                .unwrap();
+        };
+        let bug = || referring("bug", 1, None, &[1]);
+        let patch = |id: &str| referring(id, 1, None, &[1]);
+        fetch(&[bug(), patch("one")], 1).await;
+        let id = group(&pool, "bug").await;
+
+        for until in [Some(time(9)), None] {
+            set_snooze(&pool, id, until).await.unwrap();
+            set_due_override(&pool, id, Some(date(20))).await.unwrap();
+
+            // Refetched unchanged, or losing an item, it stays snoozed.
+            fetch(&[bug(), patch("one")], 2).await;
+            fetch(&[bug()], 2).await;
+            assert!(ids(&pool, &["a"], Filter::Active, 2).await.is_empty());
+
+            // A new item wakes it, keeping the rest of its state.
+            fetch(&[bug(), patch("one")], 2).await;
+            assert_eq!(group(&pool, "one").await, id);
+            assert_eq!(
+                states(&pool, 2).await,
+                [(
+                    "bug".to_string(),
+                    GroupState {
+                        due_override: Some(date(20)),
+                        ..GroupState::default()
+                    }
+                )],
+                "snoozed until {until:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -1914,6 +1964,17 @@ mod tests {
         .await
         .unwrap();
         let (one, two) = (group(&pool, "one").await, group(&pool, "two").await);
+        // A patch for one bug, so that it isn't new when it names both.
+        replace_items(
+            &pool,
+            "b",
+            &[referring("patch", 1, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(group(&pool, "patch").await, one);
         set_snooze(&pool, one, Some(time(9))).await.unwrap();
         set_due_override(&pool, one, Some(date(20))).await.unwrap();
         set_snooze(&pool, two, None).await.unwrap();
@@ -1940,6 +2001,51 @@ mod tests {
                 "one".to_string(),
                 GroupState {
                     snoozed_until: Some(time(9)),
+                    due_override: Some(date(15)),
+                    ..GroupState::default()
+                }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_item_merging_snoozed_groups_wakes_them() {
+        let pool = pool().await;
+        replace_items(
+            &pool,
+            "a",
+            &[
+                referring("one", 1, None, &[1]),
+                referring("two", 1, None, &[2]),
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let (one, two) = (group(&pool, "one").await, group(&pool, "two").await);
+        set_snooze(&pool, one, Some(time(9))).await.unwrap();
+        set_snooze(&pool, two, None).await.unwrap();
+        set_due_override(&pool, two, Some(date(15))).await.unwrap();
+
+        // A new patch for both bugs joins them.
+        replace_items(
+            &pool,
+            "b",
+            &[referring("patch", 1, None, &[1, 2])],
+            &HashSet::new(),
+            time(2),
+        )
+        .await
+        .unwrap();
+        let merged = group(&pool, "patch").await;
+        assert!(merged != one && merged != two);
+        assert_eq!(group(&pool, "two").await, merged);
+        assert_eq!(
+            states(&pool, 2).await,
+            [(
+                "one".to_string(),
+                GroupState {
                     due_override: Some(date(15)),
                     ..GroupState::default()
                 }
@@ -2138,6 +2244,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(title("one").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_part_split_off_a_group_takes_no_title() {
+        let pool = pool().await;
+        let items = |patch: &[u32]| {
+            [
+                referring("one", 1, None, &[1]),
+                referring("two", 1, None, &[2]),
+                referring("three", 1, None, &[2]),
+                referring("four", 1, None, &[2]),
+                referring("patch", 1, None, patch),
+                item("solo", 1, None),
+            ]
+        };
+        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        let id = group(&pool, "one").await;
+        set_title(&pool, id, Some("Bugs")).await.unwrap();
+        set_due_override(&pool, id, Some(date(9))).await.unwrap();
+        // The title and due override of the group of the item `id`.
+        let state = async |id: &str| -> (Option<String>, Option<NaiveDate>) {
+            sqlx::query_as("SELECT title, due_override FROM groups WHERE id = ?1")
+                .bind(group(&pool, id).await)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        // The part that keeps the group keeps its title; the other keeps
+        // its dates but not the title.
+        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), time(1))
+            .await
+            .unwrap();
+        assert_eq!(group(&pool, "two").await, id);
+        assert_eq!(state("two").await, (Some("Bugs".into()), Some(date(9))));
+        assert_eq!(state("one").await, (None, Some(date(9))));
+
+        // Likewise an item taken out of a group joined by hand.
+        join_groups(
+            &pool,
+            group(&pool, "two").await,
+            group(&pool, "solo").await,
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(group(&pool, "solo").await, group(&pool, "two").await);
+        assert_eq!(state("solo").await.0.as_deref(), Some("Bugs"));
+        remove_from_group(&pool, "a", "solo", time(1))
+            .await
+            .unwrap();
+        assert_eq!(state("two").await.0.as_deref(), Some("Bugs"));
+        assert_eq!(state("solo").await, (None, Some(date(9))));
     }
 
     /// The listed group with the item `id`.
@@ -2629,6 +2790,50 @@ mod tests {
         assert_eq!(groups[0].id, merged);
         assert_eq!(groups[0].state.title.as_deref(), Some("Two"));
         assert_eq!(groups[0].state.due_override, Some(date(5)));
+    }
+
+    #[tokio::test]
+    async fn a_part_moved_to_another_context_takes_no_title() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        for (source, id) in [("a", "bug"), ("b", "patch")] {
+            replace_items(
+                &pool,
+                source,
+                &[referring(id, 1, None, &[1])],
+                &HashSet::new(),
+                time(1),
+            )
+            .await
+            .unwrap();
+        }
+        let id = group_in(&pool, "c", "bug").await;
+        set_title(&pool, id, Some("Bug")).await.unwrap();
+        set_snooze(&pool, id, None).await.unwrap();
+
+        sqlx::query("UPDATE sources SET context_id = 'd' WHERE id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        regroup(&pool, time(1)).await.unwrap();
+        // The rest keeps the group and its title; the moved item keeps the
+        // snooze, not being new, but not the title.
+        assert_eq!(group_in(&pool, "c", "patch").await, id);
+        assert_eq!(
+            state_of(&pool, "b").await,
+            GroupState {
+                snoozed_forever: true,
+                title: Some("Bug".into()),
+                ..GroupState::default()
+            }
+        );
+        assert_eq!(
+            state_of(&pool, "a").await,
+            GroupState {
+                snoozed_forever: true,
+                ..GroupState::default()
+            }
+        );
     }
 
     #[tokio::test]
