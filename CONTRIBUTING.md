@@ -370,7 +370,9 @@ Also remember:
 
 `fetch` returns every item, event and job the source currently has, as
 `SourceEntry::Item`, `SourceEntry::Event` and `SourceEntry::Job`; those it
-no longer returns are dropped. A source can return any mix, but types
+no longer returns are dropped. So fail rather than return a partial or empty
+list when paging is cut short or a response isn't understood: a failed
+fetch keeps what was stored and shows its error. A source can return any mix, but types
 usually return one kind: declare a type whose sources only return events
 with `SourceType::events_only`, or only jobs with `SourceType::jobs_only`,
 which tells the settings page (`events_only` or `jobs_only` in

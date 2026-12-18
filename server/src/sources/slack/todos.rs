@@ -16,6 +16,11 @@
 //! `Due` is `none set` without a due date. Reminders the user created have
 //! `Source: manually created` and no `Link`.
 //!
+//! A page without to-dos says `No to-dos found.`, or `No to-dos on this
+//! page.` when more pages follow: pages can be short or empty and still have
+//! a next page, given after the blocks as
+//! ``More to-dos are available. Pass `cursor="..."` to fetch the next page.``
+//!
 //! Times are local times in the user's Slack time zone, labelled with its
 //! abbreviation (e.g. `PST`), which doesn't reliably say which zone it is.
 //! The due date is taken as printed, and the creation time is read in the
@@ -27,7 +32,6 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::Value;
-use tracing::warn;
 
 /// One of the user's to-dos.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,33 +74,37 @@ static MESSAGE_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Parses a page of the tool's output, reading its local times in
-/// `timezone`.
-pub fn parse_page(output: &str, timezone: Tz) -> Page {
-    let text = serde_json::from_str::<Value>(output)
-        .ok()
-        .and_then(|json| json["result"].as_str().map(str::to_string))
-        .unwrap_or_else(|| output.to_string());
-    let starts: Vec<usize> = BLOCK_START.find_iter(&text).map(|m| m.end()).collect();
+/// `timezone`. Fails if any of it isn't understood: an empty list for output
+/// that only looked empty would make every item of the source disappear.
+pub fn parse_page(output: &str, timezone: Tz) -> Result<Page, String> {
+    let json: Value =
+        serde_json::from_str(output).map_err(|_| "the to-do list isn't JSON".to_string())?;
+    let text = json["result"]
+        .as_str()
+        .ok_or("the to-do list has no result text")?;
+    let starts: Vec<usize> = BLOCK_START.find_iter(text).map(|m| m.end()).collect();
     let todos = starts
         .iter()
         .enumerate()
-        .filter_map(|(i, &start)| {
+        .map(|(i, &start)| {
             let end = starts.get(i + 1).map_or(text.len(), |&next| {
                 // Back to the start of the next block's number.
                 text[..next].rfind('\n').unwrap_or(next)
             });
-            let block = &text[start..end];
-            let todo = parse_todo(block, timezone);
-            if todo.is_none() {
-                warn!(block, "skipping a Slack to-do that didn't parse");
-            }
-            todo
+            parse_todo(&text[start..end], timezone)
+                .map_err(|e| format!("to-do {} didn't parse: {e}", i + 1))
         })
-        .collect();
-    Page {
-        todos,
-        cursor: cursor(&text),
+        .collect::<Result<Vec<_>, _>>()?;
+    if todos.is_empty()
+        && !text.contains("No to-dos found")
+        && !text.contains("No to-dos on this page")
+    {
+        return Err("the to-do list has no to-dos and doesn't say there are none".into());
     }
+    Ok(Page {
+        todos,
+        cursor: cursor(text)?,
+    })
 }
 
 /// The value of the line starting `label: `.
@@ -107,16 +115,28 @@ fn field<'a>(block: &'a str, label: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
+/// The value of the line starting `label: `, or an error saying it's
+/// missing.
+fn required<'a>(block: &'a str, label: &str) -> Result<&'a str, String> {
+    field(block, label).ok_or_else(|| format!("no {label}"))
+}
+
 /// Parses a block, which starts just after the title's opening `**`.
-fn parse_todo(block: &str, timezone: Tz) -> Option<Todo> {
-    let (title, rest) = block.split_once("\n   ID:")?;
-    let title = title.trim_end().strip_suffix("**")?;
+fn parse_todo(block: &str, timezone: Tz) -> Result<Todo, String> {
+    let (title, rest) = block.split_once("\n   ID:").ok_or("no ID")?;
+    let title = title
+        .trim_end()
+        .strip_suffix("**")
+        .ok_or("the title doesn't end in **")?;
     let rest = format!("ID:{rest}");
-    let id = field(&rest, "ID").filter(|id| !id.is_empty())?;
-    let completed = field(&rest, "Status")? == "completed";
-    let due = match field(&rest, "Due")? {
+    let id = required(&rest, "ID")?;
+    if id.is_empty() {
+        return Err("an empty ID".into());
+    }
+    let completed = required(&rest, "Status")? == "completed";
+    let due = match required(&rest, "Due")? {
         "none set" => None,
-        due => Some(parse_date(due)?),
+        due => Some(parse_date(due).ok_or("the Due isn't a date")?),
     };
     let source = match field(&rest, "Source").unwrap_or_default() {
         source if source.starts_with("Salesforce") => TodoSource::Salesforce,
@@ -128,13 +148,14 @@ fn parse_todo(block: &str, timezone: Tz) -> Option<Todo> {
             None => TodoSource::Other,
         },
     };
-    Some(Todo {
+    Ok(Todo {
         id: id.to_string(),
         title: title.trim().to_string(),
         completed,
         due,
         source,
-        created: parse_time(field(&rest, "Created")?, timezone)?,
+        created: parse_time(required(&rest, "Created")?, timezone)
+            .ok_or("the Created isn't a time")?,
         link: field(&rest, "Link")
             .filter(|link| !link.is_empty())
             .map(str::to_string),
@@ -162,16 +183,46 @@ fn parse_time(value: &str, timezone: Tz) -> Option<DateTime<Utc>> {
     Some(time)
 }
 
-static CURSOR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)cursor[^`"\n]*[`"]([^`"\s]+)[`"]"#).unwrap());
+/// The line giving the cursor for the next page.
+static CURSOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"^More to-dos are available\. Pass `cursor="([^"`\s]+)"` to fetch the next page\.$"#,
+    )
+    .unwrap()
+});
 
-/// The cursor for the next page, quoted in backticks or double quotes after
-/// the word "cursor" (the format hasn't been seen yet), on a line that isn't
-/// part of a to-do.
-fn cursor(text: &str) -> Option<String> {
-    text.lines()
-        .filter(|line| !line.starts_with(' ') && !BLOCK_START.is_match(line))
-        .find_map(|line| CURSOR.captures(line).map(|c| c[1].to_string()))
+/// The cursor for the next page, if a line outside the to-do blocks gives
+/// one, or an error if one mentions a cursor or next page in a way that
+/// isn't understood.
+fn cursor(text: &str) -> Result<Option<String>, String> {
+    let (before, after) = outside_blocks(text);
+    let mut cursor = None;
+    for line in before.lines().chain(after.lines()).map(str::trim) {
+        let lower = line.to_lowercase();
+        if !lower.contains("cursor") && !lower.contains("next page") {
+            continue;
+        }
+        let Some(c) = CURSOR.captures(line) else {
+            return Err("the to-do list mentions a next page but no cursor".into());
+        };
+        cursor.get_or_insert_with(|| c[1].to_string());
+    }
+    Ok(cursor)
+}
+
+/// The text before the first to-do block and after the last one's indented
+/// lines, as a title can run over several lines.
+fn outside_blocks(text: &str) -> (&str, &str) {
+    let Some(first) = BLOCK_START.find(text) else {
+        return (text, "");
+    };
+    let blocks = &text[first.start()..];
+    let end = blocks.rfind("\n   ").map_or(0, |i| {
+        blocks[i + 1..]
+            .find('\n')
+            .map_or(blocks.len(), |j| i + 1 + j)
+    });
+    (&text[..first.start()], &blocks[end..])
 }
 
 #[cfg(test)]
@@ -191,7 +242,7 @@ mod tests {
 
     #[test]
     fn parses_to_dos() {
-        let page = parse_page(PAGE, Tz::UTC);
+        let page = parse_page(PAGE, Tz::UTC).unwrap();
         assert_eq!(page.cursor, None);
         assert_eq!(
             page.todos,
@@ -249,35 +300,67 @@ mod tests {
     #[test]
     fn parses_empty_pages() {
         let page = parse_page(
-            r###"{"result":"## To-dos\n\nNo to-dos found.\n\nFilters applied: status=completed, sort_by=date_due, sort_direction=asc. Widening or removing these filters may return to-dos.\n"}"###,
+            r###"{"result":"## To-dos\n\nNo to-dos found.\n\nFilters applied: status=pending, sort_by=date_due, sort_direction=asc. Widening or removing these filters may return to-dos.\n"}"###,
             Tz::UTC,
         );
-        assert_eq!(page, Page::default());
+        assert_eq!(page, Ok(Page::default()));
+
+        // Pages can be empty with more to come.
+        let page = parse_page(
+            r###"{"result":"## To-dos\n\nNo to-dos on this page.\n\nFilters applied: status=all, sort_by=date_due, sort_direction=asc. Widening or removing these filters may return to-dos.\n\nMore to-dos are available. Pass `cursor=\"dG9kb3M6YWJjZGVm=\"` to fetch the next page.\n"}"###,
+            Tz::UTC,
+        );
+        assert_eq!(
+            page,
+            Ok(Page {
+                todos: Vec::new(),
+                cursor: Some("dG9kb3M6YWJjZGVm=".into()),
+            })
+        );
+    }
+
+    fn with_pagination(pagination: &str) -> Result<Page, String> {
+        parse_page(
+            &json_page(&format!(
+                "## To-dos\n\n1 to-dos, sorted by due date, earliest first.\n\n1. **A**\n   ID: a\n   Status: pending\n   Due: none set\n   Source: manually created\n   Created: 2026-12-11 16:07:34 GMT\n\n{pagination}"
+            )),
+            Tz::UTC,
+        )
     }
 
     #[test]
     fn reads_cursors() {
-        let page = |pagination: &str| {
-            parse_page(
-                &json_page(&format!(
-                    "1. **A**\n   ID: a\n   Status: pending\n   Due: none set\n   Source: manually created\n   Created: 2026-12-11 16:07:34 GMT\n\n{pagination}"
-                )),
-                Tz::UTC,
-            )
-        };
-        assert_eq!(
-            page("More to-dos available. Use cursor `abc=` for the next page.")
-                .cursor
-                .as_deref(),
-            Some("abc=")
-        );
-        assert_eq!(
-            page("Pagination: more results. Use cursor: \"def==\"")
-                .cursor
-                .as_deref(),
-            Some("def==")
-        );
-        assert_eq!(page("").todos.len(), 1);
+        let page = with_pagination(
+            "More to-dos are available. Pass `cursor=\"abc=\"` to fetch the next page.\n",
+        )
+        .unwrap();
+        assert_eq!(page.cursor.as_deref(), Some("abc="));
+        assert_eq!(page.todos.len(), 1);
+        assert_eq!(with_pagination("").unwrap().cursor, None);
+    }
+
+    #[test]
+    fn fails_on_cursors_it_cant_read() {
+        for pagination in [
+            "More to-dos available. Use cursor `abc=`.",
+            "More to-dos are available. Pass `cursor=\"\"` to fetch the next page.",
+            "Fetch the next page with the token xyz.",
+        ] {
+            assert!(with_pagination(pagination).is_err(), "{pagination}");
+        }
+    }
+
+    #[test]
+    fn ignores_cursors_in_titles() {
+        let page = parse_page(
+            &json_page(
+                "1. **Fix the cursor\nso it blinks**\n   ID: a\n   Status: pending\n   Due: none set\n   Source: manually created\n   Created: 2026-12-11 16:07:34 GMT\n",
+            ),
+            Tz::UTC,
+        )
+        .unwrap();
+        assert_eq!(page.todos[0].title, "Fix the cursor\nso it blinks");
+        assert_eq!(page.cursor, None);
     }
 
     fn json_page(text: &str) -> String {
@@ -285,14 +368,30 @@ mod tests {
     }
 
     #[test]
-    fn skips_to_dos_that_dont_parse() {
+    fn fails_on_output_it_doesnt_understand() {
+        for output in [
+            "<html>Bad gateway</html>".to_string(),
+            r#"{"error":"something broke"}"#.to_string(),
+            r#"{"result":["not text"]}"#.to_string(),
+            // Neither to-dos nor saying there are none.
+            json_page("## To-dos\n\nSomething else.\n"),
+        ] {
+            assert!(parse_page(&output, Tz::UTC).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn fails_on_to_dos_that_dont_parse() {
         let page = parse_page(
             &json_page(
-                "1. **No id**\n   Status: pending\n\n2. **Fine**\n   ID: b\n   Status: pending\n   Due: soon\n",
+                "1. **Fine**\n   ID: a\n   Status: pending\n   Due: none set\n   Created: 2026-12-11 16:07:34 GMT\n\n2. **Bad**\n   ID: b\n   Status: pending\n   Due: soon\n   Created: 2026-12-11 16:07:34 GMT\n",
             ),
             Tz::UTC,
         );
-        assert_eq!(page.todos, []);
+        assert_eq!(
+            page,
+            Err("to-do 2 didn't parse: the Due isn't a date".into())
+        );
     }
 
     #[test]
@@ -302,7 +401,8 @@ mod tests {
                 "1. **A**\n   ID: a\n   Status: pending\n   Due: 2026-12-15 03:40:44 PST [OVERDUE]\n   Source: manually created\n   Created: 2026-12-14 17:30:00 PST\n\n2. **B**\n   ID: b\n   Status: pending\n   Due: 2026-12-16 23:59:00 CET\n   Source: manually created\n   Created: 2026-12-01 09:00:00 GMT\n",
             ),
             Tz::America__Los_Angeles,
-        );
+        )
+        .unwrap();
         let [a, b] = &page.todos[..] else {
             panic!("expected two to-dos, got {:?}", page.todos);
         };

@@ -43,8 +43,15 @@ const COMPLETE: &str = "complete";
 const TODOS: &str = "todos";
 /// Results per page, the most the tool returns.
 const PAGE_SIZE: u32 = 20;
-/// Stops runaway paging.
-const MAX_PAGES: usize = 5;
+/// Stops runaway paging. Reaching it with more pages to come fails the fetch
+/// (except for the search enriching to-dos), rather than leaving items out
+/// without a sign; pages can be short or even empty, so it's generous.
+const MAX_PAGES: usize = 20;
+/// The pages of the search enriching to-dos that are read: it finds
+/// completed to-dos' messages too, newest first, so it only ever grows.
+const ENRICHING_PAGES: usize = 5;
+/// The statuses of unfinished to-dos, each listed with its own paging.
+const UNFINISHED: &[&str] = &["pending", "snoozed"];
 
 /// What a source shows: `(value, search filter, label, what the user did to
 /// its messages, for their context)`.
@@ -179,12 +186,19 @@ pub struct SlackSource {
 }
 
 impl SlackSource {
-    /// The messages the search finds with `filter`.
+    /// The messages the search finds with `filter`. For to-dos, whose
+    /// messages it just enriches, only the first [`ENRICHING_PAGES`] pages
+    /// are read; otherwise more than [`MAX_PAGES`] is an error.
     async fn messages(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Message>, McpError> {
         let search = tool(names, SEARCH_TOOL, "search")?;
         let mut messages = Vec::new();
         let mut cursor = None;
-        for _ in 0..MAX_PAGES {
+        let pages = if self.todos {
+            ENRICHING_PAGES
+        } else {
+            MAX_PAGES
+        };
+        for _ in 0..pages {
             let mut arguments = json!({
                 "filters": self.filter,
                 "natural_language_query": "",
@@ -195,31 +209,51 @@ impl SlackSource {
             if let Some(cursor) = cursor {
                 arguments["cursor"] = json!(cursor);
             }
-            let page = results::parse_page(&mcp.call_tool(&search, arguments).await?);
+            let page = results::parse_page(&mcp.call_tool(&search, arguments).await?)
+                .map_err(McpError::Unexpected)?;
             messages.extend(page.messages);
             cursor = page.cursor;
             if cursor.is_none() {
                 break;
             }
         }
+        if cursor.is_some() && !self.todos {
+            return Err(McpError::Api(format!(
+                "there are more than {MAX_PAGES} pages of saved messages"
+            )));
+        }
         Ok(messages)
     }
 
-    /// Every to-do, completed or not.
+    /// The unfinished to-dos, pending or snoozed.
     async fn list_todos(&self, mcp: &Mcp, names: &[String]) -> Result<Vec<Todo>, McpError> {
         let list = tool(names, LIST_TODOS_TOOL, "to-dos")?;
-        let mut todos = Vec::new();
-        let mut cursor = None;
-        for _ in 0..MAX_PAGES {
-            let mut arguments = json!({ "status": "all", "limit": TODOS_PAGE_SIZE });
-            if let Some(cursor) = cursor {
-                arguments["cursor"] = json!(cursor);
+        let mut todos: Vec<Todo> = Vec::new();
+        for status in UNFINISHED {
+            // A cursor is only valid for the status it was given for.
+            let mut cursor = None;
+            for _ in 0..MAX_PAGES {
+                let mut arguments = json!({ "status": status, "limit": TODOS_PAGE_SIZE });
+                if let Some(cursor) = cursor {
+                    arguments["cursor"] = json!(cursor);
+                }
+                let page =
+                    todos::parse_page(&mcp.call_tool(&list, arguments).await?, self.timezone)
+                        .map_err(McpError::Unexpected)?;
+                for todo in page.todos {
+                    if !todos.iter().any(|t| t.id == todo.id) {
+                        todos.push(todo);
+                    }
+                }
+                cursor = page.cursor;
+                if cursor.is_none() {
+                    break;
+                }
             }
-            let page = todos::parse_page(&mcp.call_tool(&list, arguments).await?, self.timezone);
-            todos.extend(page.todos);
-            cursor = page.cursor;
-            if cursor.is_none() {
-                break;
+            if cursor.is_some() {
+                return Err(McpError::Api(format!(
+                    "there are more than {MAX_PAGES} pages of {status} to-dos"
+                )));
             }
         }
         Ok(todos)
@@ -244,6 +278,7 @@ impl SlackSource {
         let workspace = account.workspace_id.as_deref();
         Ok(todos
             .iter()
+            // A guard, as only unfinished ones are asked for.
             .filter(|todo| !todo.completed)
             .filter_map(|todo| todo_item(todo, &messages, self.done, workspace))
             .collect())
@@ -310,6 +345,10 @@ fn todo_actions() -> Vec<QuickAction> {
 /// The item for a to-do, using the search's copy of its message if it has
 /// one. Salesforce tasks are left out, and so are to-dos without a link
 /// unless the account's `workspace` id gives them one.
+///
+/// A to-do's URL and times are always its own, so it stays the same item
+/// (with its group's state) whether or not its message is in the search's
+/// results; the search's copy only adds the channel, sender and whole text.
 fn todo_item(
     todo: &Todo,
     messages: &HashMap<(&str, &str), &Message>,
@@ -319,7 +358,12 @@ fn todo_item(
     let mut item = match &todo.source {
         TodoSource::Salesforce => return None,
         TodoSource::Message { channel_id, ts } => {
-            match messages.get(&(channel_id.as_str(), ts.as_str())) {
+            let url = todo.link.clone().unwrap_or_else(|| {
+                references::slack_message(channel_id, ts)
+                    .url()
+                    .unwrap_or_default()
+            });
+            let mut item = match messages.get(&(channel_id.as_str(), ts.as_str())) {
                 Some(message) => item(message, done),
                 // Only what the to-do says about it.
                 None => item(
@@ -329,16 +373,16 @@ fn todo_item(
                         from: None,
                         ts: ts.clone(),
                         time: todo.created,
-                        permalink: todo.link.clone().unwrap_or_else(|| {
-                            references::slack_message(channel_id, ts)
-                                .url()
-                                .unwrap_or_default()
-                        }),
+                        permalink: url.clone(),
                         text: todo.title.clone(),
                     },
                     done,
                 ),
-            }
+            };
+            item.url = url;
+            item.modified = todo.created;
+            item.created = Some(todo.created);
+            item
         }
         TodoSource::Other => {
             let url = todo.link.clone().or_else(|| {
@@ -575,6 +619,29 @@ mod tests {
         );
         assert_eq!(item.due, NaiveDate::from_ymd_opt(2026, 12, 12));
         assert_eq!(item.actions, todo_actions());
+
+        // Identified and dated by the to-do, found or not.
+        let linked = todo(
+            in_c1.clone(),
+            Some("https://example.slack.com/archives/C1/p1"),
+        );
+        let found_item = todo_item(&linked, &found, done, None).unwrap();
+        let alone_item = todo_item(&linked, &HashMap::new(), done, None).unwrap();
+        for item in [&found_item, &alone_item] {
+            assert_eq!(item.url, "https://example.slack.com/archives/C1/p1");
+            assert_eq!(item.created, Some(linked.created));
+            assert_eq!(item.modified, linked.created);
+            assert_eq!(
+                item.link.as_deref(),
+                Some("https://app.slack.com/messages/C1/p1795694773642799")
+            );
+        }
+        // Without a link of its own, the message's in the app.
+        let item = todo_item(&todo(in_c1.clone(), None), &found, done, None).unwrap();
+        assert_eq!(
+            item.url,
+            "https://app.slack.com/messages/C1/p1795694773642799"
+        );
 
         // Only the to-do.
         let item = todo_item(

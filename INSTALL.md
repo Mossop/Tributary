@@ -403,7 +403,7 @@ A Bugzilla account and what to show:
 A Slack account and what to show:
 
 - **Saved messages**, from every channel and DM you can see, newest first
-  (up to 100). Each item is the message's first line (or with
+  (up to 400: with more, the source shows an error instead). Each item is the message's first line (or with
   [`[summaries]`](#group-summaries) set, a title the model writes from the
   whole message when there's more), links to it in Slack, and is dated by
   when it was sent.
@@ -413,12 +413,18 @@ A Slack account and what to show:
   it. A to-do for a message shows the message as saved messages do, and a
   reminder you created shows its title and links to your to-dos page if the
   account has a workspace ID; without one, reminders are left out.
-  Salesforce tasks are left out. Slack prints to-dos' times in your Slack
+  Salesforce tasks are left out. A to-do links to and is dated by the
+  to-do itself (when it was made), so it stays the same item whether or not
+  Slack's search finds its message; upgrading to a version that does this
+  makes such to-dos new items once, losing their snooze, dates and title.
+  Slack prints to-dos' times in your Slack
   time zone, so set `[server] timezone` to the same zone for their creation
-  times to be read correctly.
+  times to be read correctly. Up to 1,000 pending and 1,000 snoozed to-dos
+  are read; with more, the source shows an error instead.
 
-The gateway's results are text written for agents, which Tributary parses;
-results it can't parse are skipped and logged.
+The gateway's results are text written for agents, which Tributary parses.
+If any of it can't be parsed, the source shows an error saying what wasn't
+understood and keeps the items it had.
 
 ### Try pushes
 

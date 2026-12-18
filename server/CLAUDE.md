@@ -81,6 +81,11 @@ source contract and how the tests are set up.
   (`results.rs`, `todos.rs`): `slack_list_todos` prints local times with a
   zone abbreviation, which isn't reliably parseable, and no tool gives
   the workspace id, hence the account's optional `workspace_id`.
+  Output that isn't understood fails the fetch, by the owner's choice: an
+  empty list would drop every item without a sign. Slack never deletes
+  completed to-dos, so only `pending` and `snoozed` are listed (a cursor
+  is only valid for its status). Its pages can be short or even empty and
+  still have a next page.
 - **Treeherder**: refuses library default user agents with a 403, hence
   `User-Agent: tributary`. The module is `treeherder.rs` because `try` is
   a keyword.

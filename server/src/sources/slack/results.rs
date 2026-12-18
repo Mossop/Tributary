@@ -13,13 +13,16 @@
 //! Text:
 //! > the message, in Slack's mrkdwn
 //! ```
+//!
+//! Without results it says `No results found.` Its `pagination_info` is
+//! ``For the next page of results use cursor `abc=` `` or `End of results -
+//! No more pages available.`
 
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde_json::Value;
-use tracing::warn;
 
 /// A message found by a search.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,33 +47,33 @@ pub struct Page {
     pub cursor: Option<String>,
 }
 
-/// Parses a page of the search tool's output.
-pub fn parse_page(output: &str) -> Page {
-    let (results, pagination) = match serde_json::from_str::<Value>(output) {
-        Ok(json) => (
-            json["results"].as_str().unwrap_or_default().to_string(),
-            json["pagination_info"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string(),
-        ),
-        Err(_) => (output.to_string(), String::new()),
-    };
+/// Parses a page of the search tool's output, failing if any of it isn't
+/// understood: an empty list for output that only looked empty would make
+/// every item of the source disappear.
+pub fn parse_page(output: &str) -> Result<Page, String> {
+    let json: Value =
+        serde_json::from_str(output).map_err(|_| "the search's output isn't JSON".to_string())?;
+    let results = json["results"]
+        .as_str()
+        .ok_or("the search's output has no results text")?;
+    let pagination = json["pagination_info"]
+        .as_str()
+        .ok_or("the search's output has no pagination_info")?;
     let messages = results
         .split("\n### Result ")
         .skip(1)
-        .filter_map(|block| {
-            let message = parse_message(block);
-            if message.is_none() {
-                warn!(block, "skipping a Slack search result that didn't parse");
-            }
-            message
+        .enumerate()
+        .map(|(i, block)| {
+            parse_message(block).map_err(|e| format!("search result {} didn't parse: {e}", i + 1))
         })
-        .collect();
-    Page {
-        messages,
-        cursor: cursor(&pagination),
+        .collect::<Result<Vec<_>, _>>()?;
+    if messages.is_empty() && !results.contains("No results found") {
+        return Err("the search's output has no results and doesn't say there are none".into());
     }
+    Ok(Page {
+        messages,
+        cursor: cursor(pagination)?,
+    })
 }
 
 /// The value of the line starting `label: `.
@@ -88,16 +91,25 @@ fn with_id(value: &str) -> Option<(&str, &str)> {
     Some((name.trim(), id.trim()))
 }
 
-fn parse_message(block: &str) -> Option<Message> {
-    let (channel, channel_id) = with_id(field(block, "Channel")?)?;
+/// The value of the line starting `label: `, or an error saying it's
+/// missing.
+fn required<'a>(block: &'a str, label: &str) -> Result<&'a str, String> {
+    field(block, label).ok_or_else(|| format!("no {label}"))
+}
+
+fn parse_message(block: &str) -> Result<Message, String> {
+    let (channel, channel_id) =
+        with_id(required(block, "Channel")?).ok_or("no ID in the Channel")?;
     let from = field(block, "From").and_then(with_id).map(|(name, _)| {
         // `Name <email>`, or empty for some bots.
         name.split_once(" <").map_or(name, |(name, _)| name).trim()
     });
-    let ts = field(block, "Message_ts")?;
-    let time = parse_ts(ts)?;
-    let permalink = field(block, "Permalink")?;
-    let permalink = permalink.split_once("](")?.1.strip_suffix(')')?;
+    let ts = required(block, "Message_ts")?;
+    let time = parse_ts(ts).ok_or("the Message_ts isn't a timestamp")?;
+    let permalink = required(block, "Permalink")?
+        .split_once("](")
+        .and_then(|(_, link)| link.strip_suffix(')'))
+        .ok_or("the Permalink isn't a markdown link")?;
     let text: Vec<&str> = block
         .lines()
         .skip_while(|line| !line.starts_with("Text:"))
@@ -106,7 +118,7 @@ fn parse_message(block: &str) -> Option<Message> {
         .filter_map(|line| line.strip_prefix('>'))
         .map(|line| line.strip_prefix(' ').unwrap_or(line))
         .collect();
-    Some(Message {
+    Ok(Message {
         channel_id: channel_id.to_string(),
         channel: channel.to_string(),
         from: from.filter(|f| !f.is_empty()).map(str::to_string),
@@ -124,11 +136,21 @@ fn parse_ts(ts: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(seconds.parse().ok()?, micros * 1000)
 }
 
-/// The cursor in `For the next page of results use cursor `abc=``.
-fn cursor(pagination: &str) -> Option<String> {
-    let (_, rest) = pagination.split_once("cursor `")?;
-    let cursor = rest.split_once('`')?.0;
-    (!cursor.is_empty()).then(|| cursor.to_string())
+/// The cursor in `For the next page of results use cursor `abc=``, or none
+/// if `pagination` doesn't mention one (`End of results - No more pages
+/// available.`).
+fn cursor(pagination: &str) -> Result<Option<String>, String> {
+    let lower = pagination.to_lowercase();
+    if !lower.contains("cursor") && !lower.contains("next page") {
+        return Ok(None);
+    }
+    pagination
+        .split_once("cursor `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .map(|(cursor, _)| cursor)
+        .filter(|cursor| !cursor.is_empty())
+        .map(|cursor| Some(cursor.to_string()))
+        .ok_or_else(|| "the search's pagination_info mentions a next page but no cursor".into())
 }
 
 static MRKDWN_LINK: LazyLock<Regex> =
@@ -162,7 +184,7 @@ mod tests {
 
     #[test]
     fn parses_messages_and_the_cursor() {
-        let page = parse_page(PAGE);
+        let page = parse_page(PAGE).unwrap();
         assert_eq!(page.cursor.as_deref(), Some("Q1VSUkVOVF9QQUdFOjI="));
         assert_eq!(page.messages.len(), 2);
 
@@ -190,17 +212,55 @@ mod tests {
     #[test]
     fn parses_the_last_page() {
         let page = parse_page(
-            r###"{"results":"# Search Results for: \n\nNo results found.\n","pagination_info":"End of results - No more pages available.\\n"}"###,
+            r###"{"results":"# Search Results for: \n\nNo results found.\n","pagination_info":"End of results - No more pages available.\n"}"###,
         );
-        assert_eq!(page, Page::default());
+        assert_eq!(page, Ok(Page::default()));
     }
 
     #[test]
-    fn skips_results_that_dont_parse() {
+    fn follows_empty_pages_with_a_cursor() {
+        let page = parse_page(
+            r###"{"results":"# Search Results for: \n\nNo results found.\n","pagination_info":"For the next page of results use cursor `abc=`\n"}"###,
+        );
+        assert_eq!(
+            page,
+            Ok(Page {
+                messages: Vec::new(),
+                cursor: Some("abc=".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn fails_on_output_it_doesnt_understand() {
+        for output in [
+            "<html>Bad gateway</html>",
+            r#"{"error":"something broke"}"#,
+            r###"{"results":"# Search Results for: \n\nNo results found.\n"}"###,
+            // Neither results nor saying there are none.
+            r#"{"results":"Something else","pagination_info":""}"#,
+        ] {
+            assert!(parse_page(output).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn fails_on_results_that_dont_parse() {
         let page = parse_page(
             r###"{"results":"## Messages\n### Result 1 of 1\nChannel: #general (ID: C1)\nText: \n> no timestamp or link\n","pagination_info":""}"###,
         );
-        assert_eq!(page.messages, []);
+        assert_eq!(
+            page,
+            Err("search result 1 didn't parse: no Message_ts".to_string())
+        );
+    }
+
+    #[test]
+    fn fails_on_cursors_it_cant_read() {
+        let page = parse_page(
+            r###"{"results":"No results found.","pagination_info":"For the next page of results use cursor abc="}"###,
+        );
+        assert!(page.is_err());
     }
 
     #[test]

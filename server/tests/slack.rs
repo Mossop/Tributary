@@ -141,18 +141,28 @@ fn todo(
     )
 }
 
+/// A page of `slack_list_todos`' output, as the tool writes it.
 fn todos_page(todos: &[String], cursor: Option<&str>) -> String {
     let pagination = cursor
-        .map(|c| format!("More to-dos available. Use cursor `{c}`.\n"))
+        .map(|c| {
+            format!("More to-dos are available. Pass `cursor=\"{c}\"` to fetch the next page.\n")
+        })
         .unwrap_or_default();
-    json!({
-        "result": format!(
-            "## To-dos\n\n{} to-dos, sorted by due date, earliest first.\n\n{}{pagination}",
+    let filters = "Filters applied: status=pending, sort_by=date_due, sort_direction=asc.";
+    let text = match (todos, cursor) {
+        ([], None) => format!(
+            "## To-dos\n\nNo to-dos found.\n\n{filters} Widening or removing these filters may return to-dos.\n"
+        ),
+        ([], Some(_)) => format!(
+            "## To-dos\n\nNo to-dos on this page.\n\n{filters} Widening or removing these filters may return to-dos.\n\n{pagination}"
+        ),
+        _ => format!(
+            "## To-dos\n\n{} to-dos, sorted by due date, earliest first.\n{filters}\n\n{}{pagination}",
             todos.len(),
             todos.concat()
         ),
-    })
-    .to_string()
+    };
+    json!({ "result": text }).to_string()
 }
 
 /// A search result block.
@@ -171,8 +181,12 @@ fn page(results: &[String], cursor: Option<&str>) -> String {
         Some(cursor) => format!("For the next page of results use cursor `{cursor}`\n"),
         None => "End of results - No more pages available.\n".to_string(),
     };
+    let results = match results {
+        [] => "No results found.\n".to_string(),
+        _ => format!("## Messages\n{}", results.concat()),
+    };
     json!({
-        "results": format!("# Search Results for: \n\n## Messages\n{}", results.concat()),
+        "results": format!("# Search Results for: \n\n{results}"),
         "pagination_info": pagination,
     })
     .to_string()
@@ -317,32 +331,60 @@ async fn lists_saved_messages() {
     assert_eq!(app.due_override(group).await.as_deref(), Some("2026-12-12"));
 }
 
-/// Mocks a to-do list across two pages: a message the search also finds, a
-/// reminder, then a message it doesn't, a completed to-do and a Salesforce
-/// task.
-async fn mock_todos(gateway: &MockServer) {
+/// The search's copy of to-do 1's message.
+fn todo_message() -> String {
+    result(
+        1,
+        "#general",
+        "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>",
+    )
+}
+
+/// To-do 1, for a message the search finds.
+fn first_todo() -> String {
+    todo(
+        1,
+        "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>",
+        "pending",
+        "2026-12-11 18:45:48 PST [OVERDUE]",
+        "saved message in channel C1 (message ts 1795694701.000100)",
+        Some(
+            "https://example.slack.com/archives/C1/p1795694701000100?thread_ts=1795694700.000100&cid=C1",
+        ),
+    )
+}
+
+/// Mocks the search finding `results` for to-dos.
+async fn mock_todos_search(gateway: &MockServer, results: &[String]) {
     call(SEARCH, json!({ "filters": "is:todos" }))
-        .respond_with(tool_text(&page(
-            &[result(
-                1,
-                "#general",
-                "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>",
-            )],
-            None,
-        )))
+        .respond_with(tool_text(&page(results, None)))
         .mount(gateway)
         .await;
-    call(LIST_TODOS, json!({ "status": "all", "limit": 50 }))
+}
+
+/// Mocks the to-dos: pending ones across three pages, the second empty (a
+/// message the search also finds, then a message it doesn't, a completed
+/// to-do and a Salesforce task), and snoozed ones (a reminder, and the
+/// first to-do again). Every status but those is refused.
+async fn mock_todos(gateway: &MockServer) {
+    mock_todos_search(gateway, &[todo_message()]).await;
+    call(LIST_TODOS, json!({ "status": "all" }))
+        .respond_with(tool_text("not asked for"))
+        .expect(0)
+        .mount(gateway)
+        .await;
+    call(LIST_TODOS, json!({ "status": "pending", "limit": 50 }))
+        .respond_with(tool_text(&todos_page(&[first_todo()], Some("p2"))))
+        .mount(gateway)
+        .await;
+    call(LIST_TODOS, json!({ "status": "pending", "cursor": "p2" }))
+        .respond_with(tool_text(&todos_page(&[], Some("p3="))))
+        .with_priority(1)
+        .mount(gateway)
+        .await;
+    call(LIST_TODOS, json!({ "status": "snoozed", "limit": 50 }))
         .respond_with(tool_text(&todos_page(
             &[
-                todo(
-                    1,
-                    "Review <https://bugzilla.mozilla.org/show_bug.cgi?id=42|the bug>",
-                    "pending",
-                    "2026-12-11 18:45:48 PST [OVERDUE]",
-                    "saved message in channel C1 (message ts 1795694701.000100)",
-                    Some("https://example.slack.com/archives/C1/p1795694701000100"),
-                ),
                 todo(
                     2,
                     "Water the plants",
@@ -351,12 +393,13 @@ async fn mock_todos(gateway: &MockServer) {
                     "manually created",
                     None,
                 ),
+                first_todo(),
             ],
-            Some("next"),
+            None,
         )))
         .mount(gateway)
         .await;
-    call(LIST_TODOS, json!({ "cursor": "next" }))
+    call(LIST_TODOS, json!({ "status": "pending", "cursor": "p3=" }))
         .respond_with(tool_text(&todos_page(
             &[
                 todo(
@@ -439,7 +482,8 @@ async fn lists_to_dos_across_pages() {
                 "T1",
                 "Review the bug",
                 &json!("#general · from Bob"),
-                "https://example.slack.com/archives/C1/p1795694701000100",
+                // The to-do's link, not the search's.
+                "https://example.slack.com/archives/C1/p1795694701000100?thread_ts=1795694700.000100&cid=C1",
                 &json!("2026-12-11"),
             ),
             (
@@ -581,4 +625,166 @@ async fn rejected_tokens_need_reconnecting() {
         "Slack account alice needs reconnecting in settings"
     );
     assert_eq!(app.get("/api/accounts").await[0]["revoked"], true);
+}
+
+/// The stored URL and modified time of a source's item.
+async fn url_and_modified(app: &TestApp, item: &str) -> (String, i64) {
+    sqlx::query_as("SELECT url, modified FROM items WHERE item_id = ?1")
+        .bind(item)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn output_it_cant_parse_fails_and_keeps_the_items() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_todos(&gateway).await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "todos").await;
+    app.refresh("default").await;
+    let before = todo_items(&app).await;
+    assert_eq!(before.len(), 2);
+
+    for output in [
+        "<html>Bad gateway</html>".to_string(),
+        todos_page(
+            &[todo(
+                1,
+                "No ID",
+                "pending",
+                "soon",
+                "manually created",
+                None,
+            )],
+            None,
+        )
+        .replace("   ID: T1\n", ""),
+    ] {
+        gateway.reset().await;
+        mock_gateway(&gateway).await;
+        mock_todos_search(&gateway, &[todo_message()]).await;
+        call(LIST_TODOS, json!({}))
+            .respond_with(tool_text(&output))
+            .mount(&gateway)
+            .await;
+        app.refresh("default").await;
+        let sources = app.get("/api/sources").await;
+        let error = sources[0]["status"]["last_error"].as_str().unwrap();
+        assert!(
+            error.starts_with("Slack request failed: unexpected response from the MCP server: "),
+            "{error}"
+        );
+        assert_eq!(todo_items(&app).await, before);
+        // The token's fine.
+        assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+    }
+}
+
+#[tokio::test]
+async fn to_dos_paging_cut_short_fails() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_todos_search(&gateway, &[]).await;
+    // Every page has another after it.
+    call(LIST_TODOS, json!({ "status": "pending" }))
+        .respond_with(tool_text(&todos_page(&[first_todo()], Some("more"))))
+        .mount(&gateway)
+        .await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "todos").await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["last_error"],
+        "Slack request failed: there are more than 20 pages of pending to-dos"
+    );
+    assert_eq!(app.items("default").await, json!([]));
+}
+
+#[tokio::test]
+async fn saved_messages_paging_cut_short_fails() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    call(SEARCH, json!({ "filters": "is:saved" }))
+        .respond_with(tool_text(&page(
+            &[result(1, "#general", "Hi")],
+            Some("more"),
+        )))
+        .mount(&gateway)
+        .await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "saved").await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["last_error"],
+        "Slack request failed: there are more than 20 pages of saved messages"
+    );
+}
+
+#[tokio::test]
+async fn to_dos_search_cut_short_is_fine() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    // It only adds to the to-dos, and has every to-do's message, finished
+    // or not.
+    call(SEARCH, json!({ "filters": "is:todos" }))
+        .respond_with(tool_text(&page(&[todo_message()], Some("more"))))
+        .mount(&gateway)
+        .await;
+    call(LIST_TODOS, json!({ "status": "pending" }))
+        .respond_with(tool_text(&todos_page(&[first_todo()], None)))
+        .mount(&gateway)
+        .await;
+    call(LIST_TODOS, json!({ "status": "snoozed" }))
+        .respond_with(tool_text(&todos_page(&[], None)))
+        .mount(&gateway)
+        .await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "todos").await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+    let items = todo_items(&app).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].2, json!("#general · from Bob"));
+}
+
+#[tokio::test]
+async fn to_dos_are_the_same_item_whether_the_search_finds_them_or_not() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    let mut seen = Vec::new();
+    for found in [vec![todo_message()], vec![]] {
+        gateway.reset().await;
+        mock_gateway(&gateway).await;
+        mock_todos_search(&gateway, &found).await;
+        call(LIST_TODOS, json!({ "status": "pending" }))
+            .respond_with(tool_text(&todos_page(&[first_todo()], None)))
+            .mount(&gateway)
+            .await;
+        call(LIST_TODOS, json!({ "status": "snoozed" }))
+            .respond_with(tool_text(&todos_page(&[], None)))
+            .mount(&gateway)
+            .await;
+        if seen.is_empty() {
+            let (_, account) = add_account(&app, &gateway, TOKEN).await;
+            add_source(&app, &account, "todos").await;
+        }
+        app.refresh("default").await;
+        let sources = app.get("/api/sources").await;
+        assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+        seen.push(url_and_modified(&app, "T1").await);
+    }
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(
+        seen[0].0,
+        "https://example.slack.com/archives/C1/p1795694701000100?thread_ts=1795694700.000100&cid=C1"
+    );
 }
