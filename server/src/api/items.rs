@@ -11,6 +11,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::info;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
@@ -626,8 +627,15 @@ pub async fn events(
     let events = BroadcastStream::new(ws.events.subscribe());
     let stream = events
         .filter_map(|event| async move {
-            let event = event.ok()?;
-            SseEvent::default().json_data(event).ok().map(Ok)
+            let event = match event {
+                Ok(event) => SseEvent::default().json_data(event),
+                // The client fell behind and events were dropped; it has to
+                // reload everything.
+                Err(BroadcastStreamRecvError::Lagged(_)) => {
+                    Ok(SseEvent::default().data(r#"{"type":"missed-events"}"#))
+                }
+            };
+            event.ok().map(Ok)
         })
         .take_until(async move { ws.shutting_down().await });
     Sse::new(stream).keep_alive(KeepAlive::default())

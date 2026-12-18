@@ -264,7 +264,9 @@ registry of source types and the running sources.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,
-  `group-state-changed` and `settings-changed`. The routes are all listed
+  `group-state-changed` and `settings-changed`; a browser that falls
+  behind gets `missed-events` instead of what it missed, and reloads
+  everything as it does when the stream opens again. The routes are all listed
   in `api/mod.rs`. In production the server also serves the built frontend
   from `static_dir`, falling back to `index.html` for the app's URLs.
 

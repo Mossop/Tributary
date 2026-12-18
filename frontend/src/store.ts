@@ -29,6 +29,14 @@ export function itemKey(item: Item): string {
 /** How often to tell the server we're active and reload while visible. */
 export const ACTIVITY_INTERVAL_MS = 60_000;
 
+/** How long to wait before trying again to load the dashboard or to open
+ * the event stream, doubling on each failure up to `MAX_RETRY_MS`. */
+export const FIRST_RETRY_MS = 1_000;
+export const MAX_RETRY_MS = 30_000;
+
+/** `EventSource.CLOSED`: the browser has given up on the stream. */
+const CLOSED = 2;
+
 const LAST_CONTEXT_KEY = "tributary:last-context";
 
 /** The context last viewed, kept for the session so that settings still
@@ -78,6 +86,9 @@ export interface State {
 
 export interface EventSourceLike {
   onmessage: ((event: MessageEvent) => void) | null;
+  onopen: ((event: Event) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  readyState: number;
   close(): void;
 }
 
@@ -113,6 +124,16 @@ export class Store extends EventTarget {
   private connect: (url: string) => EventSourceLike;
   private reload: () => void;
   private events: EventSourceLike | null = null;
+  /** The delay before opening the event stream again if it closes. */
+  private eventsDelay = FIRST_RETRY_MS;
+  /** Opening an event stream after one has been open means events may
+   * have been missed. */
+  private eventsOpened = false;
+  /** Pending: opening the event stream again, or loading the dashboard
+   * again after that failed. */
+  private eventsTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private loadSequence = 0;
   /** The most recent item load (see `loadItems`). */
@@ -141,9 +162,7 @@ export class Store extends EventTarget {
   }
 
   async start(route: Route) {
-    this.events = this.connect("/api/events");
-    this.events.onmessage = (event) =>
-      this.handleEvent(JSON.parse(event.data) as ServerEvent);
+    this.openEvents();
     this.timer = setInterval(() => {
       if (document.visibilityState == "visible") {
         this.tick();
@@ -152,6 +171,12 @@ export class Store extends EventTarget {
     document.addEventListener("visibilitychange", this.onVisibilityChange);
 
     api.pingActivity().catch(() => {});
+    await this.load(route);
+  }
+
+  /** Loads the dashboard, trying again after a growing delay while that
+   * fails, so it comes up by itself once the server is back. */
+  private async load(route: Route, delay = FIRST_RETRY_MS) {
     try {
       let [contexts, sources, sourceTypes, accounts, providers] =
         await Promise.all([
@@ -161,9 +186,22 @@ export class Store extends EventTarget {
           api.getAccounts(),
           api.getAccountProviders(),
         ]);
-      this.update({ contexts, sources, sourceTypes, accounts, providers });
+      this.update({
+        contexts,
+        sources,
+        sourceTypes,
+        accounts,
+        providers,
+        error: null,
+      });
     } catch (error) {
       this.fail(error);
+      if (!this.stopped) {
+        this.loadTimer = setTimeout(() => {
+          this.loadTimer = null;
+          this.load(route, Math.min(delay * 2, MAX_RETRY_MS));
+        }, delay);
+      }
       return;
     }
     if (route.view != "settings" && route.context == null) {
@@ -174,9 +212,55 @@ export class Store extends EventTarget {
     await this.refresh(true);
   }
 
+  /** Opens the event stream, opening it again after a growing delay if
+   * the browser gives up on it. */
+  private openEvents() {
+    let events = this.connect("/api/events");
+    this.events = events;
+    events.onmessage = (event) =>
+      this.handleEvent(JSON.parse(event.data) as ServerEvent);
+    events.onopen = () => {
+      this.eventsDelay = FIRST_RETRY_MS;
+      // Also after the browser reconnected by itself.
+      if (this.eventsOpened) {
+        this.catchUp();
+      }
+      this.eventsOpened = true;
+    };
+    events.onerror = () => {
+      // While the browser is reconnecting by itself the stream is
+      // CONNECTING. An answer other than a 200 (a proxy's while the server
+      // restarts) closes it for good.
+      if (events.readyState != CLOSED || this.events != events) {
+        return;
+      }
+      events.close();
+      this.events = null;
+      this.eventsTimer = setTimeout(() => {
+        this.eventsTimer = null;
+        this.openEvents();
+      }, this.eventsDelay);
+      this.eventsDelay = Math.min(this.eventsDelay * 2, MAX_RETRY_MS);
+    };
+  }
+
+  /** Reloads everything after events may have been missed. Before the
+   * dashboard has loaded, `load` will load it all anyway. */
+  private catchUp() {
+    if (this.state.loaded) {
+      this.loadSettings();
+    }
+  }
+
   stop() {
+    this.stopped = true;
     this.events?.close();
     this.events = null;
+    for (let timer of [this.eventsTimer, this.loadTimer]) {
+      if (timer != null) {
+        clearTimeout(timer);
+      }
+    }
     if (this.timer != null) {
       clearInterval(this.timer);
     }
@@ -580,6 +664,10 @@ export class Store extends EventTarget {
   handleEvent(event: ServerEvent) {
     if (event.type == "settings-changed") {
       this.loadSettings();
+      return;
+    }
+    if (event.type == "missed-events") {
+      this.catchUp();
       return;
     }
     // Groups can have items in any context's sources.

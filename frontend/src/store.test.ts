@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Account, AccountProvider, Context, SourceType } from "./api.ts";
 import { type Route, contextSettings } from "./route.ts";
-import { type EventSourceLike, Store } from "./store.ts";
+import {
+  type EventSourceLike,
+  FIRST_RETRY_MS,
+  MAX_RETRY_MS,
+  Store,
+} from "./store.ts";
 import {
   makeEvent,
   makeGroup,
@@ -66,10 +71,25 @@ let work: Route = { view: "items", context: "work" };
 
 class FakeEventSource implements EventSourceLike {
   onmessage: ((event: MessageEvent) => void) | null = null;
+  onopen: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  readyState = 0;
   closed = false;
 
   close() {
     this.closed = true;
+    this.readyState = 2;
+  }
+
+  open() {
+    this.readyState = 1;
+    this.onopen?.(new Event("open"));
+  }
+
+  /** Fails, as reconnecting (0, CONNECTING) or for good (2, CLOSED). */
+  error(readyState: number) {
+    this.readyState = readyState;
+    this.onerror?.(new Event("error"));
   }
 
   emit(data: unknown) {
@@ -868,5 +888,166 @@ describe("Store", () => {
     );
     expect(calls.map((c) => c.url)).toContain("/api/sources");
     expect(calls.map((c) => c.url)).toContain("/api/accounts");
+  });
+
+  describe("after an outage", () => {
+    let streams: FakeEventSource[];
+
+    /** The requests made to reload settings and the current items. */
+    let catchUp = [
+      "/api/contexts",
+      "/api/sources",
+      "/api/accounts",
+      "/api/contexts/work/items",
+      "/api/contexts/work/snoozed",
+      "/api/contexts/work/agenda",
+      "/api/contexts/work/jobs",
+    ];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      streams = [];
+      store = new Store({
+        connect: () => {
+          events = new FakeEventSource();
+          streams.push(events);
+          return events;
+        },
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("opens the event stream again with a growing delay", async () => {
+      routes();
+      await store.start(work);
+      expect(streams).toHaveLength(1);
+
+      // The browser reconnects by itself.
+      events.error(0);
+      await vi.advanceTimersByTimeAsync(MAX_RETRY_MS);
+      expect(streams).toHaveLength(1);
+      expect(events.closed).toBe(false);
+
+      events.error(2);
+      expect(streams[0].closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS - 1);
+      expect(streams).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(streams).toHaveLength(2);
+
+      events.error(2);
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(streams).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(streams).toHaveLength(3);
+
+      // Opening resets the delay.
+      events.open();
+      events.error(2);
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(streams).toHaveLength(4);
+    });
+
+    it("caps the delay", async () => {
+      routes();
+      await store.start(work);
+      for (let i = 0; i < 10; i++) {
+        events.error(2);
+        await vi.advanceTimersByTimeAsync(MAX_RETRY_MS);
+      }
+      expect(streams).toHaveLength(11);
+    });
+
+    it("doesn't open the event stream again once stopped", async () => {
+      routes();
+      await store.start(work);
+      events.error(2);
+      store.stop();
+      await vi.advanceTimersByTimeAsync(MAX_RETRY_MS);
+      expect(streams).toHaveLength(1);
+    });
+
+    it("reloads settings and items when the event stream opens again", async () => {
+      let calls = routes();
+      await store.start(work);
+      calls.length = 0;
+      events.open();
+      await vi.advanceTimersByTimeAsync(0);
+      // Not the first time.
+      expect(calls).toEqual([]);
+
+      // After the browser reconnected by itself.
+      events.error(0);
+      events.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.map((c) => c.url)).toEqual(catchUp);
+
+      // In a new stream.
+      calls.length = 0;
+      events.error(2);
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      events.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.map((c) => c.url)).toEqual(catchUp);
+    });
+
+    it("reloads settings and items when it missed events", async () => {
+      let calls = routes();
+      await store.start(work);
+      calls.length = 0;
+      events.emit({ type: "missed-events" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.map((c) => c.url)).toEqual(catchUp);
+    });
+
+    it("loads the dashboard again until that works", async () => {
+      routes({
+        "GET /api/contexts": new Response(
+          JSON.stringify({ error: "unavailable" }),
+          { status: 502 },
+        ),
+      });
+      await store.start({ view: "items", context: null });
+      expect(store.state.error).toBe("unavailable");
+      expect(store.state.loaded).toBe(false);
+
+      // Still failing: tried again after one delay, then after twice that.
+      let calls = routes({
+        "GET /api/contexts": new Response(
+          JSON.stringify({ error: "unavailable" }),
+          { status: 502 },
+        ),
+      });
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(calls.map((c) => c.url)).toContain("/api/contexts");
+      calls.length = 0;
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(calls).toEqual([]);
+      expect(store.state.error).toBe("unavailable");
+
+      routes();
+      await vi.advanceTimersByTimeAsync(FIRST_RETRY_MS);
+      expect(store.state.loaded).toBe(true);
+      expect(store.state.error).toBeNull();
+      expect(store.state.route).toEqual(work);
+      expect(store.state.items).toEqual([makeGroup()]);
+    });
+
+    it("doesn't load the dashboard again once stopped", async () => {
+      routes({
+        "GET /api/contexts": new Response(
+          JSON.stringify({ error: "unavailable" }),
+          { status: 502 },
+        ),
+      });
+      await store.start(work);
+      store.stop();
+      let calls = routes();
+      await vi.advanceTimersByTimeAsync(MAX_RETRY_MS);
+      expect(calls).toEqual([]);
+    });
   });
 });

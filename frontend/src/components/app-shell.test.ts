@@ -132,7 +132,13 @@ async function render(
   });
   let shell = document.createElement("app-shell");
   shell.store = new Store({
-    connect: () => ({ onmessage: null, close() {} }),
+    connect: () => ({
+      onmessage: null,
+      onopen: null,
+      onerror: null,
+      readyState: 0,
+      close() {},
+    }),
   });
   document.body.append(shell);
   let count = path.endsWith("/snoozed") ? snoozed.length : items.length;
@@ -358,7 +364,13 @@ describe("app-shell agenda", () => {
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
-      connect: () => ({ onmessage: null, close() {} }),
+      connect: () => ({
+        onmessage: null,
+        onopen: null,
+        onerror: null,
+        readyState: 0,
+        close() {},
+      }),
     });
     document.body.append(shell);
     // Settings don't load items.
@@ -520,7 +532,13 @@ describe("app-shell jobs", () => {
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
-      connect: () => ({ onmessage: null, close() {} }),
+      connect: () => ({
+        onmessage: null,
+        onopen: null,
+        onerror: null,
+        readyState: 0,
+        close() {},
+      }),
     });
     document.body.append(shell);
     await vi.waitFor(() => expect(shell.store.state.itemsLoaded).toBe(true));
@@ -732,7 +750,13 @@ describe("app-shell settings", () => {
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
-      connect: () => ({ onmessage: null, close() {} }),
+      connect: () => ({
+        onmessage: null,
+        onopen: null,
+        onerror: null,
+        readyState: 0,
+        close() {},
+      }),
     });
     document.body.append(shell);
     await vi.waitFor(() => expect(shell.store.state.loaded).toBe(true));

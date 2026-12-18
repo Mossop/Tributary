@@ -272,7 +272,9 @@ export interface Reference {
 export type ServerEvent =
   | { type: "source-updated"; source_id: string }
   | { type: "group-state-changed"; group_id: number }
-  | { type: "settings-changed" };
+  | { type: "settings-changed" }
+  /** Sent by the server instead of events this client fell behind on. */
+  | { type: "missed-events" };
 
 export class ApiError extends Error {
   constructor(

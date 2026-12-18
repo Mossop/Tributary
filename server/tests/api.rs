@@ -754,6 +754,34 @@ async fn events_stream_reports_changes() {
 }
 
 #[tokio::test]
+async fn events_stream_tells_a_client_that_fell_behind() {
+    let app = start().await;
+    let response = app
+        .router
+        .clone()
+        .oneshot(Request::get("/api/events").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+
+    // More than the channel holds (256), before the stream reads any.
+    for _ in 0..300 {
+        app.workspace
+            .events
+            .send(tributary::events::Event::SettingsChanged)
+            .unwrap();
+    }
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+        .await
+        .expect("timed out waiting for event")
+        .unwrap()
+        .unwrap();
+    let data = std::str::from_utf8(frame.data_ref().unwrap()).unwrap();
+    assert_eq!(data, "data: {\"type\":\"missed-events\"}\n\n");
+}
+
+#[tokio::test]
 async fn serves_frontend_with_fallback() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("index.html"), "<p>index</p>").unwrap();

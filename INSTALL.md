@@ -813,3 +813,10 @@ interval after its last fetch, not an idle one. The refresh button refreshes all
 also refreshed after a quick action, or creating or renaming an item in it.
 A fetch that finds nothing changed since the last one only records that
 the source is up to date; the dashboard isn't told to reload.
+
+The dashboard is told of changes as they happen, and reloads its items
+every minute while it's visible. If the server or the network goes away
+it keeps trying to connect again, waiting longer each time up to 30
+seconds, and once it's back it reloads everything, since it may have
+missed changes meanwhile. A page opened while the server is away shows
+the error and comes up by itself once it's back.
