@@ -84,6 +84,10 @@ export interface State {
   error: string | null;
 }
 
+/** What a failed load was loading: the whole dashboard (`Store.load`),
+ * the route's items, the sources, or the settings. */
+type FailedLoad = "dashboard" | "items" | "sources" | "settings";
+
 export interface EventSourceLike {
   onmessage: ((event: MessageEvent) => void) | null;
   onopen: ((event: Event) => void) | null;
@@ -136,6 +140,10 @@ export class Store extends EventTarget {
   private stopped = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private loadSequence = 0;
+  /** What failed to load, when the error shown is a load's: the next
+   * successful load of the same thing clears it. An action's error stays
+   * until it's closed, the route changes or another action starts. */
+  private failedLoad: FailedLoad | null = null;
   /** The most recent item load (see `loadItems`). */
   private latestLoad: Promise<void> = Promise.resolve();
   /** The most recently viewed context, to return to from settings. */
@@ -157,8 +165,29 @@ export class Store extends EventTarget {
     this.dispatchEvent(new Event("change"));
   }
 
-  private fail(error: unknown) {
+  /** Shows an error: a failed action's, or with `load` what failed to
+   * load. */
+  private fail(error: unknown, load: FailedLoad | null = null) {
+    this.failedLoad = load;
     this.update({ error: error instanceof Error ? error.message : `${error}` });
+  }
+
+  /** Changes clearing the error if it's from failing to load `load`. */
+  private loaded(load: FailedLoad): Partial<State> {
+    if (this.failedLoad != load) {
+      return {};
+    }
+    this.failedLoad = null;
+    return { error: null };
+  }
+
+  /** Clears the error, when it's closed, the route changes or another
+   * action starts. */
+  clearError() {
+    this.failedLoad = null;
+    if (this.state.error != null) {
+      this.update({ error: null });
+    }
   }
 
   async start(route: Route) {
@@ -192,10 +221,10 @@ export class Store extends EventTarget {
         sourceTypes,
         accounts,
         providers,
-        error: null,
+        ...this.loaded("dashboard"),
       });
     } catch (error) {
-      this.fail(error);
+      this.fail(error, "dashboard");
       if (!this.stopped) {
         this.loadTimer = setTimeout(() => {
           this.loadTimer = null;
@@ -366,6 +395,7 @@ export class Store extends EventTarget {
     if (id == null) {
       return;
     }
+    this.clearError();
     let before = this.hiddenKinds();
     let setHidden = (hidden: ItemKind[]) =>
       this.update({
@@ -397,6 +427,7 @@ export class Store extends EventTarget {
     if (id == null) {
       return;
     }
+    this.clearError();
     let before = this.collapsedSections();
     let after = before.includes(section)
       ? before.filter((s) => s != section)
@@ -439,6 +470,7 @@ export class Store extends EventTarget {
     due: string | null,
     scheduled: string | null,
   ) {
+    this.clearError();
     await api.createItem(source.id, title, description, due, scheduled);
     await this.loadItems();
   }
@@ -454,6 +486,7 @@ export class Store extends EventTarget {
     } else if (route.context != null) {
       this.setLastContext(route.context);
     }
+    this.clearError();
     this.update({
       route,
       items: [],
@@ -478,11 +511,12 @@ export class Store extends EventTarget {
   }
 
   private async fetchItems() {
+    // Taken first so that going to settings also overtakes earlier loads.
+    let sequence = ++this.loadSequence;
     let { context, view } = this.state.route;
     if (context == null || view == "settings") {
       return;
     }
-    let sequence = ++this.loadSequence;
     try {
       let [items, snoozed, agenda, jobs] =
         view == "snoozed"
@@ -511,19 +545,25 @@ export class Store extends EventTarget {
           agenda,
           jobs,
           itemsLoaded: true,
-          error: null,
+          ...this.loaded("items"),
         });
       }
     } catch (error) {
-      this.fail(error);
+      // Failures too: it may have been for another context.
+      if (sequence == this.loadSequence) {
+        this.fail(error, "items");
+      }
     }
   }
 
   async loadSources() {
     try {
-      this.update({ sources: await api.getSources() });
+      this.update({
+        sources: await api.getSources(),
+        ...this.loaded("sources"),
+      });
     } catch (error) {
-      this.fail(error);
+      this.fail(error, "sources");
     }
   }
 
@@ -532,6 +572,11 @@ export class Store extends EventTarget {
     let context = this.state.route.context;
     if (context == null || this.state.refreshing) {
       return;
+    }
+    // Refreshing only stale sources is the dashboard's doing, not the
+    // user's.
+    if (!ifStale) {
+      this.clearError();
     }
     this.update({ refreshing: true });
     try {
@@ -544,10 +589,11 @@ export class Store extends EventTarget {
   }
 
   private async mutate(action: Promise<void>) {
+    this.clearError();
     try {
       await action;
     } catch (error) {
-      // Nothing changed, and reloading would clear the error.
+      // Nothing changed.
       this.fail(error);
       return;
     }
@@ -616,6 +662,7 @@ export class Store extends EventTarget {
 
   async performAction(item: Item, action: string) {
     let key = itemKey(item);
+    this.clearError();
     this.update({ busy: [...this.state.busy, key] });
     let ok = true;
     try {
@@ -625,7 +672,7 @@ export class Store extends EventTarget {
       this.fail(error);
     }
     this.update({ busy: this.state.busy.filter((k) => k != key) });
-    // Nothing changed if it failed, and reloading would clear the error.
+    // Nothing changed if it failed.
     if (ok) {
       await this.loadItems();
     }
@@ -640,9 +687,9 @@ export class Store extends EventTarget {
         api.getSources(),
         api.getAccounts(),
       ]);
-      this.update({ contexts, sources, accounts });
+      this.update({ contexts, sources, accounts, ...this.loaded("settings") });
     } catch (error) {
-      this.fail(error);
+      this.fail(error, "settings");
       return;
     }
     let { route } = this.state;

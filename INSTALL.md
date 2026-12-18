@@ -820,3 +820,10 @@ it keeps trying to connect again, waiting longer each time up to 30
 seconds, and once it's back it reloads everything, since it may have
 missed changes meanwhile. A page opened while the server is away shows
 the error and comes up by itself once it's back.
+
+### Errors
+
+When something you did fails (a snooze, a date, a quick action, moving a
+source), its error is shown at the top of the page until you close it, go
+to another context, view or settings tab, or do something else. An error
+loading the dashboard goes away by itself once it loads.

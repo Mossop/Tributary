@@ -1048,3 +1048,50 @@ describe("app-shell settings", () => {
     expect(contextSettings("house")).toEqual(shell.store.state.route);
   });
 });
+
+describe("app-shell errors", () => {
+  /** Makes snoozing fail as a proxy might over HTTP/2: no message and no
+   * status text. */
+  function failSnoozing() {
+    let mocked = fetch;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) =>
+      init.method == "PUT" && url == "/api/groups/1/snooze"
+        ? Promise.resolve(new Response("", { status: 502 }))
+        : mocked(url, init),
+    );
+  }
+
+  function callout(shell: AppShell) {
+    return shell.shadowRoot!.querySelector("wa-callout");
+  }
+
+  it("shows a failed action until it's closed", async () => {
+    let [shell] = await render("/c/work", [rest]);
+    failSnoozing();
+    await shell.store.snooze(rest, null);
+    await shell.updateComplete;
+    expect(callout(shell)?.textContent).toContain("HTTP 502");
+
+    // Not cleared by the items loading again.
+    await shell.store.loadItems();
+    await shell.updateComplete;
+    expect(callout(shell)).not.toBeNull();
+
+    withTooltip(shell.shadowRoot!, "Close")!.click();
+    await shell.updateComplete;
+    expect(callout(shell)).toBeNull();
+  });
+
+  it("doesn't take a failed action's error into settings", async () => {
+    let [shell] = await render("/c/work", [rest]);
+    failSnoozing();
+    await shell.store.snooze(rest, null);
+    await shell.updateComplete;
+    expect(callout(shell)).not.toBeNull();
+
+    withTooltip(shell.shadowRoot!, "Settings")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/settings/c/work"));
+    await shell.updateComplete;
+    expect(callout(shell)).toBeNull();
+  });
+});

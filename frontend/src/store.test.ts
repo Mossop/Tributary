@@ -630,8 +630,93 @@ describe("Store", () => {
     });
     await store.snooze(makeGroup(), null);
     expect(store.state.error).toBe("unknown group");
-    // Reloading would have cleared the error.
+    // Nothing changed, so nothing to load again.
     expect(calls.map((c) => c.method)).toEqual(["PUT"]);
+  });
+
+  describe("errors", () => {
+    let failSnooze = {
+      "PUT /api/groups/1/snooze": new Response(
+        JSON.stringify({ error: "unknown group" }),
+        { status: 404 },
+      ),
+    };
+
+    it("keeps a failed action's error while items load again", async () => {
+      routes(failSnooze);
+      await store.start(work);
+      await store.snooze(makeGroup(), null);
+      await store.loadItems();
+      expect(store.state.error).toBe("unknown group");
+      store.clearError();
+      expect(store.state.error).toBeNull();
+    });
+
+    it("clears a failed action's error when another starts", async () => {
+      routes(failSnooze);
+      await store.start(work);
+      await store.snooze(makeGroup(), null);
+      let unsnoozing = store.unsnooze(makeGroup());
+      expect(store.state.error).toBeNull();
+      await unsnoozing;
+      expect(store.state.error).toBeNull();
+    });
+
+    it("clears the error on navigating", async () => {
+      routes(failSnooze);
+      await store.start(work);
+      for (let route of [
+        { view: "snoozed", context: "work" },
+        { view: "items", context: "home" },
+        contextSettings("work"),
+        work,
+      ] as Route[]) {
+        await store.snooze(makeGroup(), null);
+        expect(store.state.error).toBe("unknown group");
+        await store.navigate(route);
+        expect(store.state.error).toBeNull();
+      }
+    });
+
+    it("clears a failed load's error once it loads", async () => {
+      routes({
+        "GET /api/contexts/work/items": new Response(
+          JSON.stringify({ error: "database error" }),
+          { status: 500 },
+        ),
+      });
+      await store.start(work);
+      expect(store.state.error).toBe("database error");
+      // Not by loading something else.
+      await store.loadSources();
+      expect(store.state.error).toBe("database error");
+      routes();
+      await store.loadItems();
+      expect(store.state.error).toBeNull();
+    });
+
+    it("ignores the failure of a load overtaken by another context's", async () => {
+      routes();
+      await store.start(work);
+      let mocked = fetch;
+      let fail: (() => void) | null = null;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (url == "/api/contexts/work/items") {
+          await new Promise<void>((resolve) => (fail = resolve));
+          return new Response(JSON.stringify({ error: "database error" }), {
+            status: 500,
+          });
+        }
+        return mocked(url, init);
+      });
+      let loading = store.loadItems();
+      await vi.waitFor(() => expect(fail).not.toBeNull());
+      await store.navigate({ view: "items", context: "home" });
+      fail!();
+      await loading;
+      expect(store.state.error).toBeNull();
+      expect(store.state.route.context).toBe("home");
+    });
   });
 
   /** A Google Tasks source in `context` using account a1, failing if

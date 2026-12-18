@@ -919,6 +919,32 @@ describe("settings-page", () => {
     );
   });
 
+  it("clears its error when it's closed, another action starts or the tab changes", async () => {
+    let { page } = await render([makeSource({ name: "PRs" })], {
+      contexts: [work, home],
+      connectError: "Access denied",
+    });
+    let callout = () => page.shadowRoot!.querySelector("wa-callout");
+    expect(callout()?.textContent).toContain("Access denied");
+    button(page.shadowRoot!, "Close")!.click();
+    await page.updateComplete;
+    expect(callout()).toBeNull();
+
+    page.connectError = "Still denied";
+    await page.updateComplete;
+    expect(callout()).not.toBeNull();
+    clickInRow(page, "PRs", "Delete");
+    await page.updateComplete;
+    expect(callout()).toBeNull();
+
+    page.connectError = "Denied again";
+    await page.updateComplete;
+    expect(callout()).not.toBeNull();
+    page.context = "home";
+    await page.updateComplete;
+    expect(callout()).toBeNull();
+  });
+
   it("explains the source rows' controls", async () => {
     let { page } = await render([makeSource({ name: "PRs" })]);
     let handle = row(page, "PRs").querySelector(".handle")!;

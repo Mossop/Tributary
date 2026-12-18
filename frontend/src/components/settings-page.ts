@@ -309,6 +309,18 @@ export class SettingsPage extends LitElement {
       color: var(--wa-color-warning-on-quiet);
     }
 
+    /* The error's close button at the end of the line, as on the
+       dashboard. */
+    .callout-message {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-s);
+    }
+
+    .callout-message span {
+      flex: 1;
+    }
+
     .empty {
       padding: var(--wa-space-m);
       border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
@@ -323,6 +335,9 @@ export class SettingsPage extends LitElement {
   }
 
   willUpdate(changed: Map<PropertyKey, unknown>) {
+    if (changed.has("tab") || changed.has("context")) {
+      this.error = null;
+    }
     if (changed.has("connectError") && this.connectError) {
       this.error = this.connectError;
     }
@@ -398,6 +413,7 @@ export class SettingsPage extends LitElement {
 
   /** Asks for a new context, then shows its tab. */
   addContext() {
+    this.error = null;
     this.contextDialog.show(null, async (context) => {
       await this.apply(() => api.createContext(context));
       this.showTab(context.id);
@@ -405,6 +421,7 @@ export class SettingsPage extends LitElement {
   }
 
   private editContext(context: Context) {
+    this.error = null;
     this.contextDialog.show(context, (updated) =>
       this.apply(async () => {
         await api.updateContext(context.id, updated);
@@ -414,6 +431,7 @@ export class SettingsPage extends LitElement {
   }
 
   private deleteContext(context: Context) {
+    this.error = null;
     this.confirmDialog.ask(
       {
         title: "Delete context",
@@ -437,6 +455,7 @@ export class SettingsPage extends LitElement {
     added?: (account: Account) => void,
     resume?: Resume,
   ) {
+    this.error = null;
     let info = this.providers.find((p) => p.id == provider);
     if (!info?.configured) {
       this.confirmDialog.explain(
@@ -467,6 +486,7 @@ export class SettingsPage extends LitElement {
   }
 
   private deleteAccount(account: Account) {
+    this.error = null;
     this.confirmDialog.ask(
       {
         title: "Remove account",
@@ -481,6 +501,7 @@ export class SettingsPage extends LitElement {
   /** Adds a source of `type` to `context`, first adding the account it
    * needs if there isn't one. */
   private addSource(type: SourceType, context: string) {
+    this.error = null;
     let provider = missingAccount(type, this.accounts);
     if (provider) {
       this.connect(
@@ -517,6 +538,11 @@ export class SettingsPage extends LitElement {
   }
 
   private editSource(source: Source, restored: RestoredForm | null = null) {
+    // Reopening the dialog after connecting an account carries on with an
+    // action rather than starting one.
+    if (!restored) {
+      this.error = null;
+    }
     let type = this.sourceTypes.find((t) => t.id == source.type);
     if (!type) {
       this.error = `Sources of type “${source.type}” can't be edited here.`;
@@ -535,6 +561,7 @@ export class SettingsPage extends LitElement {
   }
 
   private deleteSource(source: Source) {
+    this.error = null;
     // A calendar's events and a source's jobs have no snoozes or dates of
     // the user's worth warning about.
     let type = this.sourceTypes.find((t) => t.id == source.type);
@@ -555,6 +582,7 @@ export class SettingsPage extends LitElement {
 
   /** Moves a source to another context, keeping its other settings. */
   private async moveSource(source: Source, context: Context) {
+    this.error = null;
     let type = this.sourceTypes.find((t) => t.id == source.type);
     if (!type) {
       this.error = `Sources of type “${source.type}” can't be moved here.`;
@@ -665,9 +693,25 @@ export class SettingsPage extends LitElement {
               ${
                 this.error
                   ? html`<wa-callout variant="danger">
-                      <wa-icon slot="icon" name="error"></wa-icon>
-                      ${this.error}
-                    </wa-callout>`
+                        <wa-icon slot="icon" name="error"></wa-icon>
+                        <div class="callout-message">
+                          <span>${this.error}</span>
+                          <wa-button
+                            id="error-close"
+                            appearance="plain"
+                            size="small"
+                            @click=${() => (this.error = null)}
+                          >
+                            <wa-icon name="close" label="Close"></wa-icon>
+                          </wa-button>
+                        </div>
+                      </wa-callout>
+                      <wa-tooltip
+                        trigger="hover"
+                        for="error-close"
+                        show-delay=${CONTROL_TOOLTIP_DELAY}
+                        >Close</wa-tooltip
+                      >`
                   : nothing
               }
               ${content()}

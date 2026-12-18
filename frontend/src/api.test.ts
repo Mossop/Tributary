@@ -230,4 +230,22 @@ describe("api", () => {
       message: "Internal Server Error",
     });
   });
+
+  it("falls back to the status without a message or status text", async () => {
+    // HTTP/2 and HTTP/3 have no status text.
+    mockFetch({
+      "GET /api/contexts": new Response("Bad Gateway", { status: 502 }),
+      "GET /api/sources": new Response(JSON.stringify({ error: "" }), {
+        status: 500,
+      }),
+    });
+    await expect(api.getContexts()).rejects.toMatchObject({
+      status: 502,
+      message: "HTTP 502",
+    });
+    await expect(api.getSources()).rejects.toMatchObject({
+      status: 500,
+      message: "HTTP 500",
+    });
+  });
 });

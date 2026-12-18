@@ -346,6 +346,17 @@ export class AppShell extends LitElement {
       margin-bottom: var(--wa-space-m);
     }
 
+    /* The error's close button at the end of the line, as in settings. */
+    .callout-message {
+      display: flex;
+      align-items: center;
+      gap: var(--wa-space-s);
+    }
+
+    .callout-message span {
+      flex: 1;
+    }
+
     h2 {
       font-size: var(--wa-font-size-l);
       margin: 0 0 var(--wa-space-s);
@@ -747,9 +758,25 @@ export class AppShell extends LitElement {
       return nothing;
     }
     return html`<wa-callout variant="danger">
-      <wa-icon slot="icon" name="error"></wa-icon>
-      ${this.state.error}
-    </wa-callout>`;
+        <wa-icon slot="icon" name="error"></wa-icon>
+        <div class="callout-message">
+          <span>${this.state.error}</span>
+          <wa-button
+            id="error-close"
+            appearance="plain"
+            size="small"
+            @click=${() => this.store.clearError()}
+          >
+            <wa-icon name="close" label="Close"></wa-icon>
+          </wa-button>
+        </div>
+      </wa-callout>
+      <wa-tooltip
+        trigger="hover"
+        for="error-close"
+        show-delay=${CONTROL_TOOLTIP_DELAY}
+        >Close</wa-tooltip
+      >`;
   }
 
   /** Buttons showing and hiding each kind of item. */

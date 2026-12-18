@@ -436,11 +436,18 @@ describe("default due dates", () => {
     expect(
       sourceSettings(due, { ...values, dueFrom: "" }, true).default_due,
     ).toBeNull();
-    // Missing or not a whole number: sent as 0 for the server to explain.
-    for (let dueDays of ["", "2.5"]) {
+    // Missing, not a whole number or out of range: sent as 0 for the server
+    // to explain.
+    for (let dueDays of ["", "2.5", "-3", "0", "366"]) {
       expect(
         sourceSettings(due, { ...values, dueDays }, true).default_due,
       ).toEqual({ days: 0, business_days: true, from: "requested" });
+    }
+    for (let days of [1, 365]) {
+      expect(
+        sourceSettings(due, { ...values, dueDays: String(days) }, true)
+          .default_due,
+      ).toEqual({ days, business_days: true, from: "requested" });
     }
   });
 });

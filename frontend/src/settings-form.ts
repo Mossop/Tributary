@@ -6,6 +6,9 @@ import type {
   SourceType,
 } from "./api.ts";
 
+/** The most days a default due date can be, as the server allows. */
+const MAX_DUE_DAYS = 365;
+
 /** Derives a URL name from a context name, e.g. "Side Projects" → "side-projects". */
 export function slugify(name: string): string {
   return name
@@ -102,15 +105,18 @@ export function sourceSettings(
   if (type.events_only || type.jobs_only) {
     return settings;
   }
-  // Anything that isn't a whole number (including nothing) is sent as 0 so
-  // the server explains the allowed range.
+  // Anything that isn't a whole number in the allowed range (including
+  // nothing) is sent as 0 so the server explains the range. The server
+  // rejects a negative number before reading it, without saying why.
   let days = values.dueDays.trim();
   let parsed = days == "" ? 0 : Number(days);
+  let inRange =
+    Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_DUE_DAYS;
   settings.default_due =
     values.dueFrom == ""
       ? null
       : {
-          days: Number.isInteger(parsed) ? parsed : 0,
+          days: inRange ? parsed : 0,
           business_days: values.businessDays,
           from: values.dueFrom,
         };

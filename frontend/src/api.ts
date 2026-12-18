@@ -303,7 +303,9 @@ async function request<T>(
     } catch {
       // Not JSON; keep the status text.
     }
-    throw new ApiError(response.status, message);
+    // The status text is empty over HTTP/2 and HTTP/3, and an empty message
+    // would be taken for no error at all.
+    throw new ApiError(response.status, message || `HTTP ${response.status}`);
   }
   if (response.status == 204) {
     return undefined as T;
