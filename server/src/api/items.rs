@@ -23,11 +23,25 @@ use crate::jobs::{self, Job, Snooze};
 use crate::settings;
 use crate::sources::{Capabilities, EventResponse};
 
+fn unknown_group(id: i64) -> ApiError {
+    ApiError::NotFound(format!("unknown group `{id}`"))
+}
+
 async fn find_group(ws: &Workspace, id: i64) -> ApiResult<()> {
     if db::group_exists(&ws.pool, id).await? {
         Ok(())
     } else {
-        Err(ApiError::NotFound(format!("unknown group `{id}`")))
+        Err(unknown_group(id))
+    }
+}
+
+/// Fails with "not found" unless a write found its group, which a regroup
+/// may have deleted since the browser was given its id.
+fn found(written: bool, id: i64) -> ApiResult<()> {
+    if written {
+        Ok(())
+    } else {
+        Err(unknown_group(id))
     }
 }
 
@@ -144,15 +158,17 @@ pub async fn join_groups(
             "a group can't be joined with itself".to_string(),
         ));
     }
-    find_group(&ws, group).await?;
-    find_group(&ws, body.group).await?;
     info!(group, dropped = body.group, "user joined two groups");
-    if !db::join_groups(&ws.pool, group, body.group, Utc::now()).await? {
-        return Err(ApiError::BadRequest(
+    match db::join_groups(&ws.pool, group, body.group, Utc::now()).await? {
+        Some(true) => Ok(state_changed(&ws, group)),
+        Some(false) => Err(ApiError::BadRequest(
             "groups in different contexts can't be joined".to_string(),
-        ));
+        )),
+        None => Err(ApiError::NotFound(format!(
+            "unknown group `{group}` or `{}`",
+            body.group
+        ))),
     }
-    Ok(state_changed(&ws, group))
 }
 
 /// Takes an item out of the group it was put in by hand.
@@ -179,8 +195,7 @@ pub async fn snooze_group(
     Path(group): Path<i64>,
     Json(body): Json<SnoozeBody>,
 ) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    db::set_snooze(&ws.pool, group, body.until).await?;
+    found(db::set_snooze(&ws.pool, group, body.until).await?, group)?;
     Ok(state_changed(&ws, group))
 }
 
@@ -188,8 +203,7 @@ pub async fn unsnooze_group(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    db::clear_snooze(&ws.pool, group).await?;
+    found(db::clear_snooze(&ws.pool, group).await?, group)?;
     Ok(state_changed(&ws, group))
 }
 
@@ -243,12 +257,13 @@ pub async fn set_due(
     // `NO_DATE` (1970) when the user cleared it and some couldn't.
     info!(group, due = ?body.due, stored_by = ?editable, kept = ?due_override,
         "user set the group's due date");
-    db::set_due_override(&ws.pool, group, due_override).await?;
+    let written = db::set_due_override(&ws.pool, group, due_override).await?;
     for source in refresh {
         if let Some(running) = ws.running(&source) {
             running.handle.refresh().await;
         }
     }
+    found(written, group)?;
     Ok(state_changed(&ws, group))
 }
 
@@ -304,12 +319,13 @@ pub async fn set_scheduled(
     let scheduled_override = others.then(|| body.scheduled.unwrap_or(groups::NO_DATE));
     info!(group, scheduled = ?body.scheduled, asked = ?editable, kept = ?scheduled_override,
         "user set the group's scheduled date");
-    db::set_scheduled_override(&ws.pool, group, scheduled_override).await?;
+    let written = db::set_scheduled_override(&ws.pool, group, scheduled_override).await?;
     for source in refresh {
         if let Some(running) = ws.running(&source) {
             running.handle.refresh().await;
         }
     }
+    found(written, group)?;
     Ok(state_changed(&ws, group))
 }
 
@@ -346,13 +362,14 @@ pub async fn set_title(
                 .rename(item, title, body.description.as_deref().map(str::trim))
                 .await
                 .map_err(|error| ApiError::Upstream(error.to_string()))?;
-            // A title of the group's own would hide the new one.
+            // A title of the group's own would hide the new one. The item
+            // is renamed whether or not its group is still there.
             db::set_title(&ws.pool, group, None).await?;
             running.handle.refresh().await;
             return Ok(state_changed(&ws, group));
         }
     }
-    db::set_title(&ws.pool, group, Some(title)).await?;
+    found(db::set_title(&ws.pool, group, Some(title)).await?, group)?;
     Ok(state_changed(&ws, group))
 }
 
@@ -393,8 +410,7 @@ pub async fn clear_title(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
 ) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    db::set_title(&ws.pool, group, None).await?;
+    found(db::set_title(&ws.pool, group, None).await?, group)?;
     Ok(state_changed(&ws, group))
 }
 

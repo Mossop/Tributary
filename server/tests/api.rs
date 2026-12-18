@@ -441,24 +441,23 @@ async fn snooze_in_the_past_has_no_effect() {
 async fn state_changes_require_known_group() {
     let app = setup().await;
     app.refresh("work").await;
-    let (status, body) = app
-        .request(
-            Method::PUT,
-            "/api/groups/999/snooze",
-            Some(json!({ "until": null })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(body["error"], "unknown group `999`");
-
-    let (status, _) = app
-        .request(
-            Method::PUT,
-            "/api/groups/999/due",
-            Some(json!({ "due": null })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for (method, action, body) in [
+        (Method::PUT, "snooze", Some(json!({ "until": null }))),
+        (Method::DELETE, "snooze", None),
+        (Method::PUT, "due", Some(json!({ "due": null }))),
+        (Method::PUT, "scheduled", Some(json!({ "scheduled": null }))),
+        (Method::PUT, "title", Some(json!({ "title": "T" }))),
+        (Method::DELETE, "title", None),
+    ] {
+        let (status, response) = app
+            .request(method.clone(), &format!("/api/groups/999/{action}"), body)
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {action}");
+        assert_eq!(
+            response["error"], "unknown group `999`",
+            "{method} {action}"
+        );
+    }
 }
 
 #[tokio::test]

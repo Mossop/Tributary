@@ -514,20 +514,28 @@ pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> 
 }
 
 /// Groups two groups' items together by hand (see [`groups::join`]).
-/// Returns false, joining nothing, if they're in different contexts.
+/// Returns false, joining nothing, if they're in different contexts, and
+/// None if either group is gone (or has no members, which a regroup
+/// deletes).
 pub async fn join_groups(
     pool: &SqlitePool,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
-) -> sqlx::Result<bool> {
+) -> sqlx::Result<Option<bool>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if groups::context(&mut tx, group).await? != groups::context(&mut tx, other).await? {
-        return Ok(false);
+    let (Some(context), Some(other_context)) = (
+        groups::context(&mut tx, group).await?,
+        groups::context(&mut tx, other).await?,
+    ) else {
+        return Ok(None);
+    };
+    if context != other_context {
+        return Ok(Some(false));
     }
     groups::join(&mut tx, group, other, now).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(true))
 }
 
 /// Takes an item out of the group it was put in by hand (see
@@ -911,29 +919,32 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
         .collect())
 }
 
-// The user's state is kept per group.
+// The user's state is kept per group. Each setter returns whether the group
+// was there: a regroup may have deleted it since the browser was given its id.
 
 /// Snoozes a group until the given time, or forever if `until` is `None`.
 pub async fn set_snooze(
     pool: &SqlitePool,
     group: i64,
     until: Option<DateTime<Utc>>,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3 WHERE id = ?1")
-        .bind(group)
-        .bind(until.map(to_ms))
-        .bind(until.is_none())
-        .execute(pool)
-        .await?;
-    Ok(())
+) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3 WHERE id = ?1")
+            .bind(group)
+            .bind(until.map(to_ms))
+            .bind(until.is_none())
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
 }
 
-pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<()> {
-    sqlx::query("UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0 WHERE id = ?1")
-        .bind(group)
-        .execute(pool)
-        .await?;
-    Ok(())
+pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<bool> {
+    let result =
+        sqlx::query("UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0 WHERE id = ?1")
+            .bind(group)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// Sets the user's due date for a group ([`groups::NO_DATE`] for none),
@@ -944,19 +955,23 @@ pub async fn set_due_override(
     pool: &SqlitePool,
     group: i64,
     due: Option<NaiveDate>,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("UPDATE groups SET due_override = ?2 WHERE id = ?1")
+    let result = sqlx::query("UPDATE groups SET due_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(due)
         .execute(&mut *tx)
         .await?;
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
     sqlx::query("UPDATE group_members SET due_overridden = ?2 WHERE group_id = ?1")
         .bind(group)
         .bind(due.is_some())
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Sets the user's scheduled date for a group, as [`set_due_override`] does
@@ -965,29 +980,33 @@ pub async fn set_scheduled_override(
     pool: &SqlitePool,
     group: i64,
     day: Option<NaiveDate>,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("UPDATE groups SET scheduled_override = ?2 WHERE id = ?1")
+    let result = sqlx::query("UPDATE groups SET scheduled_override = ?2 WHERE id = ?1")
         .bind(group)
         .bind(day)
         .execute(&mut *tx)
         .await?;
+    if result.rows_affected() == 0 {
+        return Ok(false);
+    }
     sqlx::query("UPDATE group_members SET scheduled_overridden = ?2 WHERE group_id = ?1")
         .bind(group)
         .bind(day.is_some())
         .execute(&mut *tx)
         .await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Sets (or with `None` clears) the title the user gave a group.
-pub async fn set_title(pool: &SqlitePool, group: i64, title: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query("UPDATE groups SET title = ?2 WHERE id = ?1")
+pub async fn set_title(pool: &SqlitePool, group: i64, title: Option<&str>) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE groups SET title = ?2 WHERE id = ?1")
         .bind(group)
         .bind(title)
         .execute(pool)
         .await?;
-    Ok(())
+    Ok(result.rows_affected() > 0)
 }
 
 #[cfg(test)]
@@ -2529,8 +2548,14 @@ mod tests {
         );
 
         // Nor are they joined by hand.
-        assert!(!join_groups(&pool, bug, task, time(1)).await.unwrap());
-        assert!(!join_groups(&pool, task, bug, time(1)).await.unwrap());
+        assert_eq!(
+            join_groups(&pool, bug, task, time(1)).await.unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            join_groups(&pool, task, bug, time(1)).await.unwrap(),
+            Some(false)
+        );
         let links: i64 = sqlx::query_scalar("SELECT count(*) FROM manual_links")
             .fetch_one(&pool)
             .await
@@ -2713,6 +2738,193 @@ mod tests {
                 ("d".into(), "u1".into(), "u3".into())
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn migration_stops_group_ids_being_reused() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(33, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0)",
+            "INSERT INTO groups
+                 (id, snoozed_until, snoozed_forever, title, summary, due_override,
+                  scheduled_override)
+             VALUES (3, 7, 1, 'T', 'S', '2026-01-05', '2026-01-06'),
+                    (9, NULL, 0, NULL, NULL, NULL, NULL)",
+            "INSERT INTO group_members
+                 (context_id, url, group_id, due_overridden, scheduled_overridden)
+             VALUES ('c', 'u1', 3, 1, 0), ('c', 'u2', 3, 0, 1), ('c', 'u3', 9, 0, 0)",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run_to(34, &pool).await.unwrap();
+
+        let members: Vec<(String, String, i64, bool, bool)> = sqlx::query_as(
+            "SELECT context_id, url, group_id, due_overridden, scheduled_overridden
+             FROM group_members ORDER BY url",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let member = |url: &str, group, due, scheduled| {
+            ("c".to_string(), url.to_string(), group, due, scheduled)
+        };
+        assert_eq!(
+            members,
+            [
+                member("u1", 3, true, false),
+                member("u2", 3, false, true),
+                member("u3", 9, false, false),
+            ]
+        );
+        type Row = (
+            i64,
+            Option<i64>,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let groups: Vec<Row> = sqlx::query_as(
+            "SELECT id, snoozed_until, snoozed_forever, title, summary, due_override,
+                    scheduled_override
+             FROM groups ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            groups,
+            [
+                (
+                    3,
+                    Some(7),
+                    true,
+                    Some("T".into()),
+                    Some("S".into()),
+                    Some("2026-01-05".into()),
+                    Some("2026-01-06".into()),
+                ),
+                (9, None, false, None, None, None, None),
+            ]
+        );
+        let index: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                            WHERE type = 'index' AND name = 'group_members_group')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(index);
+        // The highest id is never handed out again, even once its group goes.
+        let sequence: i64 =
+            sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'groups'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(sequence, 9);
+        sqlx::query("DELETE FROM groups WHERE id = 9")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let next: i64 = sqlx::query_scalar("INSERT INTO groups DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(next, 10);
+        // Deleting a group still takes its members with it.
+        sqlx::query("DELETE FROM groups WHERE id = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_members")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn group_ids_are_not_reused() {
+        let pool = pool().await;
+        let (one, two) = (item("one", 1, None), item("two", 2, None));
+        replace_items(
+            &pool,
+            "a",
+            &[one.clone(), two.clone()],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let (first, second) = (group(&pool, "one").await, group(&pool, "two").await);
+        let (kept, highest) = if first < second {
+            (one, second)
+        } else {
+            (two, first)
+        };
+        replace_items(
+            &pool,
+            "a",
+            std::slice::from_ref(&kept),
+            &HashSet::new(),
+            time(2),
+        )
+        .await
+        .unwrap();
+        assert!(!group_exists(&pool, highest).await.unwrap());
+        replace_items(
+            &pool,
+            "a",
+            &[kept, item("three", 3, None)],
+            &HashSet::new(),
+            time(3),
+        )
+        .await
+        .unwrap();
+        assert!(group(&pool, "three").await > highest);
+    }
+
+    #[tokio::test]
+    async fn writes_to_a_missing_group_report_it() {
+        let pool = pool().await;
+        replace_items(
+            &pool,
+            "a",
+            &[item("one", 1, None)],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let one = group(&pool, "one").await;
+        let gone = one + 1;
+        assert!(set_snooze(&pool, one, None).await.unwrap());
+        assert!(!set_snooze(&pool, gone, None).await.unwrap());
+        assert!(clear_snooze(&pool, one).await.unwrap());
+        assert!(!clear_snooze(&pool, gone).await.unwrap());
+        assert!(set_due_override(&pool, one, Some(date(5))).await.unwrap());
+        assert!(!set_due_override(&pool, gone, Some(date(5))).await.unwrap());
+        assert!(
+            set_scheduled_override(&pool, one, Some(date(5)))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !set_scheduled_override(&pool, gone, Some(date(5)))
+                .await
+                .unwrap()
+        );
+        assert!(set_title(&pool, one, Some("T")).await.unwrap());
+        assert!(!set_title(&pool, gone, Some("T")).await.unwrap());
+        assert_eq!(join_groups(&pool, one, gone, time(1)).await.unwrap(), None);
+        assert_eq!(join_groups(&pool, gone, one, time(1)).await.unwrap(), None);
     }
 
     /// Every item's id and whether it's grouped by hand, by id.

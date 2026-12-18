@@ -22,6 +22,11 @@ source contract and how the tests are set up.
   URL alone, or one context's group state reaches another's. An item's
   context is its source's `sources.context_id`; `items.context` is
   unrelated.
+- Browsers hold group ids, and any fetch's regroup can delete a group, so
+  writes to a group by id report whether it was there (rows affected) and
+  the API answers 404 when it wasn't; a `group_exists` check beforehand
+  isn't enough. `groups.id` is `AUTOINCREMENT` so a stale id never names
+  another group; keep it if the table is ever rebuilt.
 - Due and scheduled dates are plain dates everywhere (`NaiveDate`,
   `YYYY-MM-DD` TEXT in the database and strings in the API). Only
   `created`, `modified`, `due_from` and snoozes are instants, stored as

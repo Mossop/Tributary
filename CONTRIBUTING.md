@@ -216,7 +216,9 @@ registry of source types and the running sources.
   several of its sources with the same URL are one item; group membership
   and manual links are stored by context and URL. Saving a source
   regroups, so a source moved to another context takes its items, and
-  their groups' state, there.
+  their groups' state, there. Regrouping replaces merged and split groups
+  with new ones, so a group id the browser holds may be gone: ids are never
+  reused, and the API answers 404 when a change finds no group.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
   `due_from` and snoozes are instants. A group's date is the earliest of
