@@ -31,6 +31,12 @@ whichever of these it belongs (often more than one):
   instead; these files are for what cuts across modules or has no one
   place.
 
+- `ISSUES.md` — problems a review found that were deliberately left as
+  they are, with the reason. Read it before reviewing code, and don't
+  report what it lists unless it no longer matches the code or there's new
+  evidence it matters more. Add to it when a finding is turned down, and
+  remove an entry when a change fixes it or makes it untrue.
+
 Remove what a change makes untrue as well as adding what's new.
 
 ## Tooling

@@ -1,0 +1,164 @@
+# Known issues left as they are
+
+Findings from a full code review (December 2026) that were looked at and
+deliberately not fixed. They're recorded so a later review doesn't raise
+them again: check here before reporting something, and only bring one back
+if what it says no longer matches the code or there's new evidence that it
+matters more than was thought.
+
+Findings that were put off rather than turned down are GitHub issues
+instead ([#3](https://github.com/Mossop/Tributary/issues/3) to
+[#7](https://github.com/Mossop/Tributary/issues/7)), and aren't repeated
+here.
+
+Each entry says what a review would notice, then what was decided. Remove
+an entry when a change makes it untrue.
+
+## Turned down
+
+### A job stuck in progress keeps hiding its bug's items
+
+Groups with an item referring to what an in-progress, unhidden job refers
+to are left out of the list (`jobs.rs`, `db::list_groups`). A failed fetch
+keeps the stored jobs, so if a jobs source starts failing while a job is
+running, those groups stay out of the list, and out of Snoozed, until the
+source recovers or the job is hidden by hand. A Try push whose decision
+task never ran has no counted jobs and counts as in progress for the full
+48 hours.
+
+Left as is: a failing source shows its error, which is enough of a sign.
+
+### An in-progress job hides everything about its bug
+
+Try pushes and Phabricator landings reference the bug as well as the
+revision, so while one runs, a new needinfo or review request on the same
+bug doesn't appear until it finishes. One cancelled task also marks a whole
+push Cancelled, and that's remembered, so later failures in the push aren't
+reported.
+
+Left as is: hiding the bug's work while its job runs is the point of the
+feature, and a job can be hidden by hand.
+
+### Any shared reference groups items, and such groups can't be split
+
+Every reference an item has is both a link to show and a key to group by,
+including plain web links, Slack channels and Drive files. Two unrelated
+items that mention the same channel or planning doc become one row sharing
+a snooze and dates, and it chains through popular references into large
+groups. "Remove from group" only undoes links made by hand.
+
+Left as is. Grouping only on references that identify a piece of work, or
+letting "Remove from group" keep an item out for good, were both turned
+down.
+
+### An item missing from one successful fetch loses its state
+
+Regrouping deletes a group left with no items and a hand-made link with a
+missing end, so an item that drops out of one successful fetch (a search
+index lagging, Gmail's 100 conversation window shifting) comes back without
+its snooze, title, date overrides and manual grouping.
+
+Left as is: fetches that can't be read in full now fail rather than return
+a shorter list, which leaves this rare, and a grace period would add
+lingering state to reason about.
+
+### "Edit" on a one-item group renames the item to a leftover group title
+
+When a group has a single item whose source can rename it (Google Tasks),
+the dialog edits the item itself, but it's filled in with the group's
+custom title if it has one. A group titled while it had several items and
+now down to one task therefore renames the task to that title when saved.
+
+Left as is: renaming the item to the group's title is intended.
+
+### A Try push loses its name and references once its commits land
+
+Which of a push's commits are being tested is worked out by asking Lando
+which have already landed, and the answer is only remembered in memory
+(`treeherder.rs`). After a restart or an edit to the source, a push whose
+patch has since landed has no tested commits, so the job is named after the
+try syntax commit and no longer refers to its bug or revision.
+
+Left as is.
+
+### GitHub's "counted from the review request" covers your own pull requests
+
+The time of a review request is taken from a pull request's timeline
+without checking who wrote the pull request or whether a requested team
+includes the user (`github.rs`). A default due date counted from it
+therefore applies to the user's own pull request with a team asked to
+review it, and to one that merely involves the user with a request to a
+team they aren't in.
+
+Left as is.
+
+### The API stores config it doesn't declare, and the frontend trusts URLs and colours
+
+A source's config is stored as sent, so a Try source accepts `api_url` and
+`lando_url`, and the unlisted `stub` type can be created through the API
+with any item URLs, links, icons and event colours. The frontend puts those
+straight into `href`s and an inline `--event-color`. Real sources only give
+http(s) URLs and Google's palette, so it only matters together with another
+site reaching the API (issue #4) or a future source that passes on outside
+data, such as an ICS feed.
+
+Left as is. Revisit when adding a source whose URLs or colours come from
+someone else.
+
+### The automatic reload for a new frontend build
+
+Three things in `frontend/src/update.ts` and where the store calls it:
+
+- It compares the server's scripts and stylesheets with the page's for
+  exact equality, so something that adds one at runtime (a browser
+  extension) may make the page reload every minute. This wasn't confirmed.
+- Only an open dialog holds it off, so it can reload with the drawer or a
+  menu open, during a drag, or while a request is in flight.
+- The browser's Back button while a settings dialog is open removes the
+  dialog without its hide event, so it stays counted as open and that tab
+  never reloads itself again.
+
+Left as is.
+
+## Parts of fixed issues that were turned down
+
+These came up beside something that was fixed; the rest was a choice not to
+go further.
+
+- **Summaries aren't retried on a timer.** A pass that couldn't reach the
+  model is tried again at the next event, not after a delay, so nothing
+  retries while the dashboard is idle.
+- **Summaries run items, then groups, then link labels.** On first turning
+  summaries on with many items, labels for links in a meeting happening now
+  come last. Only the cost of a pass was reduced.
+- **An item removed from a group by hand keeps its snooze and dates.** Only
+  the group's custom title isn't carried to the part that leaves; a clean
+  slate on removal was turned down.
+- **The browser loads a linked site's favicon.** The request no longer says
+  where the dashboard is, but a site named in a calendar invite or Slack
+  message still sees the browser ask for its icon. A generic icon, or
+  fetching icons through the server, were turned down.
+- **A Bugzilla source needs Mozilla's endpoints to be set up.** Its "Show"
+  options come from asking the server who the user is and which review
+  flags exist, with no fixed options to fall back on when that fails.
+  INSTALL.md says what is specific to Mozilla's instance.
+- **Links through a redirector aren't unwrapped.** A link such as
+  `google.com/url?q=https%3A%2F%2Fbugzilla…` is a web link to the
+  redirector.
+- **The Slack search relies on the tool's defaults.** Messages posted by
+  apps may be missing from a saved-messages source, and the response format
+  the parser needs isn't asked for.
+- **A select field's options only reload when an account field changes**,
+  though the options function is given the rest of the config, and **a
+  required field with a `shown_when` condition can't be saved while
+  hidden**, as the server requires it anyway. No source type does either
+  today; a new one would need them fixed.
+- **Unknown configuration keys are ignored.** A misspelt section or key in
+  `tributary.toml` silently does nothing.
+- **Images have no tag for their commit, and aren't built for pull
+  requests.** Only `:latest` and `:dev` are pushed, so there's nothing
+  fixed to roll back to, and the `Dockerfile` is first built on `main`.
+- **Finished Try pushes are asked about on every poll.** A finished push
+  can still change (retriggers, added jobs, a failure being classified) and
+  nothing in the push list says when, so its status isn't remembered. This
+  rests on a reading of Treeherder's API rather than a live response.
