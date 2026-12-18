@@ -139,28 +139,24 @@ describe("jobs-drawer", () => {
     expect(row.getAttribute("style")).toBe("--job-icon: var(--job-experiment)");
   });
 
-  it("shows its references as badges, or a Links menu past three", async () => {
+  it("shows its references in a Links menu after its name", async () => {
     let card = await render([
-      makeJob({ id: "a", references: [reference("1"), reference("2")] }),
-      makeJob({
-        id: "b",
-        references: ["1", "2", "3", "4"].map(reference),
-      }),
+      makeJob({ id: "a", references: [reference("1")] }),
+      makeJob({ id: "b", references: [] }),
     ]);
-    let [few, many] = rows(card);
-    let badges = [...few.querySelectorAll(".references wa-tag")];
-    expect(badges.map((b) => b.textContent!.trim())).toEqual([
-      "Bug 1",
-      "Bug 2",
-    ]);
-    expect(few.querySelector<HTMLAnchorElement>(".references a")!.href).toBe(
-      "https://bugzilla.example/1",
-    );
-    let links = withTooltip(many, "Links")!;
+    let [one, none] = rows(card);
+    let links = withTooltip(one, "Links")!;
     expect(links.textContent!.trim()).toBe("Links");
-    expect(many.querySelectorAll(".references wa-dropdown-item")).toHaveLength(
-      4,
+    expect(one.querySelector(".references wa-tag")).toBe(
+      links.querySelector("wa-tag"),
     );
+    let items = [...one.querySelectorAll(".references wa-dropdown-item")];
+    expect(items.map((i) => i.textContent!.trim())).toEqual(["Bug 1"]);
+    // Right of the spacer, so at the end of the row before the buttons.
+    expect(one.querySelector(".references")!.previousElementSibling).toBe(
+      one.querySelector(".spacer"),
+    );
+    expect(none.querySelector(".references")).toBeNull();
   });
 
   it("shows each status as a dot with a tooltip", async () => {

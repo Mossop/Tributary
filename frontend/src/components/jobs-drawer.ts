@@ -1,4 +1,4 @@
-import { LitElement, css, html } from "lit";
+import { LitElement, css, html, nothing } from "lit";
 import { customElement, property } from "lit/decorators.js";
 import { repeat } from "lit/directives/repeat.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
@@ -20,7 +20,7 @@ import {
 import {
   referenceStyles,
   renderItemIcon,
-  renderReferences,
+  renderReferencesMenu,
 } from "./item-row.ts";
 
 export type JobAction =
@@ -103,10 +103,10 @@ export const statusStyles = css`
 `;
 
 /** A side drawer titled "Waiting on" listing the jobs the user is waiting
- * on: a row each with its own icon or its source's, its name linking to it, its
- * references, buttons to snooze or hide it (or, in the Snoozed view, when
- * it comes back and a button to unsnooze it) and a dot showing its
- * status. */
+ * on: a row each with its own icon or its source's, its name linking to
+ * it, a Links menu of its references, buttons to snooze or hide it (or, in
+ * the Snoozed view, when it comes back and a button to unsnooze it) and a
+ * dot showing its status. */
 @customElement("jobs-drawer")
 export class JobsDrawer extends LitElement {
   @property({ type: Boolean }) open = false;
@@ -330,10 +330,18 @@ export class JobsDrawer extends LitElement {
         show-delay=${TEXT_TOOLTIP_DELAY}
         >${job.name}</wa-tooltip
       >
-      <div class="references">
-        ${renderReferences(job.references, this.iconFailed, `${id}-reference`)}
-      </div>
       <span class="spacer"></span>
+      ${
+        job.references.length > 0
+          ? html`<div class="references">
+              ${renderReferencesMenu(
+                job.references,
+                this.iconFailed,
+                `${id}-reference`,
+              )}
+            </div>`
+          : nothing
+      }
       <div class="actions">${this.renderActions(job, id)}</div>
       <span
         id="${id}-status"

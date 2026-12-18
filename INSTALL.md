@@ -804,8 +804,8 @@ with how many have each in its tooltip. Clicking it opens the jobs in a
 "Waiting on" side drawer. Each is a line:
 an icon for its kind (a purple flask for a try push, a blue plane taking
 off for a landing, a teal one landing for a merge to mozilla-central, an
-amber eye for a review, else its source's icon), its name linking to it, links to what it's about (as
-item rows show them), then a Snooze menu (with "Until status changes"
+amber eye for a review, else its source's icon), its name linking to it, then at the end a Links menu of what it's about
+(when there's anything), a Snooze menu (with "Until status changes"
 where items have "Forever"), a Hide button, which doesn't ask first, and a
 dot showing its status: pulsing while in progress, green when complete,
 red when failed and grey when cancelled. In the Snoozed view the button
