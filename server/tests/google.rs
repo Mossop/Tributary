@@ -10,9 +10,9 @@ use tower::ServiceExt;
 use wiremock::matchers::{
     body_json, body_partial_json, body_string_contains, header, method, path, query_param,
 };
-use wiremock::{Mock, MockGuard, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use common::{TestApp, start, start_with};
+use common::{Answer, TestApp, start, start_with};
 use tributary::{accounts, db};
 
 const TASKS_SCOPE: &str = "https://www.googleapis.com/auth/tasks";
@@ -1833,39 +1833,48 @@ async fn marks_conversations_read_archives_and_unstars_them() {
     }
 }
 
-/// Mocks a Gmail search listing only `t1`, with `history_id` unless it's
-/// `None`, and `t1` as one message in the inbox with `labels` and `subject`,
-/// until the guards are dropped.
-async fn mock_thread(
-    google: &MockServer,
+/// Mocks a Gmail search and the conversation `t1` with answers the test
+/// sets.
+async fn mock_thread(google: &MockServer) -> [Answer; 2] {
+    let list = Answer::new(ResponseTemplate::new(404));
+    let thread = Answer::new(ResponseTemplate::new(404));
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads"))
+        .respond_with(list.clone())
+        .mount(google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads/t1"))
+        .respond_with(thread.clone())
+        .mount(google)
+        .await;
+    [list, thread]
+}
+
+/// Answers with a Gmail search listing only `t1`, with `history_id` unless
+/// it's `None`, and `t1` as one message in the inbox with `labels` and
+/// `subject`.
+fn set_thread(
+    [list, thread]: &[Answer; 2],
     history_id: Option<&str>,
     labels: Value,
     subject: &str,
-) -> [MockGuard; 2] {
+) {
     let mut listed = json!({ "id": "t1" });
     if let Some(history_id) = history_id {
         listed["historyId"] = json!(history_id);
     }
-    let list = Mock::given(method("GET"))
-        .and(path("/gmail/v1/users/me/threads"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [listed] })))
-        .mount_as_scoped(google)
-        .await;
-    let thread = Mock::given(method("GET"))
-        .and(path("/gmail/v1/users/me/threads/t1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": "t1",
-            "historyId": history_id,
-            "messages": [{
-                "labelIds": labels,
-                "snippet": "Hello",
-                "internalDate": "1795694773000",
-                "payload": { "headers": [{ "name": "Subject", "value": subject }] },
-            }],
-        })))
-        .mount_as_scoped(google)
-        .await;
-    [list, thread]
+    list.set(ResponseTemplate::new(200).set_body_json(json!({ "threads": [listed] })));
+    thread.set(ResponseTemplate::new(200).set_body_json(json!({
+        "id": "t1",
+        "historyId": history_id,
+        "messages": [{
+            "labelIds": labels,
+            "snippet": "Hello",
+            "internalDate": "1795694773000",
+            "payload": { "headers": [{ "name": "Subject", "value": subject }] },
+        }],
+    })));
 }
 
 /// How many times `t1` was read.
@@ -1906,14 +1915,14 @@ async fn conversations_are_only_read_again_when_they_change() {
     mock_refresh(&google).await;
 
     // Listed without a `historyId`, it's read on every fetch.
-    let guards = mock_thread(&google, None, json!(["INBOX"]), "Please review").await;
+    let answers = mock_thread(&google).await;
+    set_thread(&answers, None, json!(["INBOX"]), "Please review");
     add_gmail_source(&app, &id).await;
     app.refresh("default").await;
     assert_eq!(thread_reads(&google).await, 2);
-    drop(guards);
 
     // With one, it's read once while that stays the same.
-    let guards = mock_thread(&google, Some("100"), json!(["INBOX"]), "Please review").await;
+    set_thread(&answers, Some("100"), json!(["INBOX"]), "Please review");
     app.refresh("default").await;
     app.refresh("default").await;
     assert_eq!(thread_reads(&google).await, 3);
@@ -1921,10 +1930,9 @@ async fn conversations_are_only_read_again_when_they_change() {
         titles_and_actions(&app).await,
         [("Please review".to_string(), vec!["archive".to_string()])]
     );
-    drop(guards);
 
     // And read again when it moves.
-    let _guards = mock_thread(&google, Some("101"), json!(["INBOX"]), "Changed").await;
+    set_thread(&answers, Some("101"), json!(["INBOX"]), "Changed");
     app.refresh("default").await;
     assert_eq!(thread_reads(&google).await, 4);
     assert_eq!(
@@ -1945,14 +1953,14 @@ async fn quick_actions_read_the_conversation_again() {
         .expect(1)
         .mount(&google)
         .await;
-    let guards = mock_thread(&google, Some("100"), json!(["INBOX", "UNREAD"]), "Hi").await;
+    let answers = mock_thread(&google).await;
+    set_thread(&answers, Some("100"), json!(["INBOX", "UNREAD"]), "Hi");
     let source = add_gmail_source(&app, &id).await;
     app.refresh("default").await;
     assert_eq!(thread_reads(&google).await, 1);
-    drop(guards);
 
     // Read again after the action even though its `historyId` is the same.
-    let _guards = mock_thread(&google, Some("100"), json!(["INBOX"]), "Hi").await;
+    set_thread(&answers, Some("100"), json!(["INBOX"]), "Hi");
     let source = source["id"].as_str().unwrap();
     let (status, body) = app
         .request(

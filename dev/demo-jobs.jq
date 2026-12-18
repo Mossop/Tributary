@@ -1,15 +1,19 @@
 # Jobs for the demo's "Try" stub source, for the "Waiting on" card: try
-# pushes and Phabricator reviews. Times are relative to now, so they read
-# the same whenever it's run. The push in progress tests D4242 and bug
-# 263547, and the review in progress is of D5300, which demo items also
-# refer to, so their groups are hidden from the lists while they run. The
-# failed review is of D5310, which is listed. The push that finished 30
-# hours ago is still listed, as finished jobs stay until hidden.
+# pushes, Phabricator reviews and a landing merging to mozilla-central.
+# Times are relative to now, so they read the same whenever it's run. The
+# push in progress tests D4242 and bug 263547, and the review in progress
+# is of D5300, which demo items also refer to, so their groups are hidden
+# from the lists while they run. The failed review is of D5310, which is
+# listed. The landing merging to mozilla-central is of D5280 for bug
+# 1989001, which a demo item refers to, so its group is hidden until the
+# job is hidden. The push that finished 30 hours ago is still listed, as
+# finished jobs stay until hidden.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
 def review(id): "https://phabricator.services.mozilla.com/D\(id)";
+def lando(id): "https://lando.moz.tools/D\(id)/";
 def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revision=\(revision)";
 
 [
@@ -73,5 +77,13 @@ def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revisi
     started: at(-30),
     finished: at(-7),
     references: [phab(5310), bug(1990002)]
+  },
+  {
+    id: "merge-52817",
+    name: "Merging: Restore closed windows' tab groups",
+    url: lando(5280),
+    status: "in_progress",
+    started: at(-3),
+    references: [phab(5280), bug(1989001)]
   }
 ]

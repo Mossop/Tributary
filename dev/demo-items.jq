@@ -55,6 +55,17 @@ def gmail(id): {source: "gmail", id: id};
     references: [bug(263547)]
   },
   {
+    id: "merging-bug",
+    kind: "issue",
+    title: "Closed windows' tab groups aren't restored",
+    url: "https://bugzilla.mozilla.org/show_bug.cgi?id=1989001",
+    icon: "symbol:bug_report",
+    modified: at(-4),
+    description: "Bug 1989001 · Firefox :: Session Restore · ASSIGNED",
+    context: "The user is assigned to work on bug 1989001 \"Closed windows' tab groups aren't restored\" (Firefox :: Session Restore, ASSIGNED).",
+    references: [bug(1989001)]
+  },
+  {
     id: "revision",
     kind: "patch",
     title: "Don't restore pinned tabs into a closing window r=bob",

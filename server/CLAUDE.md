@@ -52,6 +52,10 @@ source contract and how the tests are set up.
   deliberately with no event of their own.
 - Sources take a configurable API base URL so tests can intercept their
   HTTP with wiremock. Those URLs aren't settings fields.
+- Don't use wiremock's scoped mocks (`mount_as_scoped`): in 0.6.5,
+  dropping one's guard can deactivate a different mock when mocks have
+  different priorities, as it sorts mocks in place but guards hold indexes.
+  Change a mock's answer during a test with `common::Answer` instead.
 
 ## Other services' quirks
 
@@ -117,3 +121,12 @@ source contract and how the tests are set up.
   for unlanded jobs on non-public bugs. A landing status the code doesn't
   know must not break the source, as every accepted revision's latest job
   is looked at however old.
+- **Firefox repository**: Lando's `commit_id` is a git SHA on the
+  `autoland` branch of github.com/mozilla-firefox/firefox, whose `main` is
+  mozilla-central. Merges happen in git first and are synced to hg
+  afterwards, so git is asked. hg.mozilla.org's `backedoutby` misses
+  git-style backouts (`Revert "..."`, "This reverts commit <sha>"), now the
+  norm, and backed-out commits are merged to central along with their
+  revert, so being merged is the end signal and backouts rely on
+  Phabricator reopening the revision. GitHub takes a token rather than
+  anonymous calls, which are limited to 60 an hour per IP.

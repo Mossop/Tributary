@@ -340,7 +340,8 @@ Sources are managed on the settings page, which has a tab for each context
 the tab of the context last viewed on the dashboard, and the back arrow
 always returns to that context, whichever tab is shown. A context's tab
 lists its sources, by type and then name, with each source's type and account, and a warning when
-an account it uses (a Bugzilla source can use a Phabricator one as well)
+an account it uses (a Bugzilla source can use a Phabricator one as well, and
+a Phabricator source a GitHub one)
 needs reconnecting. Add a source with its "Add source" (a type
 needing an account offers to connect one first if there isn't any, and is
 disabled if that kind of account isn't set up in the server configuration),
@@ -507,11 +508,32 @@ tip in Lando. While a landing is in progress its patches are left out of
 the list along with the rest of their groups; a failed or cancelled
 landing brings them back. Once a landing succeeds, its patches can briefly
 reappear beside the completed landing until Phabricator closes the
-revisions, then both go. Lando is asked without your Phabricator token. A
+revisions, then both go (followed by a "Merging" job with a GitHub account,
+below). Lando is asked without your Phabricator token. A
 landing in a state Tributary doesn't know isn't shown, and its patches
 stay listed. If Lando can't be reached or gives an answer Tributary
 doesn't understand, the source fails (keeping what it last showed) until
 it can.
+
+Choosing a [GitHub account](#github) under "GitHub account" (only offered
+for My patches) follows a landing on to mozilla-central, as landing on
+autoland closes the revision, which otherwise brings its bug back to a
+Bugzilla source's "Bugs assigned to me" until the merge resolves it. Your
+closed revisions modified in the last week whose latest landing landed on
+autoland are each shown as a job named "Merging: _title_", in progress,
+until GitHub's copy of the Firefox repository (`mozilla-firefox/firefox`)
+has the commit in `main`, then it goes. While it's in progress the bug's
+group is left out of the list, as for any job, so the Bugzilla source must
+be in the same context. A backout reopens the revision, which lists it
+again; while any revision of the landing is open again, there's no
+"Merging" job. Landings of accepted revisions, and to other repositories
+(e.g. uplifts to beta), are shown as before. The account must be a
+github.com one, not GitHub Enterprise; any token works, as only the public
+repository is read. It's an account rather than anonymous requests because
+GitHub allows only 60 of those an hour. If GitHub can't be reached or gives
+an answer Tributary doesn't understand, the source fails (keeping what it
+last showed) until it can; GitHub refusing the token marks the account as
+needing reconnecting.
 
 Working out the reviews costs a request per revision waiting for review,
 accepted or needing revision, made again only once the revision has

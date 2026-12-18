@@ -10,10 +10,10 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use reqwest::Url;
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
-use wiremock::{Match, Mock, MockGuard, MockServer, Request, ResponseTemplate};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
-use common::{TestApp, start};
+use common::{Answer, TestApp, start};
 use tributary::accounts::Accounts;
 use tributary::sources::references::{bugzilla, phab};
 use tributary::sources::{JobStatus, Registry, Source, SourceContext, SourceEntry, SourceJob};
@@ -863,34 +863,43 @@ async fn work_is_due_after_changes_were_requested() {
     );
 }
 
-/// Mocks my accepted revision D10, last modified at `modified`, as accepted
-/// at `accepted`, until the guards are dropped.
-async fn mock_accepted_at(conduit: &MockServer, modified: i64, accepted: i64) -> [MockGuard; 2] {
-    let mut accepted_revision = revision(10, ME, ("accepted", "Accepted"), &[]);
-    accepted_revision["fields"]["dateModified"] = json!(modified);
-    let search = Mock::given(path("/api/differential.revision.search"))
-        .respond_with(page(json!([accepted_revision]), None))
-        .mount_as_scoped(conduit)
+/// Mocks the revision search and the history with answers the test sets.
+async fn mock_search_and_history(conduit: &MockServer) -> [Answer; 2] {
+    let search = Answer::new(ResponseTemplate::new(404));
+    let history = Answer::new(ResponseTemplate::new(404));
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(search.clone())
+        .mount(conduit)
         .await;
-    let history = Mock::given(path("/api/transaction.search"))
-        .respond_with(page(
-            json!([transaction(
-                "status",
-                accepted,
-                json!({ "old": "needs-review", "new": "accepted" })
-            )]),
-            None,
-        ))
-        .mount_as_scoped(conduit)
+    Mock::given(path("/api/transaction.search"))
+        .respond_with(history.clone())
+        .mount(conduit)
         .await;
     [search, history]
+}
+
+/// Answers with my accepted revision D10, last modified at `modified`, as
+/// accepted at `accepted`.
+fn set_accepted_at([search, history]: &[Answer; 2], modified: i64, accepted: i64) {
+    let mut accepted_revision = revision(10, ME, ("accepted", "Accepted"), &[]);
+    accepted_revision["fields"]["dateModified"] = json!(modified);
+    search.set(page(json!([accepted_revision]), None));
+    history.set(page(
+        json!([transaction(
+            "status",
+            accepted,
+            json!({ "old": "needs-review", "new": "accepted" })
+        )]),
+        None,
+    ));
 }
 
 #[tokio::test]
 async fn histories_are_only_read_again_when_revisions_change() {
     let conduit = MockServer::start().await;
     let app = start().await;
-    let guards = mock_accepted_at(&conduit, MONDAY, MONDAY).await;
+    let answers = mock_search_and_history(&conduit).await;
+    set_accepted_at(&answers, MONDAY, MONDAY);
     add_source_with(
         &app,
         &conduit,
@@ -902,10 +911,9 @@ async fn histories_are_only_read_again_when_revisions_change() {
     app.refresh("default").await;
     assert_eq!(history_calls(&conduit).await, 1);
     assert_eq!(app.items("default").await[0]["due"], "2026-02-03");
-    drop(guards);
 
     // Accepted again a day later, which moves its `dateModified`.
-    let _guards = mock_accepted_at(&conduit, MONDAY + 24 * HOUR, MONDAY + 24 * HOUR).await;
+    set_accepted_at(&answers, MONDAY + 24 * HOUR, MONDAY + 24 * HOUR);
     app.refresh("default").await;
     assert_eq!(history_calls(&conduit).await, 2);
     assert_eq!(app.items("default").await[0]["due"], "2026-02-04");
@@ -945,14 +953,17 @@ fn instant(at: &str) -> DateTime<Utc> {
     at.parse().unwrap()
 }
 
-/// A Conduit and a Lando, and "My patches" or "Patches to review" sources
-/// using them.
+/// A Conduit, a Lando and a GitHub, and "My patches" or "Patches to review"
+/// sources using them.
 struct Landing {
     app: TestApp,
     conduit: MockServer,
     lando: MockServer,
+    github: MockServer,
     accounts: Arc<Accounts>,
     account: String,
+    /// The GitHub account sources check merges with, once added.
+    github_account: Option<String>,
 }
 
 impl Landing {
@@ -960,6 +971,7 @@ impl Landing {
         let app = start().await;
         let conduit = MockServer::start().await;
         let lando = MockServer::start().await;
+        let github = MockServer::start().await;
         mock_whoami(&conduit).await;
         let (status, account) = add_account(&app, &conduit, "api-token").await;
         assert_eq!(status, StatusCode::CREATED, "{account}");
@@ -972,13 +984,42 @@ impl Landing {
             app,
             conduit,
             lando,
+            github,
             accounts,
             account: account["id"].as_str().unwrap().to_string(),
+            github_account: None,
         }
     }
 
+    /// Adds GitHub account alice, with token `secret`, for sources to check
+    /// merges with.
+    async fn add_github(&mut self) {
+        Mock::given(method("GET"))
+            .and(path("/user"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "id": 42, "login": "alice" })),
+            )
+            .mount(&self.github)
+            .await;
+        let (status, account) = self
+            .app
+            .request(
+                Method::POST,
+                "/api/accounts/github",
+                Some(json!({ "token": "secret", "api_url": self.github.uri() })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{account}");
+        self.github_account = Some(account["id"].as_str().unwrap().to_string());
+    }
+
     fn config(&self, list: &str) -> Value {
-        json!({ "account": self.account, "list": list, "lando_url": self.lando.uri() })
+        json!({
+            "account": self.account,
+            "list": list,
+            "lando_url": self.lando.uri(),
+            "github_account": self.github_account.clone().unwrap_or_default(),
+        })
     }
 
     fn source(&self, list: &str) -> Arc<dyn Source> {
@@ -1014,6 +1055,12 @@ impl Landing {
             .with_priority(1)
             .mount(&self.conduit)
             .await;
+        self.nothing_else().await;
+    }
+
+    /// Nothing in any list but my open revisions, and empty histories for
+    /// revisions without one mocked.
+    async fn nothing_else(&self) {
         Mock::given(path("/api/transaction.search"))
             .respond_with(page(json!([]), None))
             .with_priority(10)
@@ -1042,14 +1089,28 @@ impl Landing {
     /// A landing job's details, with `revisions` (the tip last) unless
     /// they're withheld.
     async fn job(&self, id: u64, status: &str, revisions: Option<&[u64]>) {
+        self.job_in(id, status, revisions, "firefox-autoland", None)
+            .await;
+    }
+
+    /// A landing job's details, in Lando's `repository`, with the landed
+    /// `commit` if any.
+    async fn job_in(
+        &self,
+        id: u64,
+        status: &str,
+        revisions: Option<&[u64]>,
+        repository: &str,
+        commit: Option<&str>,
+    ) {
         let mut body = json!({
-            "commit_id": null,
+            "commit_id": commit,
             "created_at": CREATED,
             "id": id,
             "requester": "dev@example.com",
             "status": status,
             "updated_at": UPDATED,
-            "repository": "firefox-autoland",
+            "repository": repository,
             "url": format!("https://lando.moz.tools/landings/{id}"),
         });
         if let Some(revisions) = revisions {
@@ -1071,6 +1132,27 @@ impl Landing {
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(&self.lando)
             .await;
+    }
+
+    /// My revisions landed in the last week.
+    async fn published(&self, revisions: Vec<Value>) {
+        Mock::given(path("/api/differential.revision.search"))
+            .and(Params(Box::new(|p| {
+                p["constraints"]["statuses"] == json!(["published"])
+            })))
+            .respond_with(page(json!(revisions), None))
+            .with_priority(1)
+            .mount(&self.conduit)
+            .await;
+    }
+
+    /// How many times GitHub was asked to compare commits.
+    async fn comparisons(&self) -> usize {
+        let requests = self.github.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|r| r.url.path().contains("/compare/"))
+            .count()
     }
 
     /// The paths of the requests Lando received.
@@ -1608,25 +1690,18 @@ async fn reviews_of_my_patches_are_jobs() {
     assert_eq!(histories_asked(&t.conduit).await, ["D1", "D2", "D3", "D6"]);
 }
 
-/// Mocks my revision D10 as `status`, last modified at `modified`, with
-/// `history`, until the guards are dropped.
-async fn mock_mine(
-    conduit: &MockServer,
+/// Answers with my revision D10 as `status`, last modified at `modified`,
+/// with `history`.
+fn set_mine(
+    [search, transactions]: &[Answer; 2],
     status: (&str, &str),
     modified: i64,
     history: Value,
-) -> [MockGuard; 2] {
+) {
     let mut revision = mine(10, status, MONDAY - 24 * HOUR);
     revision["fields"]["dateModified"] = json!(modified);
-    let search = Mock::given(path("/api/differential.revision.search"))
-        .respond_with(page(json!([revision]), None))
-        .mount_as_scoped(conduit)
-        .await;
-    let history = Mock::given(path("/api/transaction.search"))
-        .respond_with(page(history, None))
-        .mount_as_scoped(conduit)
-        .await;
-    [search, history]
+    search.set(page(json!([revision]), None));
+    transactions.set(page(history, None));
 }
 
 #[tokio::test]
@@ -1635,21 +1710,21 @@ async fn each_review_round_is_a_new_job() {
     let source = t.source("mine");
     let needs_review = ("needs-review", "Needs Review");
     let first = json!([step("request-review", MONDAY, 1)]);
-    let guards = mock_mine(&t.conduit, needs_review, MONDAY, first.clone()).await;
+    let answers = mock_search_and_history(&t.conduit).await;
+    set_mine(&answers, needs_review, MONDAY, first.clone());
     let (_, jobs) = fetch_all(&*source).await;
     assert_eq!(jobs[0].id, format!("review-D10-{MONDAY}"));
     // Its history is read once while the revision doesn't change.
     let (_, again) = fetch_all(&*source).await;
     assert_eq!(again, jobs);
     assert_eq!(history_calls(&t.conduit).await, 1);
-    drop(guards);
 
     // Sent back, then a new diff the next day.
     let next = MONDAY + 24 * HOUR;
     let mut history = first.as_array().unwrap().clone();
     history.push(became(MONDAY + HOUR, 2, "needs-review", "needs-revision"));
     history.push(step("update", next, 3));
-    let _guards = mock_mine(&t.conduit, needs_review, next, json!(history)).await;
+    set_mine(&answers, needs_review, next, json!(history));
     let (_, jobs) = fetch_all(&*source).await;
     // Read again, as the revision changed.
     assert_eq!(history_calls(&t.conduit).await, 2);
@@ -1670,13 +1745,13 @@ async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
         step("request-review", published, 1),
         became(sent, 2, "needs-review", "needs-revision"),
     ]);
-    let guards = mock_mine(
-        &conduit,
+    let answers = mock_search_and_history(&conduit).await;
+    set_mine(
+        &answers,
         ("needs-revision", "Needs Revision"),
         sent,
         sent_back.clone(),
-    )
-    .await;
+    );
     add_source(&app, &conduit, "mine").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
@@ -1707,19 +1782,17 @@ async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(app.get("/api/contexts/default/jobs").await, json!([]));
-    drop(guards);
 
     // Asked for review again: a new round, listed and hiding the patch.
     let mut history = sent_back.as_array().unwrap().clone();
     let asked = now - HOUR;
     history.push(step("request-review", asked, 3));
-    let guards = mock_mine(
-        &conduit,
+    set_mine(
+        &answers,
         ("needs-review", "Needs Review"),
         asked,
         json!(history.clone()),
-    )
-    .await;
+    );
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
     assert!(items(&app).await.is_empty());
@@ -1728,17 +1801,15 @@ async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
     assert_eq!(jobs[0]["id"], format!("review-D10-{asked}"));
     assert_eq!(jobs[0]["name"], "Review: Change 10");
     assert_eq!(jobs[0]["status"], "in_progress");
-    drop(guards);
 
     // Accepted: the same group is back, with its title.
     history.push(became(asked + 60, 4, "needs-review", "accepted"));
-    let _guards = mock_mine(
-        &conduit,
+    set_mine(
+        &answers,
         ("accepted", "Accepted"),
         asked + 60,
         json!(history),
-    )
-    .await;
+    );
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
     let groups = app.get("/api/contexts/default/items").await;
@@ -1746,4 +1817,415 @@ async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
     assert_eq!(groups[0]["id"], group);
     assert_eq!(groups[0]["title"], "My change");
     assert_eq!(groups[0]["items"][0]["description"], "D10 · Accepted");
+}
+
+/// GitHub's comparison of a commit with mozilla-central (`main`).
+fn comparison(status: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({ "status": status, "ahead_by": 1 }))
+}
+
+/// GitHub's comparison of `commit` with `main` answers `response`.
+async fn mock_compare(github: &MockServer, commit: &str, response: ResponseTemplate) {
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/mozilla-firefox/firefox/compare/main...{commit}"
+        )))
+        .and(header("authorization", "Bearer secret"))
+        .respond_with(response)
+        .mount(github)
+        .await;
+}
+
+fn landed(id: u64) -> Value {
+    revision(id, ME, ("published", "Closed"), &[])
+}
+
+const COMMIT: &str = "c1675cb152301edde5c74515d52eeb341b0f8571";
+
+#[tokio::test]
+async fn landed_patches_are_merging_until_merged() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.accepted(&[]).await;
+    t.published(vec![landed(20)]).await;
+    t.landings(json!({ "D20": [landing(9, "LANDED")] })).await;
+    t.job_in(9, "LANDED", Some(&[20]), "firefox-autoland", Some(COMMIT))
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/mozilla-firefox/firefox/compare/main...{COMMIT}"
+        )))
+        .respond_with(comparison("ahead"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&t.github)
+        .await;
+    mock_compare(&t.github, COMMIT, comparison("behind")).await;
+
+    let source = t.source("mine");
+    let (items, jobs) = fetch(&*source).await;
+    // Landed revisions aren't listed.
+    assert!(items.is_empty(), "{items:?}");
+    assert_eq!(
+        jobs,
+        [SourceJob {
+            id: "merge-9".into(),
+            name: "Merging: Change 20".into(),
+            url: format!("{}/D20/", t.lando.uri()),
+            status: JobStatus::InProgress,
+            started: instant(CREATED),
+            finished: None,
+            references: vec![phab(20), bugzilla(20)],
+        }]
+    );
+    let requests = t.github.received_requests().await.unwrap();
+    let compared = requests.last().unwrap();
+    assert_eq!(compared.headers["authorization"], "Bearer secret");
+    assert_eq!(compared.headers["user-agent"], "tributary");
+    assert_eq!(compared.headers["accept"], "application/vnd.github+json");
+    assert_eq!(compared.url.query(), Some("per_page=1"));
+
+    // Landed revisions are asked for from the last week.
+    let requests = t.conduit.received_requests().await.unwrap();
+    let searched = requests
+        .iter()
+        .map(params)
+        .find(|p| p["constraints"]["statuses"] == json!(["published"]))
+        .unwrap();
+    assert_eq!(searched["constraints"]["authorPHIDs"], json!([ME]));
+    let since = searched["constraints"]["modifiedStart"].as_i64().unwrap();
+    let week_ago = (Utc::now() - chrono::TimeDelta::days(7)).timestamp();
+    assert!((week_ago - 60..=week_ago).contains(&since), "{since}");
+    // Their histories aren't needed.
+    assert!(histories_asked(&t.conduit).await.is_empty());
+
+    // Merged: no job, and GitHub isn't asked again.
+    assert_eq!(fetch(&*source).await, (vec![], vec![]));
+    assert_eq!(t.comparisons().await, 2);
+    assert_eq!(fetch(&*source).await, (vec![], vec![]));
+    assert_eq!(t.comparisons().await, 2);
+}
+
+#[tokio::test]
+async fn merging_landings_hide_their_bugs() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.accepted(&[]).await;
+    t.published(vec![landed(20)]).await;
+    t.landings(json!({ "D20": [landing(9, "LANDED")] })).await;
+    t.job_in(9, "LANDED", Some(&[20]), "firefox-autoland", Some(COMMIT))
+        .await;
+    mock_compare(&t.github, COMMIT, comparison("diverged")).await;
+    t.app.add_source("bugs", "default").await;
+    let mut bug = common::item("bug-20", 1, None);
+    bug.references = vec![bugzilla(20)];
+    t.app
+        .source("bugs")
+        .set_items(vec![bug, common::item("other", 1, None)]);
+    let (status, body) = t
+        .app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "phabricator",
+                "name": "Phabricator",
+                "context": "default",
+                "config": t.config("mine"),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    t.app.refresh("default").await;
+
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs[0]["name"], "Merging: Change 20", "{jobs}");
+    assert_eq!(jobs[0]["status"], "in_progress");
+    assert_eq!(
+        t.app.ids("/api/contexts/default/items").await,
+        ["bugs/other"]
+    );
+}
+
+#[tokio::test]
+async fn landings_are_only_followed_with_a_github_account() {
+    let t = Landing::start().await;
+    t.accepted(&[10]).await;
+    t.published(vec![landed(20)]).await;
+    t.landings(json!({ "D10": [landing(9, "LANDED")] })).await;
+    t.job_in(9, "LANDED", Some(&[10]), "firefox-autoland", Some(COMMIT))
+        .await;
+
+    let job = only_job(&*t.source("mine")).await;
+    assert_eq!(job.name, "Landing: Change 10");
+    assert_eq!(job.status, JobStatus::Complete);
+    let requests = t.conduit.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| params(r)["constraints"]["statuses"] == json!(["published"]))
+    );
+    let asked = t.lando.received_requests().await.unwrap();
+    let query: Vec<(String, String)> = asked[0].url.query_pairs().into_owned().collect();
+    assert_eq!(query, [("revision_id".into(), "D10".into())]);
+    assert!(t.github.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_landed_revisions_on_autoland_are_followed() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    // Accepted, so landed elsewhere or relanding after a backout.
+    t.accepted(&[10, 11]).await;
+    // Landed in the last week: uplifted, failed since, and landed.
+    t.published(vec![landed(20), landed(21), landed(22)]).await;
+    t.landings(json!({
+        "D10": [landing(1, "LANDED")],
+        "D11": [landing(2, "LANDED")],
+        "D20": [landing(3, "LANDED")],
+        "D21": [landing(4, "FAILED")],
+        "D22": [landing(5, "LANDED")],
+    }))
+    .await;
+    t.job_in(1, "LANDED", Some(&[10]), "firefox-beta", Some("b1"))
+        .await;
+    t.job_in(2, "LANDED", Some(&[11]), "firefox-autoland", Some("a2"))
+        .await;
+    t.job_in(3, "LANDED", Some(&[20]), "firefox-beta", Some("b3"))
+        .await;
+    t.job_in(4, "FAILED", Some(&[21]), "firefox-autoland", None)
+        .await;
+    t.job_in(5, "LANDED", Some(&[22]), "firefox-autoland", Some("a5"))
+        .await;
+    mock_compare(&t.github, "a5", comparison("ahead")).await;
+
+    let (mut items, jobs) = fetch(&*t.source("mine")).await;
+    items.sort();
+    assert_eq!(items, ["D10", "D11"]);
+    let named: Vec<(&str, &str, JobStatus)> = jobs
+        .iter()
+        .map(|j| (j.id.as_str(), j.name.as_str(), j.status))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("1", "Landing: Change 10", JobStatus::Complete),
+            ("2", "Landing: Change 11", JobStatus::Complete),
+            ("merge-5", "Merging: Change 22", JobStatus::InProgress),
+        ]
+    );
+    assert_eq!(t.comparisons().await, 1);
+}
+
+/// Revision D`id` of mine with `status`, for bug 500.
+fn for_bug_500(id: u64, status: (&str, &str)) -> Value {
+    let mut revision = revision(id, ME, status, &[]);
+    revision["fields"]["bugzilla.bug-id"] = json!("500");
+    revision
+}
+
+#[tokio::test]
+async fn a_stack_partly_backed_out_is_not_merging() {
+    // D10 and D11 landed together; D10 was backed out and reopened.
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.mine(vec![for_bug_500(10, ("needs-revision", "Needs Revision"))])
+        .await;
+    t.published(vec![for_bug_500(11, ("published", "Closed"))])
+        .await;
+    t.landings(json!({ "D11": [landing(7, "LANDED")] })).await;
+    t.job_in(
+        7,
+        "LANDED",
+        Some(&[10, 11]),
+        "firefox-autoland",
+        Some(COMMIT),
+    )
+    .await;
+    mock_compare(&t.github, COMMIT, comparison("ahead")).await;
+    let (status, body) = t
+        .app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "phabricator",
+                "name": "Phabricator",
+                "context": "default",
+                "config": t.config("mine"),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    t.app.refresh("default").await;
+    assert_eq!(last_error(&t.app).await, Value::Null);
+
+    // The reopened revision is listed, not hidden by its bug.
+    assert_eq!(
+        items(&t.app).await,
+        [("D10".to_string(), json!("D10 · Needs Revision"))]
+    );
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert!(
+        !jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"].as_str().unwrap().starts_with("merge-")),
+        "{jobs}"
+    );
+    assert_eq!(t.comparisons().await, 0);
+}
+
+#[tokio::test]
+async fn a_stack_partly_accepted_is_landing_its_accepted_revisions() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.accepted(&[10]).await;
+    t.published(vec![landed(11)]).await;
+    t.landings(json!({
+        "D10": [landing(7, "LANDED")],
+        "D11": [landing(7, "LANDED")],
+    }))
+    .await;
+    t.job_in(
+        7,
+        "LANDED",
+        Some(&[10, 11]),
+        "firefox-autoland",
+        Some(COMMIT),
+    )
+    .await;
+
+    // As without the landed revision.
+    let job = only_job(&*t.source("mine")).await;
+    assert_eq!(job.id, "7");
+    assert_eq!(job.name, "Landing: Change 10");
+    assert_eq!(job.status, JobStatus::Complete);
+    assert_eq!(job.references, [phab(10), bugzilla(10)]);
+    assert_eq!(t.comparisons().await, 0);
+}
+
+#[tokio::test]
+async fn hiding_a_landing_leaves_its_merge() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.nothing_else().await;
+    t.landings(json!({ "D10": [landing(9, "LANDED")] })).await;
+    t.job_in(9, "LANDED", Some(&[10]), "firefox-autoland", Some(COMMIT))
+        .await;
+    mock_compare(&t.github, COMMIT, comparison("ahead")).await;
+    t.app.add_source("bugs", "default").await;
+    let mut bug = common::item("bug-10", 1, None);
+    bug.references = vec![bugzilla(10)];
+    t.app
+        .source("bugs")
+        .set_items(vec![bug, common::item("other", 1, None)]);
+
+    // My open revisions, changed between fetches.
+    let mine = Answer::new(page(
+        json!([revision(10, ME, ("accepted", "Accepted"), &[])]),
+        None,
+    ));
+    Mock::given(path("/api/differential.revision.search"))
+        .and(Params(Box::new(|p| {
+            p["constraints"]["statuses"] == json!(MINE)
+        })))
+        .respond_with(mine.clone())
+        .with_priority(1)
+        .mount(&t.conduit)
+        .await;
+
+    // Landed while still accepted: a completed landing, which is hidden.
+    let (status, body) = t
+        .app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "phabricator",
+                "name": "Phabricator",
+                "context": "default",
+                "config": t.config("mine"),
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let source = body["id"].as_str().unwrap().to_string();
+    t.app.refresh("default").await;
+    assert_eq!(last_error(&t.app).await, Value::Null);
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs[0]["id"], "9", "{jobs}");
+    assert_eq!(jobs[0]["name"], "Landing: Change 10");
+    let (status, _) = t
+        .app
+        .request(Method::POST, &format!("/api/jobs/{source}/9/hide"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Closed: merging, which isn't hidden, and hides the bug.
+    mine.set(page(json!([]), None));
+    t.published(vec![landed(10)]).await;
+    t.app.refresh("default").await;
+    assert_eq!(last_error(&t.app).await, Value::Null);
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
+    assert_eq!(jobs[0]["id"], "merge-9");
+    assert_eq!(jobs[0]["name"], "Merging: Change 10");
+    assert_eq!(jobs[0]["status"], "in_progress");
+    assert_eq!(
+        t.app.ids("/api/contexts/default/items").await,
+        ["bugs/other"]
+    );
+}
+
+#[tokio::test]
+async fn patches_to_review_dont_follow_landings() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.accepted(&[]).await;
+    t.published(vec![landed(20)]).await;
+
+    assert_eq!(fetch_all(&*t.source("review")).await, (vec![], vec![]));
+    assert_eq!(t.comparisons().await, 0);
+    let requests = t.conduit.received_requests().await.unwrap();
+    assert!(
+        !requests
+            .iter()
+            .any(|r| params(r)["constraints"]["statuses"] == json!(["published"]))
+    );
+    assert!(t.lando_asked().await.is_empty());
+}
+
+#[tokio::test]
+async fn github_failures_fail_fetches() {
+    // Each of: an error, not JSON, an unknown status, and a bad token.
+    for (response, unauthorized) in [
+        (ResponseTemplate::new(500), false),
+        (ResponseTemplate::new(200).set_body_string("<html>"), false),
+        (comparison("sideways"), false),
+        (
+            ResponseTemplate::new(401).set_body_json(json!({ "message": "Bad credentials" })),
+            true,
+        ),
+    ] {
+        let mut t = Landing::start().await;
+        t.add_github().await;
+        t.accepted(&[]).await;
+        t.published(vec![landed(20)]).await;
+        t.landings(json!({ "D20": [landing(9, "LANDED")] })).await;
+        t.job_in(9, "LANDED", Some(&[20]), "firefox-autoland", Some(COMMIT))
+            .await;
+        mock_compare(&t.github, COMMIT, response).await;
+        let error = t.source("mine").fetch().await.unwrap_err().to_string();
+        let github = t.github_account.as_deref().unwrap();
+        if unauthorized {
+            assert_eq!(error, "GitHub account alice needs reconnecting in settings");
+            assert!(t.accounts.is_revoked(github));
+        } else {
+            assert!(error.contains("GitHub"), "{error}");
+            assert!(!t.accounts.is_revoked(github));
+        }
+        assert!(!t.accounts.is_revoked(&t.account));
+    }
 }

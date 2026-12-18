@@ -68,7 +68,7 @@ of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
-server restarts), and a "Try" stub source of the try pushes and two Phabricator reviews in
+server restarts), and a "Try" stub source of the try pushes, two Phabricator reviews and a landing merging to mozilla-central in
 `dev/demo-jobs.jq`, for the "Waiting on" card. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 `dev/demo.sh` won't seed a server that already has sources or a "demo"
 context, such as `mise run dev` holding `:8081`.
@@ -150,6 +150,8 @@ tests in `server/tests/` drive the whole server through its API:
   configurable API base URL. `tests/google.rs` mocks Google's OAuth, Tasks,
   Tasks MCP, Gmail and Drive endpoints end to end, `google_calendar.rs` the
   Calendar API, and `tests/summaries.rs` the language model.
+  `common::Answer` is a response a test can change with `set`, for a mock
+  whose answer changes between fetches.
 - Scheduler tests use real time with millisecond intervals;
   `common::wait_for` waits for a condition. `start_with_config` takes a
   `Config`, for settings that aren't configuration keys, such as
@@ -664,6 +666,7 @@ What the current sources reference:
   (e.g. "Differential Revision:"), leaving out shortened links, which
   aren't resolved for jobs.
 - Phabricator landings (jobs) reference each revision reporting the
-  landing (`phab`) and its bug, in ascending revision order.
+  landing (`phab`) and its bug, in ascending revision order; merging ones
+  only the landed (closed) revisions.
 - Phabricator reviews (jobs) reference what their revision's item does:
   the revision and its bug.

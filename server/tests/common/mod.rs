@@ -14,6 +14,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tower::ServiceExt;
+use wiremock::{Respond, ResponseTemplate};
 
 use tributary::config::Config;
 use tributary::sources::{
@@ -578,5 +579,25 @@ pub async fn wait_for(mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(tokio::time::Instant::now() < deadline, "timed out waiting");
         tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A wiremock response that the test can change with `set`.
+#[derive(Clone)]
+pub struct Answer(Arc<Mutex<ResponseTemplate>>);
+
+impl Answer {
+    pub fn new(response: ResponseTemplate) -> Self {
+        Self(Arc::new(Mutex::new(response)))
+    }
+
+    pub fn set(&self, response: ResponseTemplate) {
+        *self.0.lock().unwrap() = response;
+    }
+}
+
+impl Respond for Answer {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        self.0.lock().unwrap().clone()
     }
 }

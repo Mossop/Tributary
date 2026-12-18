@@ -1,25 +1,28 @@
 //! Lists Phabricator revisions: those waiting for my review, or my own open
 //! ones, with my revisions' current reviews and my accepted revisions'
-//! landings in Lando as jobs.
+//! landings in Lando as jobs. Given a GitHub account, my revisions landed on
+//! autoland in the last week are jobs too until they're merged to
+//! mozilla-central.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::{StreamExt as _, TryStreamExt as _, stream};
 use regex::Regex;
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 use tracing::warn;
 
 use super::{
     CONNECT_TIMEOUT, Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, JobStatus,
-    QuickAction, REQUEST_TIMEOUT, Source, SourceContext, SourceEntry, SourceError, SourceItem,
-    SourceJob, SourceType, check_api_url, references, same_origin_redirects,
+    QuickAction, REQUEST_TIMEOUT, ShownWhen, Source, SourceContext, SourceEntry, SourceError,
+    SourceItem, SourceJob, SourceType, check_api_url, github, references, same_origin_redirects,
 };
-use crate::accounts::{Accounts, PHABRICATOR};
+use crate::accounts::{Accounts, GITHUB, PHABRICATOR};
 
 pub mod conduit;
 
@@ -27,6 +30,14 @@ use conduit::{Conduit, ConduitError, Project, Reviewer, Revision, Transaction, U
 
 pub const ICON: &str = "https://phabricator.services.mozilla.com/file/data/kcrevgcjzkxey3mpl4ww/PHID-FILE-v7mjs2z5uqokqat33d4p/favicon";
 const LANDO_URL: &str = "https://lando.moz.tools";
+/// Lando's repository for landings on autoland.
+const AUTOLAND: &str = "firefox-autoland";
+/// The GitHub repository whose `autoland` branch Lando's commit ids are on,
+/// and whose `main` is mozilla-central.
+const FIREFOX: &str = "mozilla-firefox/firefox";
+/// How long after it was last modified a landed revision is followed until
+/// it's merged.
+const MERGE_WINDOW: TimeDelta = TimeDelta::days(7);
 
 /// Reviewer statuses meaning a review is still wanted. `-older` means the
 /// review was of an earlier diff.
@@ -73,6 +84,10 @@ pub struct PhabricatorConfig {
     /// set it.
     #[serde(default)]
     lando_url: Option<String>,
+    /// The GitHub account to check whether landings were merged with. Empty
+    /// for none.
+    #[serde(default)]
+    github_account: Option<String>,
 }
 
 pub fn source_type() -> SourceType {
@@ -99,6 +114,22 @@ pub fn source_type() -> SourceType {
                 help: None,
                 provider: None,
                 shown_when: None,
+            },
+            Field {
+                key: "github_account",
+                label: "GitHub account",
+                kind: FieldKind::Account,
+                required: false,
+                placeholder: None,
+                help: Some(
+                    "Keeps patches landed on autoland hidden until they're merged to \
+                     mozilla-central.",
+                ),
+                provider: Some(GITHUB),
+                shown_when: Some(ShownWhen {
+                    field: "list",
+                    value: "mine",
+                }),
             },
         ],
         |config, context| {
@@ -173,6 +204,20 @@ pub struct PhabricatorSource {
     /// for with, so they're asked for once per status.
     landing_jobs: Mutex<HashMap<(u64, String), LandingJob>>,
     histories: Histories,
+    /// For GitHub, to check whether landings were merged.
+    github: reqwest::Client,
+    github_account: Option<String>,
+    /// Commits known to be merged to mozilla-central, so they're asked about
+    /// once.
+    merged: Mutex<HashSet<String>>,
+}
+
+/// What's needed to ask GitHub whether a landing was merged.
+struct GithubCheck {
+    account: String,
+    name: String,
+    api_url: String,
+    token: String,
 }
 
 /// Revisions' transactions by revision id, with the `dateModified` they were
@@ -217,6 +262,12 @@ struct Landing {
 struct LandingJob {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    /// Lando's repository, e.g. `firefox-autoland`.
+    #[serde(default)]
+    repository: Option<String>,
+    /// The landed commit's git SHA, once landed.
+    #[serde(default)]
+    commit_id: Option<String>,
     /// In stack order, the tip last. Missing for an unlanded job touching a
     /// non-public bug.
     #[serde(default)]
@@ -270,7 +321,26 @@ impl PhabricatorSource {
                 .map(|url| url.trim_end_matches('/').to_string()),
             landing_jobs: Mutex::new(HashMap::new()),
             histories: Mutex::new(HashMap::new()),
+            github: github::client()?,
+            github_account: config.github_account.filter(|a| !a.is_empty()),
+            merged: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// What's needed to ask GitHub about merges, given a GitHub account.
+    async fn github_check(&self) -> anyhow::Result<Option<GithubCheck>> {
+        let Some(id) = &self.github_account else {
+            return Ok(None);
+        };
+        let (account, token) = self.accounts.token(id, GITHUB, "GitHub").await?;
+        let api_url = github::api_url(account.api_url.as_deref());
+        check_api_url(&api_url).map_err(anyhow::Error::msg)?;
+        Ok(Some(GithubCheck {
+            account: account.id,
+            name: account.name,
+            api_url,
+            token,
+        }))
     }
 
     async fn entries(&self) -> anyhow::Result<Vec<SourceEntry>> {
@@ -285,6 +355,11 @@ impl PhabricatorSource {
             .lando_url
             .clone()
             .or_else(|| (api_url == conduit::DEFAULT_API_URL).then(|| LANDO_URL.to_string()));
+        // Landings are only followed to mozilla-central with Lando.
+        let github = match (self.list, &lando) {
+            (List::Mine, Some(_)) => self.github_check().await?,
+            _ => None,
+        };
         let conduit = Conduit::new(self.http.clone(), &api_url, &token);
         let result = async {
             let me = conduit.whoami().await?.phid;
@@ -293,13 +368,20 @@ impl PhabricatorSource {
                     let histories = self.due_from.then_some(&self.histories);
                     let items = reviews(&conduit, &me, histories).await?;
                     let items = items.into_iter().map(Listed::from).collect();
-                    Ok(items)
+                    Ok((items, Vec::new()))
                 }
-                List::Mine => mine(&conduit, &me, lando.as_deref(), &self.histories).await,
+                List::Mine => {
+                    let listed = mine(&conduit, &me, lando.as_deref(), &self.histories).await?;
+                    let published = match github {
+                        Some(_) => published(&conduit, &me).await?,
+                        None => Vec::new(),
+                    };
+                    Ok((listed, published))
+                }
             }
         }
         .await;
-        let listed = match result {
+        let (listed, published) = match result {
             Err(ConduitError::Rejected) => {
                 self.accounts.mark_revoked(&self.account);
                 bail!(
@@ -325,7 +407,9 @@ impl PhabricatorSource {
                     .filter(|listed| listed.accepted)
                     .map(|listed| &listed.item)
                     .collect();
-                self.landings(&lando, &accepted).await?
+                let published: Vec<&SourceItem> = published.iter().collect();
+                self.landings(&lando, &accepted, &published, &ids, github.as_ref())
+                    .await?
             }
             _ => Vec::new(),
         };
@@ -344,7 +428,7 @@ impl PhabricatorSource {
     async fn lando_get<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
-        query: &[(&str, &str)],
+        query: &[(&str, String)],
     ) -> anyhow::Result<T> {
         let response = self.lando.get(url).query(query).send().await?;
         let status = response.status();
@@ -354,21 +438,36 @@ impl PhabricatorSource {
         Ok(response.json().await?)
     }
 
-    /// The landing jobs of the accepted revisions (`items`): one for each
-    /// revision's latest job, shared by the revisions of a stack landed
-    /// together.
-    async fn landings(&self, lando: &str, items: &[&SourceItem]) -> anyhow::Result<Vec<SourceJob>> {
-        let revisions: BTreeMap<u64, &SourceItem> = items
+    /// The landing jobs of the accepted revisions: one for each revision's
+    /// latest job, shared by the revisions of a stack landed together. With
+    /// `github`, also those of the `published` revisions (landed) that are
+    /// on autoland and not yet merged to mozilla-central, as in progress,
+    /// unless one of the job's revisions is `open` again (backed out).
+    async fn landings(
+        &self,
+        lando: &str,
+        accepted: &[&SourceItem],
+        published: &[&SourceItem],
+        open: &HashSet<u64>,
+        github: Option<&GithubCheck>,
+    ) -> anyhow::Result<Vec<SourceJob>> {
+        // Each revision's item and whether it's accepted.
+        let revisions: BTreeMap<u64, (&SourceItem, bool)> = published
             .iter()
-            .filter_map(|&item| Some((item.id.strip_prefix('D')?.parse().ok()?, item)))
+            .map(|&item| (item, false))
+            .chain(accepted.iter().map(|&item| (item, true)))
+            .filter_map(|(item, accepted)| {
+                Some((item.id.strip_prefix('D')?.parse().ok()?, (item, accepted)))
+            })
             .collect();
         if revisions.is_empty() {
             self.landing_jobs.lock().unwrap().clear();
+            self.merged.lock().unwrap().clear();
             return Ok(Vec::new());
         }
-        let query: Vec<(&str, &str)> = items
-            .iter()
-            .map(|item| ("revision_id", item.id.as_str()))
+        let query: Vec<(&str, String)> = revisions
+            .keys()
+            .map(|id| ("revision_id", format!("D{id}")))
             .collect();
         let landings: HashMap<String, Vec<Landing>> = self
             .lando_get(&format!("{lando}/api/revision_landings/"), &query)
@@ -402,9 +501,45 @@ impl PhabricatorSource {
             .collect();
         let revisions = &revisions;
         // Owned items, as in `reviews`.
-        let jobs: Vec<SourceJob> = stream::iter(jobs)
+        let jobs: Vec<Option<SourceJob>> = stream::iter(jobs)
             .map(|(job, (status, lando_status, reporting))| async move {
                 let details = self.landing_job(lando, job, &lando_status).await?;
+                let (accepted, landed): (Vec<u64>, Vec<u64>) =
+                    reporting.iter().partition(|revision| revisions[revision].1);
+                // One of the job's revisions open again was backed out, and
+                // must stay listed rather than be hidden by its bug.
+                let reopened = details
+                    .revisions
+                    .iter()
+                    .filter_map(|revision| revision_number(&revision.url))
+                    .chain(reporting.iter().copied())
+                    .any(|revision| open.contains(&revision));
+                // A job of landed revisions is only of interest while it's on
+                // autoland and not yet merged.
+                let (id, name, status, reporting) = if landed.is_empty() || reopened {
+                    if accepted.is_empty() {
+                        return Ok(None);
+                    }
+                    (job.to_string(), "Landing", status, accepted)
+                } else {
+                    let commit = details.commit_id.as_deref().filter(|_| {
+                        lando_status == "LANDED" && details.repository.as_deref() == Some(AUTOLAND)
+                    });
+                    let (Some(github), Some(commit)) = (github, commit) else {
+                        return Ok(None);
+                    };
+                    if self.merged(github, commit).await? {
+                        return Ok(None);
+                    }
+                    // Not the landing's id, so the user's state for the
+                    // finished landing doesn't carry over.
+                    (
+                        format!("merge-{job}"),
+                        "Merging",
+                        JobStatus::InProgress,
+                        landed,
+                    )
+                };
                 // Lando's tip if it's one of these, else the highest number.
                 let tip = details
                     .revisions
@@ -415,28 +550,82 @@ impl PhabricatorSource {
                     .context("a landing without revisions")?;
                 let mut refs = Vec::new();
                 for revision in &reporting {
-                    for reference in &revisions[revision].references {
+                    for reference in &revisions[revision].0.references {
                         references::push(&mut refs, reference.clone());
                     }
                 }
-                Ok::<_, anyhow::Error>(SourceJob {
-                    id: job.to_string(),
-                    name: format!("Landing: {}", revisions[&tip].title.summarized),
+                Ok::<_, anyhow::Error>(Some(SourceJob {
+                    id,
+                    name: format!("{name}: {}", revisions[&tip].0.title.summarized),
                     url: format!("{lando}/D{tip}/"),
                     status,
                     started: details.created_at,
                     finished: (status != JobStatus::InProgress).then_some(details.updated_at),
                     references: refs,
-                })
+                }))
             })
             .buffered(ITEM_REQUESTS)
             .try_collect()
             .await?;
-        self.landing_jobs
+        let mut landing_jobs = self.landing_jobs.lock().unwrap();
+        landing_jobs.retain(|key, _| current.contains(key));
+        // Only commits of landings still followed are remembered.
+        let commits: HashSet<&String> = landing_jobs
+            .values()
+            .filter_map(|job| job.commit_id.as_ref())
+            .collect();
+        self.merged
             .lock()
             .unwrap()
-            .retain(|key, _| current.contains(key));
-        Ok(jobs)
+            .retain(|commit| commits.contains(commit));
+        Ok(jobs.into_iter().flatten().collect())
+    }
+
+    /// Whether GitHub says `commit` (on autoland) is merged to
+    /// mozilla-central, remembering merged ones.
+    async fn merged(&self, github: &GithubCheck, commit: &str) -> anyhow::Result<bool> {
+        if self.merged.lock().unwrap().contains(commit) {
+            return Ok(true);
+        }
+        let url = format!("{}/repos/{FIREFOX}/compare/main...{commit}", github.api_url);
+        let response = self
+            .github
+            .get(url)
+            // Only `status` is read, not the commits and files compared.
+            .query(&[("per_page", "1")])
+            .bearer_auth(&github.token)
+            .send()
+            .await
+            .with_context(|| format!("couldn't ask GitHub whether {commit} was merged"))?;
+        match response.status() {
+            status if status.is_success() => {}
+            StatusCode::UNAUTHORIZED => {
+                self.accounts.mark_revoked(&github.account);
+                bail!(
+                    "GitHub account {} needs reconnecting in settings",
+                    github.name
+                );
+            }
+            status => bail!("GitHub returned {status} when asked whether {commit} was merged"),
+        }
+        #[derive(Deserialize)]
+        struct Comparison {
+            status: String,
+        }
+        let comparison: Comparison = response
+            .json()
+            .await
+            .with_context(|| format!("unexpected response from GitHub comparing {commit}"))?;
+        // `behind` or `identical`: main has the commit.
+        let merged = match comparison.status.as_str() {
+            "behind" | "identical" => true,
+            "ahead" | "diverged" => false,
+            other => bail!("GitHub compared {commit} with an unknown status, {other:?}"),
+        };
+        if merged {
+            self.merged.lock().unwrap().insert(commit.to_string());
+        }
+        Ok(merged)
     }
 
     /// A landing job's details, asked for once per Lando status.
@@ -809,6 +998,29 @@ async fn mine(
         .buffered(ITEM_REQUESTS)
         .try_collect()
         .await
+}
+
+/// My landed (`published`) revisions modified in the last week, as items
+/// only to follow their landings with, never listed.
+async fn published(conduit: &Conduit, me: &str) -> Result<Vec<SourceItem>, ConduitError> {
+    let since = (Utc::now() - MERGE_WINDOW).timestamp();
+    let revisions: Vec<Revision> = conduit
+        .search(
+            "differential.revision.search",
+            json!({
+                "constraints": {
+                    "authorPHIDs": [me],
+                    "statuses": ["published"],
+                    "modifiedStart": since,
+                },
+                "order": "updated",
+            }),
+        )
+        .await?;
+    Ok(revisions
+        .iter()
+        .map(|revision| item(revision, String::new()))
+        .collect())
 }
 
 /// The item for one of my revisions, with a link to land it in Lando if it's
