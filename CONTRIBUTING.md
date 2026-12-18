@@ -25,8 +25,8 @@ using [Material Symbols](https://fonts.google.com/icons) for icons, in
 `frontend/`.
 
 Tools and tasks are managed by [mise](https://mise.jdx.dev): `mise install`
-installs the pinned Rust, Node, watchexec and Ollama, and `mise tasks` lists
-every task. The main ones:
+installs the pinned Rust, Node and watchexec (Ollama is installed when
+`dev:ollama` first runs), and `mise tasks` lists every task. The main ones:
 
 ```sh
 mise run dev            # the server and Vite, restarted when their sources change, and Ollama
@@ -49,7 +49,9 @@ mise run build          # frontend/dist and a release server binary
 - `dev:frontend`: Vite on `:8080`, proxying `/api` to the server.
 - `dev:ollama`: Ollama on `:11434` with `llama3.2:3b`, pulled the first
   time, which the dev server uses for
-  [summaries](INSTALL.md#group-summaries).
+  [summaries](INSTALL.md#group-summaries). An Ollama already serving there
+  (such as the desktop app) is used instead of starting one; its log is
+  `data/ollama.log` when the task starts it.
 
 Open `http://localhost:8080`, the same address as in production, so the
 Google OAuth redirect works unchanged. The server is restarted when its
@@ -68,6 +70,8 @@ merging them, some recurring, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
 server restarts), and a "Try" stub source of the try pushes in
 `dev/demo-jobs.jq`, for the "Waiting on" card. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
+`dev/demo.sh` won't seed a server that already has sources or a "demo"
+context, such as `mise run dev` holding `:8081`.
 
 ### Running a build
 
@@ -105,7 +109,7 @@ image for `linux/amd64` and pushes it as `ghcr.io/mossop/tributary:dev`
 - **mise tasks**: keep a task's `sources` up to date when adding files it
   depends on (`docker:build` lists everything the `Dockerfile` copies).
 - **Prompts** for the language model are in `server/src/prompts/`
-  (`group_titles.txt`, `title.txt`, `description.txt`). They're built into
+  (`group_titles.txt`, `title.txt`, `description.txt`, `link_label.txt`). They're built into
   the server with `include_str!`, so changes need a rebuild (`mise run dev`
   restarts it), and changing one makes every text it wrote be written again.
 - **Documentation**: keep it in step with the code in the same change.
@@ -142,7 +146,7 @@ tests in `server/tests/` drive the whole server through its API:
   never depend on the clock.
 - Real sources are tested by intercepting their HTTP calls with wiremock
   (`tests/github.rs`, `google.rs`, `google_calendar.rs`, `phabricator.rs`,
-  `bugzilla.rs`, `slack.rs`), which is why every source takes a
+  `bugzilla.rs`, `slack.rs`, `treeherder.rs`), which is why every source takes a
   configurable API base URL. `tests/google.rs` mocks Google's OAuth, Tasks,
   Tasks MCP, Gmail and Drive endpoints end to end, `google_calendar.rs` the
   Calendar API, and `tests/summaries.rs` the language model.

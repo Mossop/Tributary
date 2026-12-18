@@ -17,6 +17,15 @@ request() {
   curl -sf -X "$1" -H "Content-Type: application/json" "$api$2" ${3:+-d "$3"}
 }
 
+# A fresh database has only the "Default" context and no sources. Anything
+# else is another server on :8081, such as `mise run dev` against your own
+# database, which mustn't be seeded.
+if ! request GET /sources | jq -e 'length == 0' >/dev/null ||
+  request GET /contexts | jq -e 'any(.[]; .id == "demo")' >/dev/null; then
+  echo "The server on :8081 isn't a fresh demo server (is \`mise run dev\` running?), so it wasn't seeded." >&2
+  exit 1
+fi
+
 request POST /contexts '{"id": "demo", "name": "Demo", "icon": null}' >/dev/null
 jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
   '{type: "stub", name: "Demo", context: "demo", config: {items: $items[0]}}' |
@@ -36,8 +45,18 @@ jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   '{type: "stub", name: "Try", context: "demo", config: {jobs: $jobs[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
-# The user's state for some items' groups.
-groups=$(request GET /contexts/demo/items)
+# The user's state for some items' groups, once the first fetch is stored.
+ids='["today-2", "overridden", "snoozed", "snoozed-dated"]'
+for ((i = 0; ; i++)); do
+  groups=$(request GET /contexts/demo/items)
+  jq -e --argjson ids "$ids" '[.[].items[].id] as $have | all($ids[]; IN($have[]))' \
+    <<<"$groups" >/dev/null && break
+  if ((i >= 60)); then
+    echo "The demo items didn't appear within 30 seconds, so their groups' state wasn't set." >&2
+    exit 1
+  fi
+  sleep 0.5
+done
 group() { jq -r --arg id "$1" '.[] | select(any(.items[]; .id == $id)) | .id' <<<"$groups"; }
 day() { jq -n "(now | floor) + $1 * 3600 | todate"; }
 date_in() { jq -n "(now | floor) + $1 * 3600 | strflocaltime(\"%Y-%m-%d\")"; }

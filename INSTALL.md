@@ -15,7 +15,8 @@
 ## Running with Docker
 
 Every push to `main` that passes CI publishes an image as
-`ghcr.io/mossop/tributary:latest` (also tagged `dev`):
+`ghcr.io/mossop/tributary:latest` (also tagged `dev`). It's built for
+`linux/amd64` only; on other platforms, build it yourself (see below).
 
 ```sh
 docker run -d --name tributary \
@@ -35,8 +36,10 @@ gear button).
 - The config file at `/config/tributary.toml` (the image's working
   directory) is optional; leave that mount out to run with the defaults, or
   set values with `-e TRIBUTARY_…` environment variables instead (see
-  [Configuration](#configuration)). The image already sets the database
-  path and the frontend directory, so don't set `database` or `static_dir`.
+  [Configuration](#configuration)). With the mount, `tributary.toml` must
+  exist before you run the command, as Docker otherwise creates a directory
+  of that name. The image already sets the database path and the frontend
+  directory, so don't set `database` or `static_dir`.
 - The server listens on port 8080 on every interface in the container (the
   image sets `listen` to `0.0.0.0:8080`), and the command above publishes
   it on the host's loopback only, so only the host itself can reach it.
@@ -111,7 +114,9 @@ the same way. It leaves the mode of existing directories alone.
 
 Set `timezone` to your own time zone: it decides which day an item's
 [default due date](#default-due-dates) counts from, and how the times Slack
-prints for to-dos are read.
+prints for to-dos are read. Those are the only dates the server works out.
+The dashboard goes by the browser's time zone: which day is today (for
+[today's items](#the-list) and the agenda), and the dates its menus offer.
 
 The server logs to standard output at `info`; set `RUST_LOG` (e.g.
 `RUST_LOG=debug`) to change the level. Date changes are logged at `info`,
@@ -645,13 +650,13 @@ they have), earliest first, so overdue ones come first (longest overdue
 first), then the rest of those with a date (soonest first), followed by
 those with neither, most recently changed first.
 
-**Today's items** are in a section above the rest: those scheduled for
-today or earlier, and those without a scheduled date that are due today or
-overdue (default due dates included). An item scheduled for a later day
-isn't one of today's, even if it's overdue. Each section's title shows how
-many items it holds and collapses or expands it; each context remembers
-which are collapsed, and when only one section has items it's never
-collapsed.
+**Today's items** are in a section above the rest, today being the
+browser's date: those scheduled for today or earlier, and those without a
+scheduled date that are due today or overdue (default due dates
+included). An item scheduled for a later day isn't one of today's, even
+if it's overdue. Each section's title shows how many items it holds and
+collapses or expands it; each context remembers which are collapsed, and
+when only one section has items it's never collapsed.
 
 The buttons above the list show or hide each kind of item (shift or middle
 click one to show only that kind); each context remembers its choice.

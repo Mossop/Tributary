@@ -53,16 +53,23 @@ sources = ["package.json", "package-lock.json", "vite.config.ts"]
 outputs = []
 
 [tasks."dev:ollama"]
-description = "Run Ollama on :11434 with the model that summarizes groups, pulling it the first time"
+description = "Run Ollama on :11434, or use one already running there, with the model that summarizes groups, pulling it the first time"
 tools = { ollama = "0.40.21" }
+# An Ollama already serving (such as the desktop app) is used rather than
+# starting another, which couldn't listen. Then the task only pulls the model
+# and exits, as there's nothing of its own to keep running.
 run = """
 mkdir -p data
-ollama serve >data/ollama.log 2>&1 &
-server=$!
-trap 'kill $server' EXIT
-until ollama list >/dev/null 2>&1; do sleep 0.5; done
+if ! ollama list >/dev/null 2>&1; then
+  ollama serve >data/ollama.log 2>&1 &
+  server=$!
+  trap 'kill $server' EXIT
+  until ollama list >/dev/null 2>&1; do sleep 0.5; done
+fi
 ollama pull llama3.2:3b
-wait $server
+if [ -n "${server:-}" ]; then
+  wait $server
+fi
 """
 
 [tasks.dev]
@@ -187,4 +194,9 @@ run = [
 [tasks."docker:run"]
 description = "Run the Docker image with ./tributary.toml and a ./data volume"
 depends = ["docker:build"]
-run = "docker run --rm -p 127.0.0.1:8080:8080 -v \"$PWD/tributary.toml:/config/tributary.toml:ro\" -v \"$PWD/data:/data\" tributary"
+# Docker would make a directory of a missing tributary.toml, and leave it
+# behind where the config file goes.
+run = [
+  "[ -f tributary.toml ] || { echo 'docker:run needs ./tributary.toml (copy tributary.example.toml)' >&2; exit 1; }",
+  "docker run --rm -p 127.0.0.1:8080:8080 -v \"$PWD/tributary.toml:/config/tributary.toml:ro\" -v \"$PWD/data:/data\" tributary",
+]
