@@ -89,7 +89,11 @@ prints for to-dos are read.
 
 The server logs to standard output at `info`; set `RUST_LOG` (e.g.
 `RUST_LOG=debug`) to change the level. Date changes are logged at `info`,
-which explains how a group came by its due or scheduled date.
+which explains how a group came by its due or scheduled date. At `info`
+items are named by their links and ids rather than their text, though a
+service's error is logged as it gave it. At `debug` the logs also hold the
+text the model writes for [summaries](#group-summaries), which is made
+from your messages, so treat `debug` logs as you would those.
 
 ## Group summaries
 

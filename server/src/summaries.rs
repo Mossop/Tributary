@@ -50,7 +50,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, SqlitePool};
 use tokio::sync::broadcast::WeakSender;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::config::SummariesConfig;
 use crate::db;
@@ -776,12 +776,15 @@ impl Summarizer {
         let started = Instant::now();
         let reply = self.complete(&request).await?;
         let text = reply.as_deref().and_then(|reply| clean(reply, max_length));
+        // What the model wrote is from the user's messages, so it's only
+        // logged at debug.
         info!(
-            text,
+            length = text.as_ref().map(|text| text.chars().count()),
             cut_off = reply.is_none(),
             ms = started.elapsed().as_millis() as u64,
             "generated text"
         );
+        debug!(text, "generated text");
         sqlx::query("INSERT OR REPLACE INTO generated (hash, text, used) VALUES (?1, ?2, ?3)")
             .bind(&hash)
             .bind(&text)
