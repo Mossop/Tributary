@@ -295,7 +295,15 @@ pub async fn start_with(toml: &str, pool: SqlitePool) -> TestApp {
 
 /// Starts an app with the given server config and database.
 pub async fn start_with_config(config: Config, pool: SqlitePool) -> TestApp {
-    let test_sources = TestSources::default();
+    start_with_sources(config, pool, TestSources::default()).await
+}
+
+/// Starts an app with the given server config, database and test sources.
+async fn start_with_sources(
+    config: Config,
+    pool: SqlitePool,
+    test_sources: TestSources,
+) -> TestApp {
     let mut registry = Registry::builtin();
     registry.register(test_source_type("test", "Test", test_sources.clone()));
     registry.register(
@@ -318,6 +326,23 @@ pub async fn start_with_config(config: Config, pool: SqlitePool) -> TestApp {
 }
 
 impl TestApp {
+    /// Stops the app and starts it again with the given server config, on
+    /// the same database and with the same test sources.
+    pub async fn restart(self, toml: &str) -> TestApp {
+        let TestApp {
+            router,
+            workspace,
+            pool,
+            test_sources,
+            ids,
+        } = self;
+        drop(router);
+        drop(workspace);
+        let app = start_with_sources(Config::from_toml(toml).unwrap(), pool, test_sources).await;
+        *app.ids.lock().unwrap() = ids.into_inner().unwrap();
+        app
+    }
+
     /// The test source with the given key.
     pub fn source(&self, key: &str) -> Arc<TestSource> {
         self.test_sources.lock().unwrap()[key].clone()

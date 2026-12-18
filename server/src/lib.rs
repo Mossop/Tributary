@@ -88,6 +88,10 @@ impl Workspace {
         let events = events::channel();
         if let Some(summaries) = config.summaries.clone() {
             summaries::spawn(summaries, pool.clone(), &events);
+        } else {
+            // Nothing the model wrote is shown without it, as it would never
+            // be brought up to date.
+            summaries::forget(&pool).await?;
         }
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let drive = Drive::new(accounts.clone()).map(Arc::new);

@@ -246,8 +246,13 @@ registry of source types and the running sources.
   in-progress, unhidden job of the context's sources refers to.
 - **Summaries** (`summaries.rs`) asks the language model for group titles,
   item text and labels for links in the background, remembering results by
-  a hash of the request. Links' labels are kept in `link_labels`, apart
-  from the items and events a fetch replaces.
+  a hash of the request (and the version of the rules for using replies).
+  Links' labels are kept in `link_labels`, apart from the items and events
+  a fetch replaces. A pass runs after any event but those it sent itself;
+  a request that fails is skipped until the next pass, and only failing to
+  reach the model's server, or the database, stops a pass. Results used
+  are marked as such once a pass ends. Without `[summaries]`,
+  `summaries::forget` removes what the model wrote as the server starts.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
   context), stored in SQLite and changed at runtime;
   `Workspace::run`/`stop` start and stop sources as they change, aborting
@@ -534,8 +539,9 @@ with `.into()`. When a source can't show useful text itself, use
 [`[summaries]`](INSTALL.md#group-summaries) set, the model writes the text
 shown from `original` (e.g. a whole email, cut to 2000 characters), told
 the item's source type, kind and original title and description, and
-`fallback` is shown until then. The model's text is shown across fetches,
-and written again when any of that changes.
+`fallback` is shown until then. The model's text is shown across fetches
+while `original` stays the same, and written again when any of that
+changes; when `original` changes, `fallback` is shown until it has been.
 
 Set `context` to a sentence saying why the item needs the user, naming it
 and what they have to do, e.g. `The user has to answer a needinfo request

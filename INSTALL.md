@@ -109,17 +109,33 @@ about them, shown beside their
 name: other web links (named by their hostname) and Drive files no account
 can see, in calendar events' descriptions and locations, Google tasks and
 Slack messages and to-dos. Not in emails, where only known links are kept.
-A link the text doesn't explain, one with no words around it (so text
-that's only links), and a Drive file named by its lookup or attached to an
-event get no label. A shortened link is labelled from
+A link the text doesn't explain (the model's answer starts with "none"),
+one with no words around it (so text that's only links), and a Drive file
+named by its lookup or attached to an event get no label. A shortened link is labelled from
 how it's written in the text.
 
 Text is written in the background, so groups show their lead's title, and
 items the source's text, until it's ready. It's written again whenever
 anything the model is told changes (the items, the instructions or the
-model), with the previous text shown meanwhile. What the model wrote is
-kept for a day after it was last needed, so the same request isn't made
-twice.
+model), with the previous text shown meanwhile, except for an item whose
+own text changed (e.g. an email thread with a new reply), which shows the
+source's text until the model has written its new one. What the model
+wrote is kept for a day after it was last needed, so the same request isn't
+made twice. A new version of Tributary that changes how replies are used
+has everything written again once.
+
+A reply the model didn't finish within its length limit isn't used: the
+source's text (or no label) is shown, and it isn't asked again. A request
+that fails is logged and tried again after the next update, without
+holding up the rest; if the model's server can't be reached at all,
+nothing more is asked until the next update.
+
+Without `[summaries]`, nothing the model wrote is shown: when the server
+starts without it, groups' summaries and links' labels are removed and what
+the model wrote is forgotten, and items show their sources' text again
+once they're next fetched (sources fetch as the server starts, so until
+then they may still show the model's). Setting it again has everything
+written again.
 
 The model is served by any OpenAI-compatible chat completions API that
 needs no API key, such as [Ollama](https://ollama.com) or llama.cpp's

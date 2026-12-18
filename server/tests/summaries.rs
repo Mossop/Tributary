@@ -748,3 +748,267 @@ async fn declined_and_finished_events_arent_labelled() {
     );
     assert_eq!(label_count(&app).await, 2);
 }
+
+/// Mocks the model answering requests that mention `text` with `response`,
+/// before any other mock.
+async fn mock_mentioning(llm: &MockServer, text: &str, response: ResponseTemplate) {
+    let text = text.to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(move |request: &wiremock::Request| {
+            String::from_utf8_lossy(&request.body).contains(&text)
+        })
+        .respond_with(response)
+        .with_priority(1)
+        .mount(llm)
+        .await;
+}
+
+/// How many requests to the model mentioned `text`.
+async fn mentioning(llm: &MockServer, text: &str) -> usize {
+    requests(llm)
+        .await
+        .iter()
+        .filter(|request| request.to_string().contains(text))
+        .count()
+}
+
+/// A Slack-like message whose title the model writes from `text`, showing
+/// its first line until it has.
+fn message(id: &str, text: &str) -> SourceItem {
+    SourceItem {
+        title: SummarizableString::summarize(text, text.lines().next().unwrap()),
+        ..item(id, 1, None)
+    }
+}
+
+/// An item's stored (shown) title.
+async fn title(app: &TestApp, id: &str) -> String {
+    sqlx::query_scalar("SELECT title FROM items WHERE item_id = ?1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+/// Waits until the condition holds.
+async fn eventually(mut condition: impl AsyncFnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !condition().await {
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_failing_request_doesnt_stop_the_others() {
+    let llm = MockServer::start().await;
+    mock_mentioning(&llm, "Broken", ResponseTemplate::new(500)).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(reply("Done"))
+        .mount(&llm)
+        .await;
+    let app = setup(&llm).await;
+    // Let adding the source settle, so only the refresh calls for a pass.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let items = vec![
+        // Before the others, by id.
+        message("a-broken", "Broken message\nwith more"),
+        message("b-fine", "Fine message\nwith more"),
+        referring("patch"),
+        referring("bug"),
+        with_links(
+            "task",
+            "Fill in this https://example.com/form",
+            vec![references::web("https://example.com/form").unwrap()],
+        ),
+    ];
+    app.source("a").set_items(items.clone());
+    app.refresh("work").await;
+
+    eventually(async || {
+        let group = app
+            .get("/api/contexts/work/items")
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["summary"] == "Done");
+        title(&app, "b-fine").await == "Done" && group && label_count(&app).await == 1
+    })
+    .await;
+    assert_eq!(title(&app, "a-broken").await, "Broken message");
+    // The events the pass sent don't make another pass, which would ask
+    // again.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(mentioning(&llm, "Broken").await, 1);
+
+    // The next pass tries it again.
+    let mut more = items.clone();
+    more.push(item("other", 1, None));
+    app.source("a").set_items(more);
+    app.refresh("work").await;
+    eventually(async || mentioning(&llm, "Broken").await == 2).await;
+}
+
+#[tokio::test]
+async fn a_fetch_during_a_pass_makes_another() {
+    let llm = MockServer::start().await;
+    mock_mentioning(
+        &llm,
+        "Slow",
+        reply("Slow done").set_delay(Duration::from_millis(500)),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(reply("Done"))
+        .mount(&llm)
+        .await;
+    let app = setup(&llm).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    app.source("a")
+        .set_items(vec![message("slow", "Slow message\nwith more")]);
+    app.refresh("work").await;
+    // While the model is writing the slow one's title.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    app.source("a").set_items(vec![
+        message("slow", "Slow message\nwith more"),
+        message("later", "Later message\nwith more"),
+    ]);
+    app.refresh("work").await;
+
+    eventually(async || title(&app, "later").await == "Done").await;
+    assert_eq!(title(&app, "slow").await, "Slow done");
+}
+
+#[tokio::test]
+async fn replies_cut_off_arent_used_or_asked_for_again() {
+    let llm = MockServer::start().await;
+    mock_mentioning(
+        &llm,
+        "Long",
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": { "role": "assistant", "content": "Review the long pla" },
+                "finish_reason": "length",
+            }],
+        })),
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "message": { "role": "assistant", "content": "Done" },
+                "finish_reason": "stop",
+            }],
+        })))
+        .mount(&llm)
+        .await;
+    let app = setup(&llm).await;
+    let long = message("a-long", "Long message\nwith more");
+    app.source("a").set_items(vec![long.clone()]);
+    app.refresh("work").await;
+    wait_for_requests(&llm, 1).await;
+
+    // A later item is written in the next pass, after the cut-off one.
+    app.source("a")
+        .set_items(vec![long, message("b-short", "Short message\nwith more")]);
+    app.refresh("work").await;
+    eventually(async || title(&app, "b-short").await == "Done").await;
+    assert_eq!(title(&app, "a-long").await, "Long message");
+    assert_eq!(mentioning(&llm, "Long").await, 1);
+}
+
+#[tokio::test]
+async fn labels_saying_none_arent_shown() {
+    let llm = MockServer::start().await;
+    mock_labels(
+        &llm,
+        &[
+            ("Notes: [THIS LINK]", "none - the text doesn't say"),
+            ("then the doc [THIS LINK]", "None (no description)"),
+            ("and the missing one [THIS LINK]", "Nonexistent page"),
+        ],
+    )
+    .await;
+    let app = setup(&llm).await;
+    let link = |name: &str| references::web(&format!("https://example.com/{name}")).unwrap();
+    app.source("a").set_items(vec![with_links(
+        "task",
+        "Notes: https://example.com/notes, then the doc https://example.com/doc. \
+         Also this: https://example.com/other, and the missing one https://example.com/missing",
+        vec![link("notes"), link("doc"), link("other"), link("missing")],
+    )]);
+    app.refresh("work").await;
+
+    // The last, so the others have been asked about.
+    let refs = wait_for_references(&app, |r| r[3]["label"] == "Nonexistent page").await;
+    // The rest get "none" in some form ("None." for the third).
+    for i in 0..3 {
+        assert_eq!(refs[i]["label"], Value::Null, "{refs}");
+    }
+    assert_eq!(asked_links(&llm).await.len(), 4);
+    assert_eq!(label_count(&app).await, 1);
+}
+
+/// The message's title, any group's summary and how many links are
+/// labelled.
+async fn written(app: &TestApp) -> (String, Option<String>, i64) {
+    let summary = sqlx::query_scalar("SELECT MAX(summary) FROM groups")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    (title(app, "message").await, summary, label_count(app).await)
+}
+
+#[tokio::test]
+async fn nothing_the_model_wrote_is_shown_without_summaries() {
+    let llm = MockServer::start().await;
+    mock_labels(&llm, &[("Fill in this [THIS LINK]", "Signup form")]).await;
+    // Before the labels' "None." for everything else.
+    mock_mentioning(&llm, "Item ", reply("Fix it")).await;
+    mock_mentioning(&llm, "Please review", reply("Review the plan")).await;
+    let app = setup(&llm).await;
+    app.source("a").set_items(vec![
+        message("message", "Hi all\nPlease review the plan"),
+        referring("patch"),
+        referring("bug"),
+        with_links(
+            "task",
+            "Fill in this https://example.com/form",
+            vec![references::web("https://example.com/form").unwrap()],
+        ),
+    ]);
+    app.refresh("work").await;
+    let all = ("Review the plan".to_string(), Some("Fix it".to_string()), 1);
+    eventually(async || written(&app).await == all).await;
+    let asked = requests(&llm).await.len();
+
+    // Without summaries what the model wrote goes at once, and the item's
+    // title is the source's after its first fetch.
+    let no_summaries = "[polling]\nactive = \"1h\"\nidle = \"1h\"\n";
+    let app = app.restart(no_summaries).await;
+    let generated: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM generated")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(generated, 0);
+    let (_, summary, labels) = written(&app).await;
+    assert_eq!((summary, labels), (None, 0));
+    eventually(async || written(&app).await == ("Hi all".to_string(), None, 0)).await;
+    let api = app.get("/api/contexts/work/items").await;
+    assert!(!api.to_string().contains("Review the plan"), "{api}");
+
+    // With them again, it's all written again.
+    let app = app
+        .restart(&format!(
+            "{no_summaries}[summaries]\nurl = \"{}/v1\"\nmodel = \"test-model\"\n",
+            llm.uri()
+        ))
+        .await;
+    eventually(async || written(&app).await == all).await;
+    assert!(requests(&llm).await.len() >= asked + 3);
+}

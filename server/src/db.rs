@@ -677,17 +677,28 @@ struct StoredText {
     due: Option<NaiveDate>,
     scheduled: Option<NaiveDate>,
     title: String,
+    title_original: Option<String>,
     title_summarizable: bool,
     description: Option<String>,
+    description_original: Option<String>,
     description_summarizable: bool,
 }
 
-/// What to show for `text` as fetched: what was shown for the item before
-/// (`stored`) if both are to be summarized, so the model's text stays until
-/// [`crate::summaries`] replaces it, otherwise the source's.
-fn shown<'a>(text: &'a SummarizableString, stored: Option<(&'a str, bool)>) -> &'a str {
+/// What to show for `text` as fetched, given what was shown for the item
+/// before, its original text and whether it was to be summarized
+/// (`stored`): what was shown if both are to be summarized from the same
+/// original, so the model's text stays, otherwise the source's, until
+/// [`crate::summaries`] writes text for the new original.
+fn shown<'a>(
+    text: &'a SummarizableString,
+    stored: Option<(&'a str, Option<&str>, bool)>,
+) -> &'a str {
     match stored {
-        Some((shown, true)) if text.needs_summarizing => shown,
+        Some((shown, Some(original), true))
+            if text.needs_summarizing && original == text.original =>
+        {
+            shown
+        }
         _ => &text.summarized,
     }
 }
@@ -707,8 +718,8 @@ pub async fn replace_items(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let before = group_dates(&mut tx).await?;
     let stored: Vec<StoredText> = sqlx::query_as(
-        "SELECT item_id, due, scheduled, title, title_summarizable, description,
-                description_summarizable
+        "SELECT item_id, due, scheduled, title, title_original, title_summarizable,
+                description, description_original, description_summarizable
          FROM items WHERE source_id = ?1",
     )
     .bind(source_id)
@@ -726,12 +737,24 @@ pub async fn replace_items(
         let stored = stored.get(&item.id);
         let title = shown(
             &item.title,
-            stored.map(|s| (s.title.as_str(), s.title_summarizable)),
+            stored.map(|s| {
+                (
+                    s.title.as_str(),
+                    s.title_original.as_deref(),
+                    s.title_summarizable,
+                )
+            }),
         );
         let description = item.description.as_ref().map(|description| {
             shown(
                 description,
-                stored.and_then(|s| Some((s.description.as_deref()?, s.description_summarizable))),
+                stored.and_then(|s| {
+                    Some((
+                        s.description.as_deref()?,
+                        s.description_original.as_deref(),
+                        s.description_summarizable,
+                    ))
+                }),
             )
         });
         sqlx::query(
@@ -1793,10 +1816,17 @@ mod tests {
             .await
             .unwrap();
 
-        // Refetching keeps it, even with changed text, until the
-        // summarizer replaces it.
-        replace(vec![fetched("Edited message")]).await;
+        // Refetching the same text keeps it.
+        replace(vec![fetched("Whole message")]).await;
         assert_eq!(shown().await, ("Summary".into(), Some("Described".into())));
+
+        // Changed text shows the source's until the summarizer writes some
+        // for it, and only where it changed.
+        replace(vec![fetched("Edited message")]).await;
+        assert_eq!(
+            shown().await,
+            ("First line".into(), Some("Described".into()))
+        );
 
         // Text that isn't summarized any more is the source's.
         replace(vec![SourceItem {

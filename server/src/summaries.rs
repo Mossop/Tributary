@@ -8,16 +8,24 @@
 //! llama.cpp's `llama-server`), configured in `[summaries]`. [`Summarizer`]
 //! builds each request from what the model should be told, and stores what
 //! the model wrote by a hash of the whole request (model, instructions and
-//! message) in `generated`, so a request is only made once. Anything that
-//! changes what the model is told, including the instructions, makes a new
-//! request. Entries unused for [`KEEP`] are deleted.
+//! message, with the [`RULES`] for using replies) in `generated`, so a
+//! request is only made once. Anything that changes what the model is told,
+//! including the instructions, makes a new request. A reply cut off by its
+//! `max_tokens` is stored as no text. Entries used in a pass are marked
+//! once it ends, and those unused for [`KEEP`] are deleted.
 //!
 //! Each group item is described by its source's [`SourceItem::context`],
 //! saying why it needs the user. Text is written one request at a time in
-//! the background, after any event (a fetch, a join), so it never holds up
-//! storing items: each pass asks for every item's and group's text, which
-//! is quick for those already written, and stores what changed. A title the
-//! user gave a group is shown instead of its summary.
+//! the background, after any event (a fetch, a join) other than those the
+//! last pass sent itself, so it never holds up storing items: each pass
+//! asks for every item's and group's text, which is quick for those already
+//! written, and stores what changed. A request that fails is skipped, to be
+//! tried again next pass; only failing to reach the model's server (when
+//! every request would fail) or the database stops a pass. A title the user
+//! gave a group is shown instead of its summary.
+//!
+//! Without `[summaries]` nothing is written, so nothing the model wrote is
+//! shown either ([`forget`]).
 //!
 //! Links in an item's or event's [`SourceItem::links_text`] to places that
 //! can't otherwise be named (other web links, and Drive files no account can
@@ -29,7 +37,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -68,6 +77,12 @@ const MAX_SUMMARY: usize = 120;
 
 /// Item descriptions the model writes are cut to this many characters.
 const MAX_ITEM_DESCRIPTION: usize = 250;
+
+/// The version of the rules for what's made of the model's replies:
+/// [`clean`], [`says_none`] and ignoring replies cut off by `max_tokens`.
+/// It's hashed with each request (see [`hash`]): bump it when they change,
+/// so everything is written again.
+const RULES: u32 = 1;
 
 /// Links' labels are cut to this many characters.
 const MAX_LABEL: usize = 60;
@@ -159,6 +174,8 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
             .expect("client builds"),
         config,
         pool,
+        used: Mutex::default(),
+        sent: AtomicUsize::new(0),
     };
     tokio::spawn(async move {
         loop {
@@ -177,9 +194,17 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
                     error!(panic = detail, "summarizing panicked");
                 }
             }
-            match rx.recv().await {
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+            // The events the pass sent itself don't call for another, so
+            // wait for one more than those. Which ones they are doesn't
+            // matter, as they're all waiting by now; if some were missed,
+            // it can't be told, so a pass runs.
+            let mut own = summarizer.sent.swap(0, Ordering::Relaxed);
+            loop {
+                match rx.recv().await {
+                    Ok(_) if own > 0 => own -= 1,
+                    Ok(_) | Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return,
+                }
             }
             // One pass covers everything that happened meanwhile.
             while let Ok(_) | Err(TryRecvError::Lagged(_)) = rx.try_recv() {}
@@ -188,16 +213,25 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
 }
 
 /// Brings every summarizable item's title and description, then every
-/// group's summary, up to date, stopping at the first failure, then forgets
-/// what the model wrote that wasn't asked for within [`KEEP`].
+/// group's summary, then links' labels up to date, then forgets what the
+/// model wrote that wasn't asked for within [`KEEP`]. A request that fails
+/// is skipped, to be tried again next pass; the pass stops if the model
+/// server can't be reached or the database fails.
 async fn pass(
     summarizer: &Summarizer,
     events: &WeakSender<Event>,
     now: DateTime<Utc>,
 ) -> anyhow::Result<()> {
-    summarize_items(summarizer, events, now).await?;
-    summarize_groups(summarizer, events, now).await?;
-    label_links(summarizer, events, now).await?;
+    let written = async {
+        summarize_items(summarizer, events, now).await?;
+        summarize_groups(summarizer, events, now).await?;
+        label_links(summarizer, events, now).await
+    }
+    .await;
+    // What was asked for is still wanted, even if the pass stopped; only a
+    // whole pass knows what isn't.
+    summarizer.touch().await?;
+    written?;
     sqlx::query("DELETE FROM generated WHERE used < ?1")
         .bind((now - KEEP).timestamp_millis())
         .execute(&summarizer.pool)
@@ -226,8 +260,10 @@ async fn summarize_items(
     .await?;
     for item in items {
         let mut updated = false;
+        let id = format!("{}/{}", item.source_id, item.item_id);
         if item.title_summarizable
-            && let Some(title) = summarizer.item_title(&item.text, now).await?
+            && let Some(Some(title)) =
+                written(summarizer.item_title(&item.text, now).await, "title", &id)?
             && title != item.shown_title
         {
             // Only if the item wasn't changed meanwhile; the next pass
@@ -246,7 +282,11 @@ async fn summarize_items(
                 > 0;
         }
         if item.description_summarizable
-            && let Some(description) = summarizer.item_description(&item.text, now).await?
+            && let Some(Some(description)) = written(
+                summarizer.item_description(&item.text, now).await,
+                "description",
+                &id,
+            )?
             && Some(&description) != item.shown_description.as_ref()
         {
             updated |= sqlx::query(
@@ -262,10 +302,13 @@ async fn summarize_items(
             .rows_affected()
                 > 0;
         }
-        if updated && let Some(events) = events.upgrade() {
-            let _ = events.send(Event::SourceUpdated {
-                source_id: item.source_id,
-            });
+        if updated {
+            summarizer.notify(
+                events,
+                Event::SourceUpdated {
+                    source_id: item.source_id,
+                },
+            );
         }
     }
     Ok(())
@@ -302,7 +345,8 @@ async fn summarize_groups(
         .bind(group)
         .fetch_all(pool)
         .await?;
-        let Some(summary) = summarizer.group_title(&items, now).await? else {
+        let summary = summarizer.group_title(&items, now).await;
+        let Some(Some(summary)) = written(summary, "group summary", &group.to_string())? else {
             continue;
         };
         if Some(&summary) == shown.as_ref() {
@@ -313,9 +357,7 @@ async fn summarize_groups(
             .bind(&summary)
             .execute(pool)
             .await?;
-        if let Some(events) = events.upgrade() {
-            let _ = events.send(Event::GroupStateChanged { group_id: group });
-        }
+        summarizer.notify(events, Event::GroupStateChanged { group_id: group });
     }
     Ok(())
 }
@@ -433,7 +475,18 @@ async fn label_links(
             let stored = stored_labels.get(&key);
             // Text that says nothing about the link isn't asked about.
             let label = match link_snippet(&owner.links_text, &written, *position) {
-                Some(snippet) => summarizer.link_label(&snippet, now).await?,
+                Some(snippet) => {
+                    let label = summarizer.link_label(&snippet, now).await;
+                    let id = format!("{}/{}/{}", owner.owner, owner.source_id, owner.owner_id);
+                    match self::written(label, "link label", &id)? {
+                        Some(label) => label,
+                        // A stored label stays until a request succeeds.
+                        None => {
+                            kept.insert(key);
+                            continue;
+                        }
+                    }
+                }
                 None => None,
             };
             match label {
@@ -475,10 +528,13 @@ async fn label_links(
                 None => {}
             }
         }
-        if updated && let Some(events) = events.upgrade() {
-            let _ = events.send(Event::SourceUpdated {
-                source_id: owner.source_id,
-            });
+        if updated {
+            summarizer.notify(
+                events,
+                Event::SourceUpdated {
+                    source_id: owner.source_id,
+                },
+            );
         }
     }
 
@@ -505,21 +561,118 @@ async fn label_links(
     Ok(())
 }
 
+/// Forgets everything the model wrote, for a server without `[summaries]`:
+/// groups' summaries, links' labels and what's cached go, and items' text
+/// stops being kept for the model, so their next fetch shows their sources'
+/// text (see [`db::replace_items`]).
+pub async fn forget(pool: &SqlitePool) -> sqlx::Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("UPDATE groups SET summary = NULL WHERE summary IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM link_labels")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM generated")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE items SET title_summarizable = 0, description_summarizable = 0
+         WHERE title_summarizable OR description_summarizable",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
+/// Why the model didn't write text.
+#[derive(Debug)]
+enum Failure {
+    /// The pass can't go on: the model server can't be reached, so every
+    /// request would fail the same way, or the database failed.
+    Pass(anyhow::Error),
+    /// This request failed; the next pass tries it again.
+    Request(anyhow::Error),
+}
+
+impl From<sqlx::Error> for Failure {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Pass(error.into())
+    }
+}
+
+/// What the model wrote, as a request for `what` of `id` gave it, or `None`
+/// if the request failed (which is logged). An error if the pass can't go
+/// on.
+fn written(
+    result: Result<Option<String>, Failure>,
+    what: &str,
+    id: &str,
+) -> anyhow::Result<Option<Option<String>>> {
+    match result {
+        Ok(text) => Ok(Some(text)),
+        Err(Failure::Request(error)) => {
+            warn!(what, id, error = %format_args!("{error:#}"), "failed to write text");
+            Ok(None)
+        }
+        Err(Failure::Pass(error)) => Err(error),
+    }
+}
+
+/// Whether a link's label says the text doesn't say what the link is: its
+/// first word is "none", as in "None (no description)".
+fn says_none(label: &str) -> bool {
+    let mut chars = label.chars();
+    let first: String = chars.by_ref().take(4).collect();
+    first.eq_ignore_ascii_case("none") && !chars.next().is_some_and(char::is_alphanumeric)
+}
+
 /// Writes text with the model, or gives what it wrote before for the same
 /// request.
 struct Summarizer {
     http: reqwest::Client,
     config: SummariesConfig,
     pool: SqlitePool,
+    /// The hashes of what was used from `generated` since it was last
+    /// recorded there, with when (epoch milliseconds).
+    used: Mutex<HashMap<String, i64>>,
+    /// How many events were sent since it was last reset.
+    sent: AtomicUsize,
 }
 
 impl Summarizer {
+    /// Sends `event`, counting it.
+    fn notify(&self, events: &WeakSender<Event>, event: Event) {
+        if let Some(events) = events.upgrade()
+            && events.send(event).is_ok()
+        {
+            self.sent.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Records in `generated` that what was used since the last time is
+    /// still wanted, in one statement.
+    async fn touch(&self) -> sqlx::Result<()> {
+        let used = std::mem::take(&mut *self.used.lock().unwrap());
+        if used.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE generated SET used = MAX(generated.used, j.value)
+             FROM json_each(?1) AS j WHERE generated.hash = j.key",
+        )
+        .bind(serde_json::to_string(&used).expect("hashes serialize"))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// A title for a group of `items`.
     async fn group_title(
         &self,
         items: &[GroupItem],
         now: DateTime<Utc>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> Result<Option<String>, Failure> {
         self.generate(
             GROUP_INSTRUCTIONS,
             &[("user", &group_prompt(items))],
@@ -535,7 +688,7 @@ impl Summarizer {
         &self,
         item: &ItemText,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> Result<Option<String>, Failure> {
         self.generate(
             TITLE_INSTRUCTIONS,
             &[("user", &item_prompt(item))],
@@ -551,7 +704,7 @@ impl Summarizer {
         &self,
         item: &ItemText,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> Result<Option<String>, Failure> {
         self.generate(
             DESCRIPTION_INSTRUCTIONS,
             &[("user", &item_prompt(item))],
@@ -564,12 +717,13 @@ impl Summarizer {
 
     /// A label for the link in `snippet` (see [`link_snippet`]), after
     /// [`LINK_LABEL_EXAMPLES`]. `None` if the model says the text doesn't
-    /// say what it is, by replying `none`, or gives nothing.
+    /// say what it is, by replying `none` (see [`says_none`]), or gives
+    /// nothing.
     async fn link_label(
         &self,
         snippet: &str,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> Result<Option<String>, Failure> {
         let mut messages = Vec::new();
         for (example, reply) in LINK_LABEL_EXAMPLES {
             messages.push(("user", example));
@@ -578,13 +732,14 @@ impl Summarizer {
         messages.push(("user", snippet));
         self.generate(LINK_LABEL_INSTRUCTIONS, &messages, 16, MAX_LABEL, now)
             .await
-            .map(|label| label.filter(|label| !label.eq_ignore_ascii_case("none")))
+            .map(|label| label.filter(|label| !says_none(label)))
     }
 
     /// What the model writes after `messages` (each a role and its
     /// content) with the instructions `system`, cut to `max_length`
     /// characters: what it wrote before for the same request, or else its
-    /// reply now. `None` if it gave nothing usable.
+    /// reply now. `None` if it gave nothing usable, or its reply was cut
+    /// off by `max_tokens`.
     async fn generate(
         &self,
         system: &str,
@@ -592,7 +747,7 @@ impl Summarizer {
         max_tokens: u32,
         max_length: usize,
         now: DateTime<Utc>,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> Result<Option<String>, Failure> {
         let mut all = vec![json!({ "role": "system", "content": system })];
         for (role, content) in messages {
             all.push(json!({ "role": role, "content": content }));
@@ -604,22 +759,26 @@ impl Summarizer {
             "max_tokens": max_tokens,
             "stream": false,
         });
-        let hash = hash(&request);
+        let hash = hash(&request, max_length);
         let now = now.timestamp_millis();
         let known: Option<(Option<String>,)> =
-            sqlx::query_as("UPDATE generated SET used = ?2 WHERE hash = ?1 RETURNING text")
+            sqlx::query_as("SELECT text FROM generated WHERE hash = ?1")
                 .bind(&hash)
-                .bind(now)
                 .fetch_optional(&self.pool)
                 .await?;
         if let Some((text,)) = known {
+            // Recorded once for the whole pass (see `touch`).
+            let mut used = self.used.lock().unwrap();
+            let when = used.entry(hash).or_insert(now);
+            *when = (*when).max(now);
             return Ok(text);
         }
         let started = Instant::now();
         let reply = self.complete(&request).await?;
-        let text = clean(&reply, max_length);
+        let text = reply.as_deref().and_then(|reply| clean(reply, max_length));
         info!(
             text,
+            cut_off = reply.is_none(),
             ms = started.elapsed().as_millis() as u64,
             "generated text"
         );
@@ -632,29 +791,44 @@ impl Summarizer {
         Ok(text)
     }
 
-    /// The model's reply to a chat completions `request`.
-    async fn complete(&self, request: &Value) -> anyhow::Result<String> {
+    /// The model's reply to a chat completions `request`, or `None` if it
+    /// was cut off by `max_tokens`, which it would be again.
+    async fn complete(&self, request: &Value) -> Result<Option<String>, Failure> {
         let url = format!("{}/chat/completions", self.config.url.trim_end_matches('/'));
-        let response: Value = self
+        let response = self
             .http
             .post(&url)
             .json(request)
             .send()
             .await
-            .with_context(|| format!("POST {url}"))?
-            .error_for_status()?
-            .json()
-            .await?;
-        let content = response["choices"][0]["message"]["content"]
+            .map_err(|error| {
+                let connect = error.is_connect();
+                let error = anyhow::Error::new(error).context(format!("POST {url}"));
+                if connect {
+                    Failure::Pass(error)
+                } else {
+                    Failure::Request(error)
+                }
+            })?;
+        let response: Value = async { anyhow::Ok(response.error_for_status()?.json().await?) }
+            .await
+            .map_err(Failure::Request)?;
+        let choice = &response["choices"][0];
+        if choice["finish_reason"] == "length" {
+            return Ok(None);
+        }
+        let content = choice["message"]["content"]
             .as_str()
-            .context("no message in the response")?;
-        Ok(content.to_string())
+            .context("no message in the response")
+            .map_err(Failure::Request)?;
+        Ok(Some(content.to_string()))
     }
 }
 
-/// A request's SHA-256 hash, in hex.
-fn hash(request: &Value) -> String {
-    Sha256::digest(request.to_string().as_bytes())
+/// The SHA-256 hash, in hex, of a request with what shapes what's made of
+/// its reply: the [`RULES`] and the length it's cut to.
+fn hash(request: &Value, max_length: usize) -> String {
+    Sha256::digest(format!("{RULES}\n{max_length}\n{request}").as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -889,6 +1063,97 @@ mod tests {
         );
     }
 
+    #[test]
+    fn labels_saying_none() {
+        for label in [
+            "none",
+            "None",
+            "NONE",
+            "None - the text doesn't say",
+            "none (no description)",
+            "None: unclear",
+        ] {
+            assert!(says_none(label), "{label}");
+        }
+        for label in ["Nonexistent page", "None2", "Agenda", "Not none", "Non"] {
+            assert!(!says_none(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn hashes_with_the_rules_and_length() {
+        let request = json!({ "model": "m", "messages": [] });
+        assert_eq!(hash(&request, MAX_LABEL), hash(&request, MAX_LABEL));
+        assert_ne!(hash(&request, MAX_LABEL), hash(&request, MAX_SUMMARY));
+        assert_ne!(
+            hash(&request, MAX_LABEL),
+            hash(&json!({ "model": "n", "messages": [] }), MAX_LABEL)
+        );
+        // Not the request alone, as before the rules were versioned.
+        let unversioned: String = Sha256::digest(request.to_string().as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_ne!(hash(&request, MAX_LABEL), unversioned);
+    }
+
+    fn summarizer(url: String, pool: SqlitePool) -> Summarizer {
+        Summarizer {
+            http: reqwest::Client::new(),
+            config: SummariesConfig {
+                url,
+                model: "test-model".to_string(),
+            },
+            pool,
+            used: Mutex::default(),
+            sent: AtomicUsize::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_failing_to_connect_stops_a_pass() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let pool = crate::db::connect_in_memory().await.unwrap();
+        let item = ItemText {
+            source_type: None,
+            kind: "task".to_string(),
+            title: "Title".to_string(),
+            description: None,
+        };
+        // Nothing listens on the port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = summarizer(format!("http://127.0.0.1:{port}"), pool.clone());
+        let result = closed.item_title(&item, Utc::now()).await;
+        assert!(matches!(result, Err(Failure::Pass(_))), "{result:?}");
+
+        let llm = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .up_to_n_times(1)
+            .mount(&llm)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "choices": [] })))
+            .mount(&llm)
+            .await;
+        let failing = summarizer(llm.uri(), pool.clone());
+        let result = failing.item_title(&item, Utc::now()).await;
+        assert!(matches!(result, Err(Failure::Request(_))), "{result:?}");
+        // A response without a message.
+        let result = failing.item_title(&item, Utc::now()).await;
+        assert!(matches!(result, Err(Failure::Request(_))), "{result:?}");
+        // Nothing was stored for them.
+        let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM generated")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+    }
+
     #[tokio::test]
     async fn keeps_what_the_model_wrote_for_a_day() {
         use wiremock::matchers::method;
@@ -901,14 +1166,7 @@ mod tests {
             })))
             .mount(&llm)
             .await;
-        let summarizer = Summarizer {
-            http: reqwest::Client::new(),
-            config: SummariesConfig {
-                url: llm.uri(),
-                model: "test-model".to_string(),
-            },
-            pool: crate::db::connect_in_memory().await.unwrap(),
-        };
+        let summarizer = summarizer(llm.uri(), crate::db::connect_in_memory().await.unwrap());
         let item = |title: &str| ItemText {
             source_type: Some("slack".to_string()),
             kind: "task".to_string(),
