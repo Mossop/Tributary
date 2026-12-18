@@ -12,8 +12,11 @@
 //! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
 //! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
 //! links to those, so they only refer to the items themselves. Any other web
-//! link is `web` `<URL without its fragment>`. Links to link shorteners
-//! (`SHORTENERS`) are resolved after each fetch (see
+//! link is `web` `<URL without its fragment>`, in the normal form of the URL
+//! parser browsers and the server's HTTP client use, so that its host, as
+//! shown, as checked for shorteners and as requested, is the one it really
+//! leads to. Links to link shorteners (`SHORTENERS`) are resolved after each
+//! fetch (see
 //! [`crate::short_links`]) and replaced with what they lead to;
 //! `known_in_text` finds them as `short_link`s, kept only if they lead to a
 //! known place.
@@ -26,6 +29,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 // GitHub's Octicons (see `octicons/LICENSE`) in GitHub's neutral grey, since
@@ -94,12 +98,7 @@ impl Reference {
             SLACK => Some("Slack message".to_string()),
             SLACK_CHANNEL => Some("Slack channel".to_string()),
             WEB if self.is_published_form() => Some("Google Form".to_string()),
-            WEB => {
-                let (_, host) = self.web_origin()?;
-                // Without the port.
-                let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
-                Some(host.to_string())
-            }
+            WEB => Some(self.web_url()?.host_str()?.to_string()),
             _ => None,
         }
     }
@@ -108,21 +107,15 @@ impl Reference {
     /// form's short link (`forms.gle`) leads to. Its id isn't the form's
     /// Drive file id, so it can't be looked up.
     fn is_published_form(&self) -> bool {
-        // `web` lowercases the scheme and host.
         self.source == WEB
-            && self
-                .id
-                .split_once("://")
-                .is_some_and(|(_, rest)| rest.starts_with("docs.google.com/forms/d/e/"))
+            && self.web_url().is_some_and(|url| {
+                url.host_str() == Some("docs.google.com") && url.path().starts_with("/forms/d/e/")
+            })
     }
 
-    /// A web link's scheme and host (with any port).
-    fn web_origin(&self) -> Option<(&str, &str)> {
-        let (scheme, rest) = self.id.split_once("://")?;
-        let host = rest.split(['/', '?']).next()?;
-        // Without any user info.
-        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
-        (!host.is_empty()).then_some((scheme, host))
+    /// A web link's id parsed (see [`parse_web`]).
+    fn web_url(&self) -> Option<Url> {
+        parse_web(&self.id)
     }
 
     /// Where to view what's referenced.
@@ -168,8 +161,8 @@ impl Reference {
         let icon = match self.source.as_str() {
             WEB if self.is_published_form() => FORMS_ICON,
             WEB => {
-                let (scheme, host) = self.web_origin()?;
-                return Some(format!("{scheme}://{host}/favicon.ico"));
+                let origin = self.web_url()?.origin().ascii_serialization();
+                return Some(format!("{origin}/favicon.ico"));
             }
             "bugzilla" => super::bugzilla::ICON,
             "phab" => super::phabricator::ICON,
@@ -198,8 +191,8 @@ impl Reference {
         if self.source != WEB && self.source != SHORT_LINK {
             return None;
         }
-        let (_, host) = self.web_origin()?;
-        is_shortened(host, shorteners).then_some(self.id.as_str())
+        let url = self.web_url()?;
+        is_shortened_url(&url, shorteners).then_some(self.id.as_str())
     }
 
     /// Replaces a link to a shortener with a reference to `target`, where it
@@ -222,24 +215,29 @@ impl Reference {
 
 /// Any other web link, as found in text: HTML's `&amp;` becomes `&`, and
 /// the fragment, along with trailing punctuation that's more likely the
-/// text's than the link's, is dropped. The scheme and host are lowercased.
-/// `None` if there's no host.
+/// text's than the link's, is dropped. The rest is parsed (see
+/// [`parse_web`]) and the id is its normal form, e.g. with the scheme and
+/// host lowercased, a default port dropped and `/` for no path. `None` if
+/// it isn't an http(s) link with a host.
 pub fn web(link: &str) -> Option<Reference> {
     let link = link.replace("&amp;", "&");
     let link = link.split('#').next().unwrap_or_default();
     let link = trim_trailing(link);
-    let (scheme, rest) = link.split_once("://")?;
-    let host_len = rest.find(['/', '?']).unwrap_or(rest.len());
-    let (host, path) = rest.split_at(host_len);
-    let reference = Reference::new(
-        WEB,
-        format!(
-            "{}://{}{path}",
-            scheme.to_ascii_lowercase(),
-            host.to_ascii_lowercase()
-        ),
-    );
-    reference.web_origin().is_some().then_some(reference)
+    Some(Reference::new(WEB, parse_web(link)?.into()))
+}
+
+/// `link` parsed as browsers and the server's HTTP client parse it, if it's
+/// an http(s) link with a host, so that a web link's host is always the one
+/// it would be requested from, however odd its spelling (e.g. `\` is `/`).
+fn parse_web(link: &str) -> Option<Url> {
+    // The parser takes e.g. `https:///x` as a link to the host `x`, but a
+    // link written without a host is more likely a mistake.
+    let (_, rest) = link.split_once("://")?;
+    if rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let url = Url::parse(link).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then_some(url)
 }
 
 /// A link found in text without the punctuation after it that's more likely
@@ -270,6 +268,15 @@ pub fn is_shortened(host: &str, shorteners: &[impl AsRef<str>]) -> bool {
                     host.as_bytes()[dot] == b'.' && host[dot + 1..].eq_ignore_ascii_case(shortener)
                 })
     })
+}
+
+/// Whether `url`, parsed as it's requested, is an http(s) link to one of
+/// `shorteners` or a subdomain of one.
+pub fn is_shortened_url(url: &Url, shorteners: &[impl AsRef<str>]) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url
+            .host_str()
+            .is_some_and(|host| is_shortened(host, shorteners))
 }
 
 /// A Slack message in `channel`, by its `ts` (`<seconds>.<micros>`).
@@ -804,6 +811,102 @@ mod tests {
             None
         );
         assert_eq!(bugzilla(1).short_link(&SHORTENERS), None);
+    }
+
+    #[test]
+    fn hosts_are_where_links_lead() {
+        // Each link, and the host it's requested from and whether that's a
+        // shortener's, or None if it isn't a reference.
+        let links = [
+            // `\` is `/` in http(s) links.
+            ("https://bit.ly\\@evil.example/x", Some(("bit.ly", true))),
+            (
+                "https://evil.example\\@bit.ly/x",
+                Some(("evil.example", false)),
+            ),
+            (
+                "https://evil.example#@bit.ly/x",
+                Some(("evil.example", false)),
+            ),
+            // User info isn't the host.
+            (
+                "https://bit.ly@evil.example/x",
+                Some(("evil.example", false)),
+            ),
+            ("https://evil.example@bit.ly/x", Some(("bit.ly", true))),
+            (
+                "https://bit.ly:443@evil.example/",
+                Some(("evil.example", false)),
+            ),
+            (
+                "https://bit.ly%2f@evil.example/",
+                Some(("evil.example", false)),
+            ),
+            ("https://BIT.LY/x", Some(("bit.ly", true))),
+            ("https://bit.ly:8443/x", Some(("bit.ly", true))),
+            ("https://bit%2Ely/x", Some(("bit.ly", true))),
+            // Tabs and newlines are dropped, wherever they are.
+            ("https://bit.\tly/x", Some(("bit.ly", true))),
+            ("https://bit.ly./x", Some(("bit.ly.", false))),
+            (
+                "https://bit.ly.evil.example/x",
+                Some(("bit.ly.evil.example", false)),
+            ),
+            ("https://notbit.ly/x", Some(("notbit.ly", false))),
+            (
+                "https://b\u{fc}cher.example/",
+                Some(("xn--bcher-kva.example", false)),
+            ),
+            ("https://[::1]/x", Some(("[::1]", false))),
+            ("http://127.0.0.1:8080/x", Some(("127.0.0.1", false))),
+            ("http://0x7f.1/x", Some(("127.0.0.1", false))),
+            ("https:///x", None),
+            ("https://\\bit.ly/x", None),
+            ("https://", None),
+            ("https://bit .ly/x", None),
+            ("https://evil.example:99999/x", None),
+            ("ftp://bit.ly/x", None),
+            ("javascript://bit.ly/%0aalert(1)", None),
+        ];
+        for (link, expected) in links {
+            let reference = web(link);
+            let Some((host, shortened)) = expected else {
+                assert_eq!(reference, None, "{link}");
+                continue;
+            };
+            let reference = reference.unwrap_or_else(|| panic!("{link}"));
+            let parsed = Url::parse(&reference.id).unwrap();
+            assert_eq!(parsed.host_str(), Some(host), "{link}");
+            assert_eq!(reference.name().as_deref(), Some(host), "{link}");
+            assert_eq!(
+                reference.short_link(&SHORTENERS).is_some(),
+                shortened,
+                "{link}"
+            );
+            let icon = reference.icon().unwrap();
+            assert_eq!(Url::parse(&icon).unwrap().host_str(), Some(host), "{link}");
+        }
+    }
+
+    #[test]
+    fn web_links_have_one_spelling() {
+        // The same place however it's written.
+        for link in [
+            "https://example.com",
+            "HTTPS://Example.COM/",
+            "https://example.com:443",
+            "https://example.com/#top",
+        ] {
+            assert_eq!(web_link(link).id, "https://example.com/", "{link}");
+        }
+        assert_eq!(
+            web_link("https://example.com/caf\u{e9}?q=\u{e9}").id,
+            web_link("https://example.com/caf%C3%A9?q=%C3%A9").id
+        );
+        assert_eq!(
+            web_link("http://example.com:8080/a?b=1&amp;c").id,
+            "http://example.com:8080/a?b=1&c"
+        );
     }
 
     #[test]

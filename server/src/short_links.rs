@@ -6,6 +6,10 @@
 //! resolved in the last week and follows its redirects until one leads
 //! away from the shorteners. It stops there rather than at the final
 //! address, since e.g. a private Doc's link redirects on to a sign in page.
+//! Each address, the link's own as much as a redirect's, is checked to be a
+//! shortener's as it's parsed for the request
+//! ([`references::is_shortened_url`]), so text can't have the server request
+//! anywhere else.
 //! Where each leads, or that it didn't redirect, is kept in `short_links`;
 //! failures aren't, so they're tried again after the next fetch.
 
@@ -133,9 +137,13 @@ impl ShortLinks {
     }
 
     /// The first address `url`'s redirects lead to that isn't a shortener's,
-    /// or None if one didn't redirect.
+    /// or None if one didn't redirect. An error, without a request, if `url`
+    /// isn't a shortener's.
     async fn target(&self, url: &str) -> anyhow::Result<Option<String>> {
         let mut url = Url::parse(url)?;
+        if !references::is_shortened_url(&url, &self.shorteners) {
+            return Err(anyhow!("not a shortener's link"));
+        }
         for _ in 0..MAX_REDIRECTS {
             let response = self.http.head(url.clone()).send().await?;
             if !response.status().is_redirection() {
@@ -147,12 +155,10 @@ impl ShortLinks {
                 .ok_or_else(|| anyhow!("{} redirected nowhere", response.status()))?
                 .to_str()?;
             url = url.join(location)?;
-            let host = match (url.host_str(), url.port()) {
-                (Some(host), Some(port)) => format!("{host}:{port}"),
-                (Some(host), None) => host.to_string(),
-                (None, _) => return Err(anyhow!("redirected to {url}")),
-            };
-            if !references::is_shortened(&host, &self.shorteners) {
+            if url.host_str().is_none() {
+                return Err(anyhow!("redirected to {url}"));
+            }
+            if !references::is_shortened_url(&url, &self.shorteners) {
                 return Ok(Some(url.into()));
             }
         }
@@ -249,5 +255,39 @@ mod tests {
         let mut references = vec![short("/bug")];
         links.resolve(vec![&mut references], now).await;
         assert_eq!(references, [bugzilla(5)]);
+    }
+
+    #[tokio::test]
+    async fn only_requests_shorteners() {
+        let server = MockServer::start().await;
+        Mock::given(method("HEAD"))
+            .respond_with(redirect("https://bugzilla.mozilla.org/show_bug.cgi?id=5"))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let pool = db::connect_in_memory().await.unwrap();
+        // Not the mock server's host.
+        let links = ShortLinks::with_shorteners(pool, vec!["bit.ly".to_string()]);
+        let uri = server.uri();
+        let now = Utc.timestamp_opt(1_000_000, 0).unwrap();
+
+        let page = web(&format!("{uri}/x")).unwrap();
+        let mut references = vec![page.clone()];
+        links.resolve(vec![&mut references], now).await;
+        assert_eq!(references, [page]);
+        assert!(links.target(&format!("{uri}/x")).await.is_err());
+
+        // Splitting it by hand finds bit.ly after the `@`, but it's requested
+        // from the mock server, as `\` is `/`.
+        let hidden = format!("{uri}\\@bit.ly/x");
+        assert_eq!(web(&hidden), web(&format!("{uri}/@bit.ly/x")));
+        let raw = Reference {
+            source: "web".to_string(),
+            id: hidden.clone(),
+        };
+        let mut references = vec![raw.clone()];
+        links.resolve(vec![&mut references], now).await;
+        assert_eq!(references, [raw]);
+        assert!(links.target(&hidden).await.is_err());
     }
 }

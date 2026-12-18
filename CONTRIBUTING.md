@@ -592,9 +592,11 @@ Use the helpers in `server/src/sources/references.rs`:
   `slack_channel` (id the channel's).
 - `gmail_thread`, `google_task` and `slack_todo`: ids the API's, without a
   name, as nothing links to them. They're only for the items themselves.
-- `web`: any other web link, id the URL without its fragment, shown as its
-  hostname with the site's `/favicon.ico`, or a generic icon if that fails
-  to load. A published Google Form's is "Google Form" with the Forms icon.
+- `web`: any other web link, id the URL without its fragment in the normal
+  form of the URL parser browsers and reqwest use (`Url`), so its host is
+  the one it's requested from; text that doesn't parse as an http(s) link
+  with a host isn't a reference. Shown as its hostname with the site's
+  `/favicon.ico`, or a generic icon if that fails to load. A published Google Form's is "Google Form" with the Forms icon.
   Both, and Drive files no account can see, may also have a `label` from
   the model (see [Link labels](#link-labels)).
 

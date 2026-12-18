@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 
 use common::{TestApp, date, item, start};
 use tributary::db::{self, DriveFile};
-use tributary::sources::references::{bugzilla, google_drive, web};
+use tributary::sources::references::{bugzilla, google_drive, in_text, web};
 use tributary::sources::{EventAttachment, EventResponse, EventTime, SourceEvent};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// An event starting `hour` hours into 5 January 2026, for an hour.
 fn event(id: &str, hour: i64) -> SourceEvent {
@@ -332,6 +334,35 @@ async fn resolves_short_links_in_events_references() {
     let events = agenda(&app, "default").await;
     assert_eq!(events[0]["references"][0]["source"], "bugzilla");
     assert_eq!(events[0]["references"][0]["id"], "7");
+}
+
+#[tokio::test]
+async fn only_follows_links_to_shorteners() {
+    let server = MockServer::start().await;
+    Mock::given(method("HEAD"))
+        .respond_with(
+            ResponseTemplate::new(301)
+                .insert_header("location", "https://bugzilla.mozilla.org/show_bug.cgi?id=7"),
+        )
+        .expect(0)
+        .mount(&server)
+        .await;
+    let app = start().await;
+    app.add_source("a", "default").await;
+    // Split by hand, its host would be bit.ly, after the `@`, but `\` is `/`,
+    // so it's the mock server's.
+    let uri = server.uri();
+    app.source("a").set_events(vec![SourceEvent {
+        references: in_text(&format!("See {uri}\\@bit.ly/x")),
+        ..event("meeting", 9)
+    }]);
+    app.refresh("default").await;
+    let events = agenda(&app, "default").await;
+    assert_eq!(
+        events[0]["references"][0]["id"],
+        format!("{uri}/@bit.ly/x").as_str()
+    );
+    assert_eq!(events[0]["references"][0]["name"], "127.0.0.1");
 }
 
 #[tokio::test]
