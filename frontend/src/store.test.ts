@@ -589,34 +589,297 @@ describe("Store", () => {
     ]);
   });
 
-  it("resolves changes once a reload overtaking theirs has finished", async () => {
-    routes();
-    await store.start(work);
-    // Each items request waits to be released, then returns its group.
-    let pending: (() => void)[] = [];
-    let mocked = fetch;
-    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-      if (url == "/api/contexts/work/items") {
-        let id = pending.length + 10;
-        await new Promise<void>((resolve) => pending.push(resolve));
-        return new Response(JSON.stringify([makeGroup({ id })]));
+  describe("reloads", () => {
+    interface Held {
+      key: string;
+      body: unknown;
+      /** Answers the request, with `response` or as `routes` would. */
+      release: (response?: Response) => void;
+    }
+
+    /** Holds requests for `keys` ("METHOD url") until they're released. */
+    function hold(...keys: string[]): Held[] {
+      let held: Held[] = [];
+      let mocked = fetch;
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        let key = `${init.method ?? "GET"} ${url}`;
+        if (keys.includes(key)) {
+          let response = await new Promise<Response | undefined>((release) =>
+            held.push({
+              key,
+              body: init.body ? JSON.parse(String(init.body)) : undefined,
+              release,
+            }),
+          );
+          if (response) {
+            return response;
+          }
+        }
+        return mocked(url, init);
+      });
+      return held;
+    }
+
+    function groups(id: number) {
+      return new Response(JSON.stringify([makeGroup({ id })]));
+    }
+
+    let settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    it("loads items once more for events during a load", async () => {
+      let calls = routes();
+      await store.start(work);
+      let held = hold("GET /api/contexts/work/items");
+      let loading = store.loadItems();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      calls.length = 0;
+
+      for (let i = 0; i < 3; i++) {
+        events.emit({ type: "group-state-changed", group_id: i });
+        events.emit({ type: "source-updated", source_id: "gh" });
       }
-      return mocked(url, init);
+      await settle();
+      // The items' trailing load waits, and the sources' ran once more
+      // after the first.
+      expect(held).toHaveLength(1);
+      expect(calls.map((c) => c.url)).toEqual(["/api/sources", "/api/sources"]);
+
+      held[0].release(groups(10));
+      await loading;
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1].release(groups(11));
+      await settle();
+      expect(held).toHaveLength(2);
+      expect(store.state.items.map((g) => g.id)).toEqual([11]);
     });
 
-    let done = false;
-    let snoozed = store.snooze(makeGroup(), null).then(() => (done = true));
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
-    // The server's event reloads again before the change's reload is back.
-    events.emit({ type: "group-state-changed", group_id: 1 });
-    await vi.waitFor(() => expect(pending).toHaveLength(2));
-    pending[0]();
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(done).toBe(false);
+    it("resolves a change once a load started after it has finished", async () => {
+      routes();
+      await store.start(work);
+      let held = hold("GET /api/contexts/work/items");
+      // A load that started before the change was made.
+      events.emit({ type: "group-state-changed", group_id: 1 });
+      await vi.waitFor(() => expect(held).toHaveLength(1));
 
-    pending[1]();
-    await snoozed;
-    expect(store.state.items.map((g) => g.id)).toEqual([11]);
+      let done = false;
+      let snoozed = store.snooze(makeGroup(), null).then(() => (done = true));
+      // The change's event too.
+      events.emit({ type: "group-state-changed", group_id: 1 });
+      await settle();
+      expect(held).toHaveLength(1);
+      held[0].release(groups(10));
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      expect(done).toBe(false);
+      expect(store.state.items.map((g) => g.id)).toEqual([10]);
+
+      held[1].release(groups(11));
+      await snoozed;
+      expect(store.state.items.map((g) => g.id)).toEqual([11]);
+      await settle();
+      expect(held).toHaveLength(2);
+    });
+
+    it("loads once more after a load that failed", async () => {
+      routes();
+      await store.start(work);
+      let held = hold("GET /api/contexts/work/items");
+      let loading = store.loadItems();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      let again = store.loadItems();
+      held[0].release(
+        new Response(JSON.stringify({ error: "database error" }), {
+          status: 500,
+        }),
+      );
+      await loading;
+      expect(store.state.error).toBe("database error");
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1].release(groups(11));
+      await again;
+      expect(store.state.error).toBeNull();
+      expect(store.state.items.map((g) => g.id)).toEqual([11]);
+    });
+
+    it("doesn't wait for the old context's load to navigate", async () => {
+      routes();
+      await store.start(work);
+      let held = hold(
+        "GET /api/contexts/work/items",
+        "GET /api/contexts/home/items",
+      );
+      let done = false;
+      let loading = store.loadItems().then(() => (done = true));
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      // Asked for during the old load: the new context's covers it.
+      events.emit({ type: "group-state-changed", group_id: 1 });
+
+      let navigated = store.navigate({ view: "items", context: "home" });
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      expect(held[1].key).toBe("GET /api/contexts/home/items");
+      held[1].release(groups(20));
+      await navigated;
+      expect(store.state.items.map((g) => g.id)).toEqual([20]);
+      expect(done).toBe(false);
+
+      // The old context's arrives too late to be shown.
+      held[0].release(groups(10));
+      await loading;
+      await settle();
+      expect(store.state.items.map((g) => g.id)).toEqual([20]);
+      expect(held).toHaveLength(2);
+    });
+
+    it("resolves a load overtaken by navigating once the new one's is shown", async () => {
+      routes();
+      await store.start(work);
+      let held = hold(
+        "GET /api/contexts/work/items",
+        "GET /api/contexts/home/items",
+      );
+      let done = false;
+      let loading = store.loadItems().then(() => (done = true));
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      let navigated = store.navigate({ view: "items", context: "home" });
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[0].release(groups(10));
+      await settle();
+      expect(done).toBe(false);
+      expect(store.state.items).toEqual([]);
+
+      held[1].release(groups(20));
+      await Promise.all([loading, navigated]);
+      expect(store.state.items.map((g) => g.id)).toEqual([20]);
+    });
+
+    it("loads settings once more for changes during a load", async () => {
+      let calls = routes();
+      await store.start(work);
+      let held = hold("GET /api/contexts");
+      calls.length = 0;
+      for (let i = 0; i < 3; i++) {
+        events.emit({ type: "settings-changed" });
+      }
+      await settle();
+      expect(held).toHaveLength(1);
+      held[0].release();
+      await vi.waitFor(() => expect(held).toHaveLength(2));
+      held[1].release();
+      await settle();
+      expect(held).toHaveLength(2);
+      // Each load of settings loads the items after it.
+      expect(
+        calls.filter((c) => c.url == "/api/contexts/work/items"),
+      ).toHaveLength(2);
+    });
+  });
+
+  describe("preferences", () => {
+    function holdPuts(url: string) {
+      let held: { body: unknown; release: () => void }[] = [];
+      let mocked = fetch;
+      vi.stubGlobal("fetch", async (u: string, init: RequestInit = {}) => {
+        if (u == url && init.method == "PUT") {
+          await new Promise<void>((release) =>
+            held.push({ body: JSON.parse(String(init.body)), release }),
+          );
+        }
+        return mocked(u, init);
+      });
+      return held;
+    }
+
+    let settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    it("applies another tab's changes without loading anything", async () => {
+      routes();
+      await store.start(work);
+      let calls = routes();
+      events.emit({
+        type: "preferences-changed",
+        context: "work",
+        hidden_kinds: ["issue"],
+        collapsed_sections: ["rest"],
+      });
+      expect(store.hiddenKinds()).toEqual(["issue"]);
+      expect(store.collapsedSections()).toEqual(["rest"]);
+      expect(store.state.contexts[1]).toEqual(contexts[1]);
+      await settle();
+      expect(calls).toEqual([]);
+    });
+
+    /** Each order of the two saves' responses and events, the events in
+     * the order the server sent them. */
+    let orders: string[][] = [];
+    let steps = ["response 1", "response 2", "event 1", "event 2"];
+    let permute = (done: string[], left: string[]) => {
+      if (left.length == 0) {
+        if (done.indexOf("event 1") < done.indexOf("event 2")) {
+          orders.push(done);
+        }
+        return;
+      }
+      for (let step of left) {
+        permute(
+          [...done, step],
+          left.filter((s) => s != step),
+        );
+      }
+    };
+    permute([], steps);
+
+    it.each(orders.map((order) => [order.join(", "), order]))(
+      "ends with the second of two quick changes: %s",
+      async (_, order) => {
+        routes();
+        await store.start(work);
+        let calls = routes();
+        let held = holdPuts("/api/contexts/work/hidden-kinds");
+        let first = store.toggleKind("task");
+        let second = store.toggleKind("patch");
+        await vi.waitFor(() => expect(held).toHaveLength(2));
+        expect(held.map((h) => h.body)).toEqual([["task"], ["task", "patch"]]);
+
+        for (let step of order as string[]) {
+          let [what, n] = step.split(" ");
+          if (what == "response") {
+            held[Number(n) - 1].release();
+          } else {
+            // As the server sends them, sorted.
+            events.emit({
+              type: "preferences-changed",
+              context: "work",
+              hidden_kinds: n == "1" ? ["task"] : ["patch", "task"],
+              collapsed_sections: [],
+            });
+          }
+          await settle();
+        }
+        await Promise.all([first, second]);
+        expect([...store.hiddenKinds()].sort()).toEqual(["patch", "task"]);
+        // Nothing but the changes themselves.
+        expect(calls.map((c) => c.method)).toEqual(["PUT", "PUT"]);
+      },
+    );
+
+    it("keeps a change made while settings load", async () => {
+      routes();
+      await store.start(work);
+      let held: (() => void)[] = [];
+      let mocked = fetch;
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (url == "/api/contexts") {
+          await new Promise<void>((release) => held.push(release));
+        }
+        return mocked(url, init);
+      });
+      let loading = store.loadSettings();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      await store.toggleSection("rest");
+      // Answered with the contexts as they were before the change.
+      held[0]();
+      await loading;
+      expect(store.collapsedSections()).toEqual(["rest"]);
+    });
   });
 
   it("keeps the error when a change fails", async () => {

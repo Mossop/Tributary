@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use common::{item, start, start_polling, start_with, time, wait_for};
 use tributary::db;
-use tributary::settings::{self, SourceRecord};
+use tributary::settings::{self, Section, SourceRecord};
+use tributary::sources::ItemKind;
 
 #[tokio::test]
 async fn creates_default_context() {
@@ -67,10 +68,17 @@ async fn contexts_remember_hidden_kinds() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["hidden_kinds"], json!(["patch", "task"]));
+    // Only the context's preferences, not a reason to load all the
+    // settings again.
     assert_eq!(
         events.try_recv().unwrap(),
-        tributary::events::Event::SettingsChanged
+        tributary::events::Event::PreferencesChanged {
+            context: "default".to_string(),
+            hidden_kinds: vec![ItemKind::Patch, ItemKind::Task],
+            collapsed_sections: Vec::new(),
+        }
     );
+    assert!(events.try_recv().is_err());
 
     // Editing the context doesn't change them, even if the body has some.
     let (status, body) = app
@@ -120,8 +128,13 @@ async fn contexts_remember_collapsed_sections() {
     assert_eq!(body["collapsed_sections"], json!(["today", "rest"]));
     assert_eq!(
         events.try_recv().unwrap(),
-        tributary::events::Event::SettingsChanged
+        tributary::events::Event::PreferencesChanged {
+            context: "default".to_string(),
+            hidden_kinds: Vec::new(),
+            collapsed_sections: vec![Section::Today, Section::Rest],
+        }
     );
+    assert!(events.try_recv().is_err());
 
     // Editing the context doesn't change them, even if the body has some.
     let (status, body) = app

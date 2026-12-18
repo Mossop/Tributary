@@ -722,6 +722,12 @@ async fn events_stream_reports_changes() {
         Some(json!({ "due": null })),
     )
     .await;
+    app.request(
+        Method::PUT,
+        "/api/contexts/default/hidden-kinds",
+        Some(json!(["task"])),
+    )
+    .await;
     app.add_context("extra").await;
 
     let mut received = String::new();
@@ -745,6 +751,12 @@ async fn events_stream_reports_changes() {
         received.contains(&format!(
             r#"data: {{"type":"group-state-changed","group_id":{group}}}"#
         )),
+        "{received}"
+    );
+    assert!(
+        received.contains(
+            r#"data: {"type":"preferences-changed","context":"default","hidden_kinds":["task"],"collapsed_sections":[]}"#
+        ),
         "{received}"
     );
     assert!(

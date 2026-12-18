@@ -19,6 +19,16 @@ fn settings_changed(ws: &Workspace) {
     let _ = ws.events.send(Event::SettingsChanged);
 }
 
+/// Tells browsers a context's preferences changed, returning the context.
+fn preferences_changed(ws: &Workspace, context: Context) -> Json<Context> {
+    let _ = ws.events.send(Event::PreferencesChanged {
+        context: context.id.clone(),
+        hidden_kinds: context.hidden_kinds.clone(),
+        collapsed_sections: context.collapsed_sections.clone(),
+    });
+    Json(context)
+}
+
 pub async fn list_contexts(State(ws): State<AppState>) -> ApiResult<Json<Vec<Context>>> {
     Ok(Json(settings::list_contexts(&ws.pool).await?))
 }
@@ -103,8 +113,7 @@ pub async fn set_hidden_kinds(
     kinds.sort_by_key(|k| k.as_str());
     kinds.dedup();
     settings::set_hidden_kinds(&ws.pool, &id, &kinds).await?;
-    settings_changed(&ws);
-    Ok(Json(find_context(&ws, &id).await?))
+    Ok(preferences_changed(&ws, find_context(&ws, &id).await?))
 }
 
 /// Sets which sections a context shows collapsed.
@@ -117,8 +126,7 @@ pub async fn set_collapsed_sections(
     sections.sort();
     sections.dedup();
     settings::set_collapsed_sections(&ws.pool, &id, &sections).await?;
-    settings_changed(&ws);
-    Ok(Json(find_context(&ws, &id).await?))
+    Ok(preferences_changed(&ws, find_context(&ws, &id).await?))
 }
 
 pub async fn delete_context(

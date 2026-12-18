@@ -264,7 +264,9 @@ registry of source types and the running sources.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,
-  `group-state-changed` and `settings-changed`; a browser that falls
+  `group-state-changed`, `settings-changed` and `preferences-changed`
+  (a context's hidden kinds and collapsed sections, with their new values,
+  which browsers apply without reloading); a browser that falls
   behind gets `missed-events` instead of what it missed, and reloads
   everything as it does when the stream opens again. The routes are all listed
   in `api/mod.rs`. In production the server also serves the built frontend
@@ -279,7 +281,10 @@ A single page app of Lit components with no framework beyond that.
 
 - `api.ts` is the typed API client and `store.ts` the state: it loads the
   current context's groups (and its agenda and jobs), subscribes to the
-  event stream, pings activity and reloads on a tick. `route.ts` maps `/c/<context>[/snoozed]`,
+  event stream, pings activity and reloads on a tick. Loads of the items,
+  the sources and the settings each run one at a time: those asked for
+  while one runs make one more run after it, except that navigating loads
+  the new route's items at once. `route.ts` maps `/c/<context>[/snoozed]`,
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the

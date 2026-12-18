@@ -3,6 +3,9 @@
 use serde::Serialize;
 use tokio::sync::broadcast;
 
+use crate::settings::Section;
+use crate::sources::ItemKind;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
@@ -13,6 +16,14 @@ pub enum Event {
     GroupStateChanged { group_id: i64 },
     /// Contexts or sources were added, changed or removed.
     SettingsChanged,
+    /// A context's hidden kinds or collapsed sections changed. Sent
+    /// instead of `SettingsChanged` with the new values, so browsers can
+    /// apply them without loading the settings and items again.
+    PreferencesChanged {
+        context: String,
+        hidden_kinds: Vec<ItemKind>,
+        collapsed_sections: Vec<Section>,
+    },
 }
 
 pub type Events = broadcast::Sender<Event>;

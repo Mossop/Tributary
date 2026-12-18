@@ -88,6 +88,61 @@ export interface State {
  * the route's items, the sources, or the settings. */
 type FailedLoad = "dashboard" | "items" | "sources" | "settings";
 
+/**
+ * Runs a load so that runs don't overlap: asked for while one is running,
+ * it runs once more when that finishes, however often it was asked for
+ * meanwhile. Either way the promise returned resolves after a run that
+ * started after it was asked for.
+ */
+class Reload {
+  /** The latest run, while it's running. */
+  private running: Promise<void> | null = null;
+  /** How many runs have started. */
+  private started = 0;
+  /** Asked for while running, to be resolved by the next run. */
+  private queued: { promise: Promise<void>; resolve: () => void } | null = null;
+
+  constructor(private load: () => Promise<void>) {}
+
+  run(): Promise<void> {
+    if (this.running == null) {
+      return this.now();
+    }
+    if (this.queued == null) {
+      let resolve = () => {};
+      let promise = new Promise<void>((r) => (resolve = r));
+      this.queued = { promise, resolve };
+    }
+    return this.queued.promise;
+  }
+
+  /** Starts a run straight away, beside any that's running, which it
+   * overtakes: it's also the run asked for meanwhile, and the overtaken
+   * run's promise resolves once it has finished too. */
+  now(): Promise<void> {
+    let queued = this.queued;
+    this.queued = null;
+    let started = ++this.started;
+    let run = (async () => {
+      try {
+        await this.load();
+      } finally {
+        if (started == this.started) {
+          this.running = null;
+          if (this.queued != null) {
+            this.now();
+          }
+        } else if (this.running != null) {
+          await this.running;
+        }
+        queued?.resolve();
+      }
+    })();
+    this.running = run;
+    return run;
+  }
+}
+
 export interface EventSourceLike {
   onmessage: ((event: MessageEvent) => void) | null;
   onopen: ((event: Event) => void) | null;
@@ -144,8 +199,17 @@ export class Store extends EventTarget {
    * successful load of the same thing clears it. An action's error stays
    * until it's closed, the route changes or another action starts. */
   private failedLoad: FailedLoad | null = null;
-  /** The most recent item load (see `loadItems`). */
-  private latestLoad: Promise<void> = Promise.resolve();
+  private itemsReload = new Reload(() => this.fetchItems());
+  private sourcesReload = new Reload(() => this.fetchSources());
+  private settingsReload = new Reload(() => this.fetchSettings());
+  /** Each context's preference changes still being saved, by count. Until
+   * they're all saved this tab's preferences are shown, not the server's. */
+  private preferencesSaving = new Map<string, number>();
+  /** How many times preferences shown have changed, and when each
+   * context's last did, so a settings load doesn't undo a change made
+   * while it was loading. */
+  private preferenceChanges = 0;
+  private preferencesChanged = new Map<string, number>();
   /** The most recently viewed context, to return to from settings. */
   private lastContext: string | null = savedLastContext();
   private onVisibilityChange = () => {
@@ -397,18 +461,41 @@ export class Store extends EventTarget {
     }
     this.clearError();
     let before = this.hiddenKinds();
-    let setHidden = (hidden: ItemKind[]) =>
-      this.update({
-        contexts: this.state.contexts.map((c) =>
-          c.id == id ? { ...c, hidden_kinds: hidden } : c,
-        ),
-      });
-    setHidden(hidden);
+    this.setPreferences(id, { hidden_kinds: hidden });
     try {
-      await api.setHiddenKinds(id, hidden);
+      await this.savePreferences(id, api.setHiddenKinds(id, hidden));
     } catch (error) {
-      setHidden(before);
+      this.setPreferences(id, { hidden_kinds: before });
       this.fail(error);
+    }
+  }
+
+  /** Shows a context's changed preferences. */
+  private setPreferences(
+    id: string,
+    changes: Partial<Pick<Context, "hidden_kinds" | "collapsed_sections">>,
+  ) {
+    this.preferenceChanges++;
+    this.preferencesChanged.set(id, this.preferenceChanges);
+    this.update({
+      contexts: this.state.contexts.map((c) =>
+        c.id == id ? { ...c, ...changes } : c,
+      ),
+    });
+  }
+
+  /** Waits for a context's preferences to be saved. */
+  private async savePreferences(id: string, save: Promise<unknown>) {
+    this.preferencesSaving.set(id, (this.preferencesSaving.get(id) ?? 0) + 1);
+    try {
+      await save;
+    } finally {
+      let saving = (this.preferencesSaving.get(id) ?? 1) - 1;
+      if (saving == 0) {
+        this.preferencesSaving.delete(id);
+      } else {
+        this.preferencesSaving.set(id, saving);
+      }
     }
   }
 
@@ -432,17 +519,11 @@ export class Store extends EventTarget {
     let after = before.includes(section)
       ? before.filter((s) => s != section)
       : [...before, section];
-    let setCollapsed = (collapsed: Section[]) =>
-      this.update({
-        contexts: this.state.contexts.map((c) =>
-          c.id == id ? { ...c, collapsed_sections: collapsed } : c,
-        ),
-      });
-    setCollapsed(after);
+    this.setPreferences(id, { collapsed_sections: after });
     try {
-      await api.setCollapsedSections(id, after);
+      await this.savePreferences(id, api.setCollapsedSections(id, after));
     } catch (error) {
-      setCollapsed(before);
+      this.setPreferences(id, { collapsed_sections: before });
       this.fail(error);
     }
   }
@@ -499,19 +580,16 @@ export class Store extends EventTarget {
       jobs: [],
       itemsLoaded: false,
     });
-    await this.loadItems();
+    // Not after a load that's running, which was for the old route.
+    await this.itemsReload.now();
   }
 
-  /** Loads the items, resolving once they're shown: if a later load
-   * overtakes this one, once that has finished too. */
-  async loadItems() {
-    let load = this.fetchItems();
-    this.latestLoad = load;
-    await load;
-    while (load != this.latestLoad) {
-      load = this.latestLoad;
-      await load;
-    }
+  /** Loads the items, resolving once they're shown: after a load that
+   * started after this was asked for, and if navigating overtook that,
+   * once the new route's have loaded too. Asked for while a load is
+   * running, it waits for that and loads once more. */
+  loadItems(): Promise<void> {
+    return this.itemsReload.run();
   }
 
   private async fetchItems() {
@@ -560,7 +638,13 @@ export class Store extends EventTarget {
     }
   }
 
-  async loadSources() {
+  /** Loads the sources, like `loadItems` waiting for a load that's
+   * running. */
+  loadSources(): Promise<void> {
+    return this.sourcesReload.run();
+  }
+
+  private async fetchSources() {
     try {
       this.update({
         sources: await api.getSources(),
@@ -683,14 +767,31 @@ export class Store extends EventTarget {
   }
 
   /** Reloads contexts, sources and accounts, leaving a context that no
-   * longer exists. */
-  async loadSettings() {
+   * longer exists. Like `loadItems` it waits for a load that's running. */
+  loadSettings(): Promise<void> {
+    return this.settingsReload.run();
+  }
+
+  private async fetchSettings() {
+    let changes = this.preferenceChanges;
     try {
       let [contexts, sources, accounts] = await Promise.all([
         api.getContexts(),
         api.getSources(),
         api.getAccounts(),
       ]);
+      // Keep preferences changed while loading, or still being saved.
+      contexts = contexts.map((context) => {
+        let shown = this.state.contexts.find((c) => c.id == context.id);
+        let changed = (this.preferencesChanged.get(context.id) ?? 0) > changes;
+        return shown && (changed || this.preferencesSaving.has(context.id))
+          ? {
+              ...context,
+              hidden_kinds: shown.hidden_kinds,
+              collapsed_sections: shown.collapsed_sections,
+            }
+          : context;
+      });
       this.update({ contexts, sources, accounts, ...this.loaded("settings") });
     } catch (error) {
       this.fail(error, "settings");
@@ -715,6 +816,17 @@ export class Store extends EventTarget {
   handleEvent(event: ServerEvent) {
     if (event.type == "settings-changed") {
       this.loadSettings();
+      return;
+    }
+    if (event.type == "preferences-changed") {
+      // This tab's own changes are shown already, and the echo of one would
+      // undo a later one still being saved.
+      if (!this.preferencesSaving.has(event.context)) {
+        this.setPreferences(event.context, {
+          hidden_kinds: event.hidden_kinds,
+          collapsed_sections: event.collapsed_sections,
+        });
+      }
       return;
     }
     if (event.type == "missed-events") {

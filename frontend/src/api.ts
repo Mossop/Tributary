@@ -273,6 +273,13 @@ export type ServerEvent =
   | { type: "source-updated"; source_id: string }
   | { type: "group-state-changed"; group_id: number }
   | { type: "settings-changed" }
+  /** A context's hidden kinds or collapsed sections, as they are now. */
+  | {
+      type: "preferences-changed";
+      context: string;
+      hidden_kinds: ItemKind[];
+      collapsed_sections: Section[];
+    }
   /** Sent by the server instead of events this client fell behind on. */
   | { type: "missed-events" };
 
