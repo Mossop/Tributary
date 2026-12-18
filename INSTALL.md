@@ -139,7 +139,14 @@ first, and a dot appears on the Accounts tab. When one of the current
 context's sources uses it, a dot appears on the dashboard's settings button
 too, which then opens the Accounts tab. Use Reconnect to give it a new
 token or connect it again; connecting a Google account comes back to the
-settings tab it was connected from.
+settings tab it was connected from. Until then (or until the server
+restarts) the sources using it don't fetch. Only an answer saying the
+credential itself is bad counts: GitHub or a Slack gateway answering 401,
+Bugzilla saying the API key is invalid, Phabricator saying the token is,
+or Google refusing to refresh the account's access, or refusing a freshly
+refreshed access token. A request that's refused for other reasons, such
+as a missing permission, a gateway's policy or a bug you can't see, only
+fails with the service's message.
 
 ### GitHub
 

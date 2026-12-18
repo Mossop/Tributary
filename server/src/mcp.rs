@@ -12,8 +12,8 @@ const SESSION_HEADER: &str = "mcp-session-id";
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
-    /// The token is invalid or revoked, or lacks a permission. Holds what the
-    /// server said about why.
+    /// The token is invalid or revoked (a 401). Holds what the server said
+    /// about why.
     #[error("the MCP server didn't accept the token ({0})")]
     Rejected(String),
     #[error("{0}")]
@@ -79,7 +79,7 @@ impl Mcp {
         let response = self.post(&body).send().await?;
         let status = response.status();
         if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Err(rejected(response).await);
+            return Err(refused(response).await);
         }
         let session = response
             .headers()
@@ -114,7 +114,7 @@ impl Mcp {
             response.status(),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
         ) {
-            return Err(rejected(response).await);
+            return Err(refused(response).await);
         }
         Ok(())
     }
@@ -153,11 +153,13 @@ impl Mcp {
     }
 }
 
-/// The error for a response refusing the token, with the status and whatever
-/// the server gave as the reason: a `WWW-Authenticate` header (e.g.
-/// `error="insufficient_scope"`) or a body.
-async fn rejected(response: reqwest::Response) -> McpError {
-    let mut reason = response.status().to_string();
+/// The error for a response refusing the request, with the status and
+/// whatever the server gave as the reason: a `WWW-Authenticate` header (e.g.
+/// `error="insufficient_scope"`) or a body. Only a 401 rejects the token; a
+/// 403 means the token may not do this, not that it's bad.
+async fn refused(response: reqwest::Response) -> McpError {
+    let status = response.status();
+    let mut reason = status.to_string();
     if let Some(challenge) = response
         .headers()
         .get(WWW_AUTHENTICATE)
@@ -170,7 +172,11 @@ async fn rejected(response: reqwest::Response) -> McpError {
     if !body.is_empty() {
         reason = format!("{reason}: {body}");
     }
-    McpError::Rejected(reason)
+    if status == StatusCode::UNAUTHORIZED {
+        McpError::Rejected(reason)
+    } else {
+        McpError::Api(format!("the MCP server refused the request ({reason})"))
+    }
 }
 
 /// The tool named `base`, which gateways may give a suffix (e.g.

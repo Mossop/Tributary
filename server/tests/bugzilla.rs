@@ -828,6 +828,55 @@ async fn rejected_keys_need_reconnecting() {
 }
 
 #[tokio::test]
+async fn bugs_the_user_cant_see_dont_need_reconnecting() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    let mock_search = |bugzilla| async move {
+        Mock::given(path("/rest/bug"))
+            .and(query_param("f1", "requestees.login_name"))
+            .and(query_param("offset", "0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
+                bug(1, json!([flag("needinfo", "?", ME, "alice@example.com", "2026-02-03T00:00:00Z")])),
+            ]})))
+            .mount(bugzilla)
+            .await;
+        mock_end(bugzilla, "requestees.login_name", 1).await;
+    };
+    mock_search(&bugzilla).await;
+    // As BMO answers for a bug the user isn't allowed to see.
+    Mock::given(path("/rest/bug/1/attachment"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "code": 102,
+            "error": true,
+            "message": "You are not authorized to access bug 1.",
+        })))
+        .mount(&bugzilla)
+        .await;
+    add_source(&app, &bugzilla, "request:*").await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        "Bugzilla returned 401 Unauthorized: You are not authorized to access bug 1."
+    );
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+
+    // An invalid key on the same request still needs reconnecting.
+    bugzilla.reset().await;
+    mock_whoami(&bugzilla).await;
+    mock_search(&bugzilla).await;
+    Mock::given(path("/rest/bug/1/attachment"))
+        .respond_with(invalid_key())
+        .mount(&bugzilla)
+        .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        format!("Bugzilla account {ME} needs reconnecting in settings")
+    );
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], true);
+}
+
+#[tokio::test]
 async fn sources_need_something_to_show() {
     let bugzilla = MockServer::start().await;
     let app = start().await;

@@ -387,16 +387,16 @@ impl GmailSource {
 
     async fn get<T: serde::de::DeserializeOwned>(
         &self,
-        token: &str,
         path: &str,
         query: &[(&str, &str)],
     ) -> anyhow::Result<T> {
         let response = self
-            .http
-            .get(format!("{}/users/me{path}", self.api_url))
-            .bearer_auth(token)
-            .query(query)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .get(format!("{}/users/me{path}", self.api_url))
+                    .query(query)
+            })
             .await?;
         let response = check(response).await?;
         response
@@ -406,22 +406,18 @@ impl GmailSource {
     }
 
     async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
-        let token = self.accounts.access_token(&self.account).await?;
         let account = accounts::get_account(self.accounts.pool(), &self.account)
             .await?
             .ok_or_else(|| anyhow!("unknown account `{}`", self.account))?;
         let list: ThreadList = self
             .get(
-                &token,
                 "/threads",
                 &[("q", self.query.as_str()), ("maxResults", MAX_THREADS)],
             )
             .await?;
-        let token = &token;
         let threads: Vec<Thread> = stream::iter(list.threads)
             .map(|thread| async move {
                 self.get(
-                    token,
                     &format!("/threads/{}", thread.id),
                     // With the messages' bodies, for links in them.
                     &[("format", "full")],
@@ -444,16 +440,16 @@ impl GmailSource {
             UNSTAR => STARRED,
             _ => return Err(anyhow!("unknown action `{action}`")),
         };
-        let token = self.accounts.access_token(&self.account).await?;
         let response = self
-            .http
-            .post(format!(
-                "{}/users/me/threads/{item_id}/modify",
-                self.api_url
-            ))
-            .bearer_auth(&token)
-            .json(&json!({ "removeLabelIds": [label] }))
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .post(format!(
+                        "{}/users/me/threads/{item_id}/modify",
+                        self.api_url
+                    ))
+                    .json(&json!({ "removeLabelIds": [label] }))
+            })
             .await?;
         check(response).await?;
         Ok(())

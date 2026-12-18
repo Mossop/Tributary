@@ -14,7 +14,7 @@ use super::{
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
-use crate::mcp::Mcp;
+use crate::mcp::{Mcp, McpError};
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/tasks_48dp.png";
 /// Read and write access; writing is needed to complete tasks.
@@ -80,21 +80,14 @@ pub fn source_type() -> SourceType {
                 return Ok(Vec::new());
             };
             let client = TasksClient::new(&context, account.to_string())?;
-            let token = client.accounts.access_token(&client.account).await?;
             let mut options = vec![FieldOption {
                 value: ALL_LISTS.to_string(),
                 label: "All lists".to_string(),
             }];
-            options.extend(
-                client
-                    .lists(&token)
-                    .await?
-                    .into_iter()
-                    .map(|list| FieldOption {
-                        value: list.id,
-                        label: list.title,
-                    }),
-            );
+            options.extend(client.lists().await?.into_iter().map(|list| FieldOption {
+                value: list.id,
+                label: list.title,
+            }));
             Ok(options)
         })
     })
@@ -298,23 +291,26 @@ impl TasksClient {
     /// Fetches every page of a list endpoint.
     async fn get_all<T: serde::de::DeserializeOwned>(
         &self,
-        token: &str,
         path: &str,
         query: &[(&str, &str)],
     ) -> anyhow::Result<Vec<T>> {
         let mut items = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
-            let mut request = self
-                .http
-                .get(format!("{}{path}", self.api_url))
-                .bearer_auth(token)
-                .query(query)
-                .query(&[("maxResults", "100")]);
-            if let Some(page_token) = &page_token {
-                request = request.query(&[("pageToken", page_token)]);
-            }
-            let response = request.send().await?;
+            let response = self
+                .accounts
+                .send_google(&self.account, || {
+                    let request = self
+                        .http
+                        .get(format!("{}{path}", self.api_url))
+                        .query(query)
+                        .query(&[("maxResults", "100")]);
+                    match &page_token {
+                        Some(page_token) => request.query(&[("pageToken", page_token)]),
+                        None => request,
+                    }
+                })
+                .await?;
             let status = response.status();
             if !status.is_success() {
                 let body: Value = response.json().await.unwrap_or_default();
@@ -333,21 +329,21 @@ impl TasksClient {
         }
     }
 
-    async fn lists(&self, token: &str) -> anyhow::Result<Vec<TaskList>> {
-        self.get_all(token, "/users/@me/lists", &[]).await
+    async fn lists(&self) -> anyhow::Result<Vec<TaskList>> {
+        self.get_all("/users/@me/lists", &[]).await
     }
 
-    async fn task(&self, token: &str, list: &str, task: &str) -> anyhow::Result<Task> {
+    async fn task(&self, list: &str, task: &str) -> anyhow::Result<Task> {
         let response = self
-            .http
-            .get(format!(
-                "{}/lists/{}/tasks/{}",
-                self.api_url,
-                urlencode(list),
-                urlencode(task)
-            ))
-            .bearer_auth(token)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http.get(format!(
+                    "{}/lists/{}/tasks/{}",
+                    self.api_url,
+                    urlencode(list),
+                    urlencode(task)
+                ))
+            })
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -362,18 +358,19 @@ impl TasksClient {
     }
 
     /// Changes the fields of a task given in `patch`.
-    async fn patch(&self, token: &str, list: &str, task: &str, patch: Value) -> anyhow::Result<()> {
+    async fn patch(&self, list: &str, task: &str, patch: Value) -> anyhow::Result<()> {
         let response = self
-            .http
-            .patch(format!(
-                "{}/lists/{}/tasks/{}",
-                self.api_url,
-                urlencode(list),
-                urlencode(task)
-            ))
-            .bearer_auth(token)
-            .json(&patch)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .patch(format!(
+                        "{}/lists/{}/tasks/{}",
+                        self.api_url,
+                        urlencode(list),
+                        urlencode(task)
+                    ))
+                    .json(&patch)
+            })
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -385,17 +382,17 @@ impl TasksClient {
     }
 
     /// Deletes a task.
-    async fn delete(&self, token: &str, list: &str, task: &str) -> anyhow::Result<()> {
+    async fn delete(&self, list: &str, task: &str) -> anyhow::Result<()> {
         let response = self
-            .http
-            .delete(format!(
-                "{}/lists/{}/tasks/{}",
-                self.api_url,
-                urlencode(list),
-                urlencode(task)
-            ))
-            .bearer_auth(token)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http.delete(format!(
+                    "{}/lists/{}/tasks/{}",
+                    self.api_url,
+                    urlencode(list),
+                    urlencode(task)
+                ))
+            })
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -410,7 +407,6 @@ impl TasksClient {
     /// for `due` if given, returning its id.
     async fn insert(
         &self,
-        token: &str,
         list: &str,
         title: &str,
         notes: Option<&str>,
@@ -424,11 +420,12 @@ impl TasksClient {
             task["due"] = due_field(due).into();
         }
         let response = self
-            .http
-            .post(format!("{}/lists/{}/tasks", self.api_url, urlencode(list)))
-            .bearer_auth(token)
-            .json(&task)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .post(format!("{}/lists/{}/tasks", self.api_url, urlencode(list)))
+                    .json(&task)
+            })
             .await?;
         let status = response.status();
         let body: Value = response.json().await.unwrap_or_default();
@@ -444,34 +441,39 @@ impl TasksClient {
 
     /// Sets or, with `None`, removes a task's deadline. The REST API ignores
     /// changes to deadlines, but the MCP server's `update_task` makes them.
-    async fn set_deadline(
-        &self,
-        token: &str,
-        task: &str,
-        deadline: Option<NaiveDate>,
-    ) -> anyhow::Result<()> {
+    async fn set_deadline(&self, task: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
         let task = web_id(task)?;
-        let mcp = Mcp::connect(self.http.clone(), &self.mcp_url, token)
+        let arguments = &serde_json::json!({
+            "taskId": task,
+            "deadlineDate": deadline.map(|d| d.to_string()).unwrap_or_default(),
+            "timeZone": "UTC",
+        });
+        // A refused token is None, for `call_google` to try again.
+        self.accounts
+            .call_google(&self.account, |token| async move {
+                let mcp = match Mcp::connect(self.http.clone(), &self.mcp_url, &token).await {
+                    Ok(mcp) => mcp,
+                    Err(McpError::Rejected(_)) => return Ok(None),
+                    Err(error) => {
+                        return Err(anyhow!(error)
+                            .context("couldn't connect to the Google Tasks MCP server"));
+                    }
+                };
+                match mcp.call_tool("update_task", arguments.clone()).await {
+                    Ok(_) => Ok(Some(())),
+                    Err(McpError::Rejected(_)) => Ok(None),
+                    Err(error) => {
+                        Err(anyhow!(error).context("couldn't change the task's deadline"))
+                    }
+                }
+            })
             .await
-            .context("couldn't connect to the Google Tasks MCP server")?;
-        mcp.call_tool(
-            "update_task",
-            serde_json::json!({
-                "taskId": task,
-                "deadlineDate": deadline.map(|d| d.to_string()).unwrap_or_default(),
-                "timeZone": "UTC",
-            }),
-        )
-        .await
-        .context("couldn't change the task's deadline")?;
-        Ok(())
     }
 
-    async fn tasks(&self, token: &str, list: &str) -> anyhow::Result<Vec<Task>> {
+    async fn tasks(&self, list: &str) -> anyhow::Result<Vec<Task>> {
         let path = format!("/lists/{}/tasks", urlencode(list));
         let tasks: Vec<Task> = self
             .get_all(
-                token,
                 &path,
                 // Tasks assigned from a Doc or a Chat space are left out
                 // unless asked for.
@@ -520,21 +522,20 @@ impl GoogleTasksSource {
 
     async fn items(&self) -> anyhow::Result<Vec<SourceItem>> {
         let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
         let account = accounts::get_account(client.accounts.pool(), &client.account)
             .await?
             .ok_or_else(|| anyhow!("unknown account `{}`", client.account))?;
         let email = account.name.as_str();
         if self.list != ALL_LISTS {
-            let tasks = client.tasks(&token, &self.list).await?;
+            let tasks = client.tasks(&self.list).await?;
             return Ok(tasks
                 .into_iter()
                 .map(|t| t.into_item(email, &self.list, None))
                 .collect());
         }
         let mut items = Vec::new();
-        for list in client.lists(&token).await? {
-            let tasks = client.tasks(&token, &list.id).await?;
+        for list in client.lists().await? {
+            let tasks = client.tasks(&list.id).await?;
             items.extend(
                 tasks
                     .into_iter()
@@ -549,9 +550,7 @@ impl GoogleTasksSource {
         let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
-        let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
-        client.patch(&token, list, task, patch).await
+        self.client.patch(list, task, patch).await
     }
 
     /// Sets or, with `None`, removes the deadline of the task `item_id`, or
@@ -562,20 +561,14 @@ impl GoogleTasksSource {
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
-        if client
-            .task(&token, list, task)
-            .await?
-            .assignment_info
-            .is_some()
-        {
+        if client.task(list, task).await?.assignment_info.is_some() {
             // Unlike deadlines, the REST API changes due dates.
             let due = date.map(due_field);
             return client
-                .patch(&token, list, task, serde_json::json!({ "due": due }))
+                .patch(list, task, serde_json::json!({ "due": due }))
                 .await;
         }
-        client.set_deadline(&token, task, date).await
+        client.set_deadline(task, date).await
     }
 
     /// Sets or, with `None`, removes the day the task `item_id` is scheduled
@@ -586,18 +579,12 @@ impl GoogleTasksSource {
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
-        if client
-            .task(&token, list, task)
-            .await?
-            .assignment_info
-            .is_some()
-        {
+        if client.task(list, task).await?.assignment_info.is_some() {
             return Ok(false);
         }
         let due = date.map(due_field);
         client
-            .patch(&token, list, task, serde_json::json!({ "due": due }))
+            .patch(list, task, serde_json::json!({ "due": due }))
             .await?;
         Ok(true)
     }
@@ -612,15 +599,14 @@ impl GoogleTasksSource {
         scheduled: Option<NaiveDate>,
     ) -> anyhow::Result<()> {
         let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
         let list = if self.list == ALL_LISTS {
             DEFAULT_LIST
         } else {
             &self.list
         };
-        let task = client.insert(&token, list, title, notes, scheduled).await?;
+        let task = client.insert(list, title, notes, scheduled).await?;
         if deadline.is_some() {
-            client.set_deadline(&token, &task, deadline).await?;
+            client.set_deadline(&task, deadline).await?;
         }
         Ok(())
     }
@@ -635,9 +621,7 @@ impl GoogleTasksSource {
                 let (list, task) = item_id
                     .split_once('/')
                     .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
-                let client = &self.client;
-                let token = client.accounts.access_token(&client.account).await?;
-                client.delete(&token, list, task).await
+                self.client.delete(list, task).await
             }
             _ => Err(anyhow!("unknown action `{action}`")),
         }

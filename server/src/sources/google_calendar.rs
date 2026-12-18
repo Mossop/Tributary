@@ -105,10 +105,8 @@ pub fn source_type() -> SourceType {
                 return Ok(Vec::new());
             };
             let client = CalendarClient::new(&context, account.to_string())?;
-            let token = client.accounts.access_token(&client.account).await?;
-            let calendars: Vec<CalendarListEntry> = client
-                .get_all(&token, "/users/me/calendarList", &[])
-                .await?;
+            let calendars: Vec<CalendarListEntry> =
+                client.get_all("/users/me/calendarList", &[]).await?;
             Ok(calendars
                 .into_iter()
                 .map(|calendar| FieldOption {
@@ -417,16 +415,16 @@ impl CalendarClient {
 
     async fn get<T: DeserializeOwned>(
         &self,
-        token: &str,
         path: &str,
         query: &[(&str, &str)],
     ) -> anyhow::Result<T> {
         let response = self
-            .http
-            .get(format!("{}{path}", self.api_url))
-            .bearer_auth(token)
-            .query(query)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .get(format!("{}{path}", self.api_url))
+                    .query(query)
+            })
             .await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
@@ -445,20 +443,15 @@ impl CalendarClient {
             .context("unexpected response from Google Calendar")
     }
 
-    async fn patch(
-        &self,
-        token: &str,
-        path: &str,
-        query: &[(&str, &str)],
-        body: &Value,
-    ) -> anyhow::Result<()> {
+    async fn patch(&self, path: &str, query: &[(&str, &str)], body: &Value) -> anyhow::Result<()> {
         let response = self
-            .http
-            .patch(format!("{}{path}", self.api_url))
-            .bearer_auth(token)
-            .query(query)
-            .json(body)
-            .send()
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .patch(format!("{}{path}", self.api_url))
+                    .query(query)
+                    .json(body)
+            })
             .await?;
         let status = response.status();
         if !status.is_success() {
@@ -472,7 +465,6 @@ impl CalendarClient {
     /// Fetches every page of a list endpoint.
     async fn get_all<T: DeserializeOwned>(
         &self,
-        token: &str,
         path: &str,
         query: &[(&str, &str)],
     ) -> anyhow::Result<Vec<T>> {
@@ -483,7 +475,7 @@ impl CalendarClient {
             if let Some(page_token) = &page_token {
                 query.push(("pageToken", page_token));
             }
-            let page: Page<T> = self.get(token, path, &query).await?;
+            let page: Page<T> = self.get(path, &query).await?;
             items.extend(page.items);
             match page.next_page_token {
                 Some(next) => page_token = Some(next),
@@ -525,11 +517,11 @@ impl GoogleCalendarSource {
         })
     }
 
-    async fn palette(&self, token: &str) -> anyhow::Result<HashMap<String, String>> {
+    async fn palette(&self) -> anyhow::Result<HashMap<String, String>> {
         if let Some(palette) = self.palette.lock().unwrap().clone() {
             return Ok(palette);
         }
-        let colors: Colors = self.client.get(token, "/colors", &[]).await?;
+        let colors: Colors = self.client.get("/colors", &[]).await?;
         let palette: HashMap<String, String> = colors
             .event
             .into_iter()
@@ -541,15 +533,14 @@ impl GoogleCalendarSource {
 
     async fn events(&self) -> anyhow::Result<Vec<SourceEvent>> {
         let client = &self.client;
-        let token = client.accounts.access_token(&client.account).await?;
         let account = accounts::get_account(client.accounts.pool(), &client.account)
             .await?
             .ok_or_else(|| anyhow!("unknown account `{}`", client.account))?;
         let calendar = urlencode(&self.calendar);
         let entry: CalendarListEntry = client
-            .get(&token, &format!("/users/me/calendarList/{calendar}"), &[])
+            .get(&format!("/users/me/calendarList/{calendar}"), &[])
             .await?;
-        let palette = self.palette(&token).await?;
+        let palette = self.palette().await?;
         let now = Utc::now();
         let (from, to) = (
             rfc3339(now - Duration::days(1)),
@@ -557,7 +548,6 @@ impl GoogleCalendarSource {
         );
         let events: Vec<Event> = client
             .get_all(
-                &token,
                 &format!("/calendars/{calendar}/events"),
                 &[
                     ("singleEvents", "true"),
@@ -627,13 +617,9 @@ impl Source for GoogleCalendarSource {
             urlencode(&self.calendar),
             urlencode(event_id)
         );
-        async {
-            let token = client.accounts.access_token(&client.account).await?;
-            client
-                .patch(&token, &path, &[("sendUpdates", "all")], &body)
-                .await
-        }
-        .await
-        .map_err(|error| SourceError::Message(format!("{error:#}")))
+        client
+            .patch(&path, &[("sendUpdates", "all")], &body)
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 }

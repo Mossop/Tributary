@@ -627,6 +627,30 @@ async fn rejected_tokens_need_reconnecting() {
     assert_eq!(app.get("/api/accounts").await[0]["revoked"], true);
 }
 
+#[tokio::test]
+async fn refused_requests_dont_need_reconnecting() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    add_source(&app, &account, "saved").await;
+
+    // The gateway's policy doesn't allow this, but the token is fine.
+    gateway.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Blocked by policy"))
+        .mount(&gateway)
+        .await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["last_error"],
+        "Slack request failed: the MCP server refused the request (403 Forbidden: Blocked by policy)"
+    );
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+}
+
 /// The stored URL and modified time of a source's item.
 async fn url_and_modified(app: &TestApp, item: &str) -> (String, i64) {
     sqlx::query_as("SELECT url, modified FROM items WHERE item_id = ?1")

@@ -322,11 +322,15 @@ pub trait Source: Send + Sync {
    `github::source_type()`. Field kinds are:
    - `text`, `url` and `secret` (write-only) inputs.
    - `account`: a connected account of the field's `provider`. Optional ones
-     offer "No account". At fetch time get the account's token from the
-     `SourceContext`'s `accounts`: `access_token` for Google accounts
-     (declare the OAuth scopes the source needs with `with_scope`), `token`
-     for the others. When the service rejects a token, call
-     `accounts.mark_revoked` so the account shows as needing reconnecting.
+     offer "No account". At fetch time use the `SourceContext`'s
+     `accounts`. Send Google requests with `send_google` (or `call_google`
+     for other clients, such as MCP), which adds an access token, and on a
+     401 refreshes it and tries once more, marking the account revoked if
+     that's refused too (declare the OAuth scopes the source needs with
+     `with_scope`). Get the others' tokens with `token`, and when the
+     service says the token itself is bad (not a 403 or a refusal of one
+     request), call `accounts.mark_revoked` so the account shows as needing
+     reconnecting: its sources then stop fetching until it's reconnected.
    - `select`: a dropdown whose options come from the function given to
      `with_options`, which gets the rest of the config (e.g. the chosen
      account). See `google_tasks::source_type()`.

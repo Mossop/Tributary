@@ -819,6 +819,134 @@ async fn reports_failures_to_complete_tasks() {
         body["error"],
         "Google Tasks returned 403 Forbidden: Request had insufficient authentication scopes."
     );
+    // A 403 isn't about the token, so it's neither refreshed nor revoked.
+    assert_eq!(refreshes(&google).await, 1);
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+}
+
+/// How many times the access token was refreshed.
+async fn refreshes(google: &MockServer) -> usize {
+    google
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| String::from_utf8_lossy(&r.body).contains("grant_type=refresh_token"))
+        .count()
+}
+
+#[tokio::test]
+async fn refused_access_tokens_are_refreshed_and_tried_again() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    // The access token stops working before it expires, e.g. after the
+    // machine slept.
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/lists/inbox/tasks"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&google)
+        .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    assert_eq!(item_ids(&app).await, ["inbox/dDE", "inbox/t2"]);
+    assert_eq!(refreshes(&google).await, 2);
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+
+    // Changes too.
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&google)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(body_json(json!({ "status": "completed" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "dDE" })))
+        .expect(1)
+        .mount(&google)
+        .await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/items/{source}/inbox%2FdDE/actions/complete"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(refreshes(&google).await, 3);
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
+}
+
+#[tokio::test]
+async fn access_tokens_refused_after_refreshing_ask_for_reconnecting() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/lists/inbox/tasks"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&google)
+        .await;
+
+    add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["last_error"],
+        "Google account me@example.com needs reconnecting in settings"
+    );
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], true);
+
+    // Later fetches don't refresh again, as that would only fail too.
+    app.refresh("default").await;
+    assert_eq!(refreshes(&google).await, 2);
+}
+
+#[tokio::test]
+async fn deadlines_are_tried_again_when_the_mcp_server_refuses_the_token() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_tasks(&google).await;
+    mock_task(&google, false).await;
+    Mock::given(method("POST"))
+        .and(path("/tasksmcp"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&google)
+        .await;
+    mock_update_task(
+        &google,
+        json!({ "taskId": "t1", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+    )
+    .await;
+
+    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
+    app.refresh("default").await;
+    let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-03-04" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(refreshes(&google).await, 2);
+    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
 }
 
 #[tokio::test]

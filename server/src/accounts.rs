@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
+use chrono::{DateTime, Utc};
+use reqwest::StatusCode;
 use serde::Serialize;
 use sqlx::SqlitePool;
 use tokio::time::Instant;
@@ -124,7 +126,9 @@ pub async fn delete_account(pool: &SqlitePool, id: &str) -> sqlx::Result<()> {
 
 struct AccessToken {
     token: String,
-    expires: Instant,
+    /// Wall-clock time, as a monotonic clock stops while the machine sleeps
+    /// and the token would seem good long after it expired.
+    expires: DateTime<Utc>,
 }
 
 /// Connected accounts: hands out access tokens to sources and tracks connect
@@ -240,10 +244,35 @@ impl Accounts {
         Ok((account, token))
     }
 
+    /// Forgets the account's cached access token if it's still `token`,
+    /// keeping any revocation. Another request may have replaced it already.
+    fn forget_access_token(&self, account_id: &str, token: &str) {
+        let mut tokens = self.tokens.lock().unwrap();
+        if tokens.get(account_id).is_some_and(|t| t.token == token) {
+            tokens.remove(account_id);
+        }
+    }
+
+    /// The error for a Google account that must be connected again.
+    async fn google_needs_reconnecting(&self, account_id: &str) -> anyhow::Error {
+        match get_account(&self.pool, account_id).await {
+            Ok(Some(account)) => anyhow!(
+                "Google account {} needs reconnecting in settings",
+                account.name
+            ),
+            Ok(None) => anyhow!("the account was removed"),
+            Err(error) => error.into(),
+        }
+    }
+
     /// A Google access token for the account, refreshed if needed.
     pub async fn access_token(&self, account_id: &str) -> anyhow::Result<String> {
+        // Refreshing would only fail again.
+        if self.is_revoked(account_id) {
+            return Err(self.google_needs_reconnecting(account_id).await);
+        }
         if let Some(token) = self.tokens.lock().unwrap().get(account_id)
-            && token.expires > Instant::now()
+            && token.expires > Utc::now()
         {
             return Ok(token.token.clone());
         }
@@ -275,7 +304,7 @@ impl Accounts {
             }
         };
 
-        let expires = Instant::now() + tokens.expires_in().saturating_sub(EXPIRY_MARGIN);
+        let expires = Utc::now() + tokens.expires_in().saturating_sub(EXPIRY_MARGIN);
         self.tokens.lock().unwrap().insert(
             account_id.to_string(),
             AccessToken {
@@ -285,11 +314,56 @@ impl Accounts {
         );
         Ok(tokens.access_token)
     }
+
+    /// Calls a Google API with the account's access token. `call` returns
+    /// None when Google answered 401. Then the token may have expired early
+    /// or been revoked, so it's called once more with a new one, and if that
+    /// is refused too the account is marked revoked.
+    pub async fn call_google<T, F, Fut>(&self, account_id: &str, call: F) -> anyhow::Result<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = anyhow::Result<Option<T>>>,
+    {
+        let token = self.access_token(account_id).await?;
+        if let Some(result) = call(token.clone()).await? {
+            return Ok(result);
+        }
+        self.forget_access_token(account_id, &token);
+        let token = self.access_token(account_id).await?;
+        if let Some(result) = call(token).await? {
+            return Ok(result);
+        }
+        self.mark_revoked(account_id);
+        Err(self.google_needs_reconnecting(account_id).await)
+    }
+
+    /// Sends the request `request` builds to a Google API with the account's
+    /// access token, as [`Self::call_google`] does. Other unsuccessful
+    /// responses are returned as they are.
+    pub async fn send_google(
+        &self,
+        account_id: &str,
+        request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::Response> {
+        self.call_google(account_id, |token| {
+            let request = request().bearer_auth(token);
+            async move {
+                let response = request.send().await?;
+                Ok((response.status() != StatusCode::UNAUTHORIZED).then_some(response))
+            }
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use chrono::TimeDelta;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
+    use crate::config::GoogleConfig;
     use crate::db;
 
     fn google<'a>(subject: &'a str, name: &'a str, secret: &'a str) -> NewAccount<'a> {
@@ -370,5 +444,109 @@ mod tests {
         let state = accounts.begin_connect("http://dash.test/back", "/settings");
         tokio::time::advance(STATE_LIFETIME + Duration::from_secs(1)).await;
         assert_eq!(accounts.finish_connect(&state), None);
+    }
+
+    /// Accounts with Google's token endpoint on `server` and one Google
+    /// account, whose refresh token is `refresh-me`.
+    async fn google_accounts(server: &MockServer) -> (Accounts, String) {
+        let config: GoogleConfig = serde_json::from_value(serde_json::json!({
+            "client_id": "id",
+            "client_secret": "secret",
+            "token_url": format!("{}/token", server.uri()),
+        }))
+        .unwrap();
+        let pool = db::connect_in_memory().await.unwrap();
+        let id = save_account(&pool, &google("sub", "me@example.com", "refresh-me"))
+            .await
+            .unwrap();
+        let accounts = Accounts::new(
+            pool,
+            Some(GoogleClient::new(config, None)),
+            crate::events::channel(),
+        );
+        (accounts, id)
+    }
+
+    /// Mocks refreshing to the access token `token`, `times` times.
+    async fn mock_refresh(server: &MockServer, token: &str, times: u64) {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("refresh_token=refresh-me"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": token,
+                "expires_in": 3600,
+            })))
+            .expect(times)
+            .mount(server)
+            .await;
+    }
+
+    fn cache(accounts: &Accounts, id: &str, token: &str, expires: DateTime<Utc>) {
+        accounts.tokens.lock().unwrap().insert(
+            id.to_string(),
+            AccessToken {
+                token: token.to_string(),
+                expires,
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn refreshes_access_tokens_past_their_expiry() {
+        let server = MockServer::start().await;
+        let (accounts, id) = google_accounts(&server).await;
+        mock_refresh(&server, "new", 1).await;
+
+        cache(
+            &accounts,
+            &id,
+            "cached",
+            Utc::now() + TimeDelta::minutes(30),
+        );
+        assert_eq!(accounts.access_token(&id).await.unwrap(), "cached");
+
+        // By the wall clock, which goes on while the machine sleeps.
+        cache(&accounts, &id, "cached", Utc::now() - TimeDelta::seconds(1));
+        assert_eq!(accounts.access_token(&id).await.unwrap(), "new");
+        assert_eq!(accounts.access_token(&id).await.unwrap(), "new");
+    }
+
+    #[tokio::test]
+    async fn revoked_accounts_are_not_refreshed_until_reconnected() {
+        let server = MockServer::start().await;
+        let (accounts, id) = google_accounts(&server).await;
+        // Only once reconnected.
+        mock_refresh(&server, "new", 1).await;
+
+        accounts.mark_revoked(&id);
+        let error = accounts.access_token(&id).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Google account me@example.com needs reconnecting in settings"
+        );
+
+        accounts.forget(&id);
+        assert_eq!(accounts.access_token(&id).await.unwrap(), "new");
+    }
+
+    #[tokio::test]
+    async fn forgetting_an_access_token_keeps_the_revocation() {
+        let server = MockServer::start().await;
+        let (accounts, id) = google_accounts(&server).await;
+        cache(
+            &accounts,
+            &id,
+            "cached",
+            Utc::now() + TimeDelta::minutes(30),
+        );
+        accounts.mark_revoked(&id);
+
+        // Not a token that was already replaced.
+        accounts.forget_access_token(&id, "older");
+        assert!(accounts.tokens.lock().unwrap().contains_key(&id));
+
+        accounts.forget_access_token(&id, "cached");
+        assert!(!accounts.tokens.lock().unwrap().contains_key(&id));
+        assert!(accounts.is_revoked(&id));
     }
 }

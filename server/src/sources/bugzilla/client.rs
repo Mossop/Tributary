@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use reqwest::StatusCode;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -84,7 +83,8 @@ impl Bugzilla {
         // `error` is `true` or `1`.
         let failed = body["error"] == true || body["error"] == 1;
         if failed || !status.is_success() {
-            if body["code"] == INVALID_KEY || status == StatusCode::UNAUTHORIZED {
+            // Not every 401: one also means a bug the user can't see.
+            if body["code"] == INVALID_KEY {
                 return Err(BugzillaError::Rejected);
             }
             let message = body["message"].as_str().unwrap_or_default();

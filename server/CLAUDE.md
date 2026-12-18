@@ -61,6 +61,8 @@ source contract and how the tests are set up.
   `errors`; those withheld for SAML SSO have `extensions.saml_failure`
   (and `type: FORBIDDEN`), and are the only errors tolerated, by the
   owner's choice: others fail the fetch.
+- **Google**: APIs answer 403 for a missing scope, a disabled API or rate
+  limiting, so only a 401 is taken to mean the access token is bad.
 - **Google Tasks**: a task's `deadline` is returned by the REST API but
   missing from its published schema, and REST silently ignores writes to
   it, so `set_due` goes through the Tasks MCP server with the same access
@@ -88,7 +90,12 @@ source contract and how the tests are set up.
   empty list would drop every item without a sign. Slack never deletes
   completed to-dos, so only `pending` and `snoozed` are listed (a cursor
   is only valid for its status). Its pages can be short or even empty and
-  still have a next page.
+  still have a next page. Gateways answer 403 when their policy blocks a
+  tool or workspace, with a token that's fine, so only a 401 asks for
+  reconnecting.
+- **Bugzilla**: answers 401 for more than a bad API key, e.g. code 102 for
+  a bug the user isn't allowed to see (a security bug whose access
+  changed), so only code 306 asks for reconnecting.
 - **Treeherder**: refuses library default user agents with a 403, hence
   `User-Agent: tributary`. The module is `treeherder.rs` because `try` is
   a keyword.

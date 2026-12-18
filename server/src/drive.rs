@@ -162,16 +162,16 @@ impl Drive {
 
     /// The file `id` if `account` can see it.
     async fn file_for(&self, account: &Account, id: &str) -> anyhow::Result<Option<File>> {
-        let token = self.accounts.access_token(&account.id).await?;
         let response = self
-            .http
-            .get(format!("{}/files/{id}", self.api_url))
-            .bearer_auth(token)
-            .query(&[
-                ("fields", "name,webViewLink,iconLink"),
-                ("supportsAllDrives", "true"),
-            ])
-            .send()
+            .accounts
+            .send_google(&account.id, || {
+                self.http
+                    .get(format!("{}/files/{id}", self.api_url))
+                    .query(&[
+                        ("fields", "name,webViewLink,iconLink"),
+                        ("supportsAllDrives", "true"),
+                    ])
+            })
             .await?;
         let status = response.status();
         // Drive says files the account can't see don't exist.
