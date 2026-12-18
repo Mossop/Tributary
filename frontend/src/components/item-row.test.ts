@@ -264,6 +264,9 @@ describe("item-row", () => {
     expect(linked.querySelector("img")!.getAttribute("src")).toBe(
       "https://example.com/phab.ico",
     );
+    expect(linked.querySelector("img")!.getAttribute("referrerpolicy")).toBe(
+      "no-referrer",
+    );
     expect(symbol.querySelector("wa-icon")!.getAttribute("name")).toBe("home");
     expect(plain.querySelector("img, wa-icon")).toBeNull();
     let link = references.querySelector("a")!;
@@ -539,6 +542,11 @@ describe("item-row", () => {
         .shadowRoot!.querySelector(".heading img.title-icon")!
         .getAttribute("src"),
     ).toBe("https://github.com/favicon.ico");
+    expect(
+      row
+        .shadowRoot!.querySelector(".heading img.title-icon")!
+        .getAttribute("referrerpolicy"),
+    ).toBe("no-referrer");
 
     row = await render({ item: makeItem({ icon: "symbol:mail" }) });
     expect(row.shadowRoot!.querySelector("img")).toBeNull();

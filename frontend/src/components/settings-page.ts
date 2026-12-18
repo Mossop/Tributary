@@ -100,6 +100,7 @@ function renderIcon(icon: string, slot?: string) {
         slot=${slot ?? nothing}
         src=${parsed.url}
         alt=""
+        referrerpolicy="no-referrer"
       />`;
 }
 

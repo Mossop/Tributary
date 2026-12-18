@@ -850,6 +850,7 @@ export class AppShell extends LitElement {
                       class="source-icon"
                       src=${icon.url}
                       alt=""
+                      referrerpolicy="no-referrer"
                     />`
             }
             ${source.name}

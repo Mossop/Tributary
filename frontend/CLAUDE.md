@@ -23,7 +23,9 @@ the tests are set up.
   the menu and take its Escape. `tooltips.ts` has the show delays.
 - Ask before an action with `confirm-dialog`, not `window.confirm`.
 - Icons from the server are `symbol:<name>` for a Material Symbol, else a
-  URL (`parseIcon`).
+  URL (`parseIcon`). An `<img>` for one has `referrerpolicy="no-referrer"`:
+  the URL can be any site's (a web link's favicon), which shouldn't learn
+  where the dashboard is.
 
 ## Traps
 

@@ -118,7 +118,12 @@ export function renderItemIcon(
   if ("symbol" in parsed) {
     return html`<wa-icon class=${className} name=${parsed.symbol}></wa-icon>`;
   }
-  return html`<img class=${className} src=${parsed.url} alt="" />`;
+  return html`<img
+    class=${className}
+    src=${parsed.url}
+    alt=""
+    referrerpolicy="no-referrer"
+  />`;
 }
 
 /** An item kind's icon in its colour, in an element with `className`. */
@@ -143,7 +148,12 @@ export function renderQuickAction(
   let content =
     "symbol" in icon
       ? html`<wa-icon name=${icon.symbol} label=${action.label}></wa-icon>`
-      : html`<img class="icon" src=${icon.url} alt=${action.label} />`;
+      : html`<img
+          class="icon"
+          src=${icon.url}
+          alt=${action.label}
+          referrerpolicy="no-referrer"
+        />`;
   let tooltip = html`<wa-tooltip
     trigger="hover"
     for=${id}
@@ -216,6 +226,7 @@ export function renderReferenceIcon(
     slot=${slot ?? nothing}
     src=${url}
     alt=""
+    referrerpolicy="no-referrer"
     @error=${() => {
       failedIcons.add(url);
       onFailed();

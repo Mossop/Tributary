@@ -618,6 +618,11 @@ collapsed.
 The buttons above the list show or hide each kind of item (shift or middle
 click one to show only that kind); each context remembers its choice.
 
+A row's links to what its item is about each have an icon. For a link to a
+website Tributary doesn't know, that's the site's own (`/favicon.ico`),
+which your browser asks the site for, so the site sees a request from your
+browser; it isn't told the dashboard's address (no `Referer` is sent).
+
 ### Dates
 
 Each row ends with a scheduled date badge and a due date badge, quiet with
