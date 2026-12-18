@@ -25,6 +25,8 @@ export interface SourceStatus {
   last_attempt: string | null;
   last_success: string | null;
   last_error: string | null;
+  /** What the last successful fetch knowingly left out, and why. */
+  warning: string | null;
 }
 
 export interface Source {

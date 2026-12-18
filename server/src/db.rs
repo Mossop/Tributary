@@ -693,13 +693,15 @@ fn shown<'a>(text: &'a SummarizableString, stored: Option<(&'a str, bool)>) -> &
 }
 
 /// Replaces all stored items for a source, groups them again with the
-/// other sources' of its context and records a successful fetch. `defaulted` holds the ids
-/// of items whose due date is the source's default.
+/// other sources' of its context and records a successful fetch with its
+/// `warning`. `defaulted` holds the ids of items whose due date is the
+/// source's default.
 pub async fn replace_items(
     pool: &SqlitePool,
     source_id: &str,
     items: &[SourceItem],
     defaulted: &HashSet<String>,
+    warning: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -826,43 +828,49 @@ pub async fn replace_items(
         }
     }
     log_date_changes(source_id, &before, &group_dates(&mut tx).await?);
-    save_success(&mut *tx, source_id, now).await?;
+    save_success(&mut *tx, source_id, warning, now).await?;
     tx.commit().await
 }
 
 /// Records a successful fetch whose results needn't be stored, as they're
-/// what was stored before.
+/// what was stored before, with its `warning`.
 pub async fn record_success(
     pool: &SqlitePool,
     source_id: &str,
+    warning: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    save_success(pool, source_id, now).await
+    save_success(pool, source_id, warning, now).await
 }
 
+/// Clears the error and replaces the warning.
 async fn save_success<'e>(
     executor: impl sqlx::SqliteExecutor<'e>,
     source_id: &str,
+    warning: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     sqlx::query(
         r#"
-        INSERT INTO source_status (source_id, last_attempt, last_success, last_error)
-        VALUES (?1, ?2, ?2, NULL)
+        INSERT INTO source_status (source_id, last_attempt, last_success, last_error, warning)
+        VALUES (?1, ?2, ?2, NULL, ?3)
         ON CONFLICT (source_id) DO UPDATE SET
             last_attempt = excluded.last_attempt,
             last_success = excluded.last_success,
-            last_error = NULL
+            last_error = NULL,
+            warning = excluded.warning
         "#,
     )
     .bind(source_id)
     .bind(to_ms(now))
+    .bind(warning)
     .execute(executor)
     .await?;
     Ok(())
 }
 
-/// Records a failed fetch. Previously fetched items are kept.
+/// Records a failed fetch. Previously fetched items, and the last successful
+/// fetch's warning, are kept.
 pub async fn record_failure(
     pool: &SqlitePool,
     source_id: &str,
@@ -891,6 +899,8 @@ pub struct SourceStatus {
     pub last_attempt: Option<DateTime<Utc>>,
     pub last_success: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+    /// What the last successful fetch knowingly left out, and why.
+    pub warning: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -899,11 +909,12 @@ struct SourceStatusRow {
     last_attempt: Option<i64>,
     last_success: Option<i64>,
     last_error: Option<String>,
+    warning: Option<String>,
 }
 
 pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, SourceStatus>> {
     let rows: Vec<SourceStatusRow> = sqlx::query_as(
-        "SELECT source_id, last_attempt, last_success, last_error FROM source_status",
+        "SELECT source_id, last_attempt, last_success, last_error, warning FROM source_status",
     )
     .fetch_all(pool)
     .await?;
@@ -916,6 +927,7 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
                     last_attempt: row.last_attempt.map(from_ms),
                     last_success: row.last_success.map(from_ms),
                     last_error: row.last_error,
+                    warning: row.warning,
                 },
             )
         })
@@ -1134,7 +1146,7 @@ mod tests {
                     let items: Vec<SourceItem> = (0..10)
                         .map(|n| item(&format!("{source}{round}-{n}"), 1, Some(2)))
                         .collect();
-                    replace_items(&pool, source, &items, &HashSet::new(), time(1))
+                    replace_items(&pool, source, &items, &HashSet::new(), None, time(1))
                         .await
                         .unwrap();
                 }
@@ -1165,6 +1177,7 @@ mod tests {
             "a",
             &[with_action, item("2", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1194,6 +1207,7 @@ mod tests {
                 item("overdue", 3, Some(12)),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1206,6 +1220,7 @@ mod tests {
                 item("long-overdue", 9, Some(5)),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1229,12 +1244,26 @@ mod tests {
     #[tokio::test]
     async fn filters_by_source() {
         let pool = pool().await;
-        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
-            .await
-            .unwrap();
-        replace_items(&pool, "b", &[item("2", 1, None)], &HashSet::new(), time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[item("1", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
+        replace_items(
+            &pool,
+            "b",
+            &[item("2", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&pool, &["b"], Filter::Active, 1).await, ["b/2"]);
         assert!(ids(&pool, &[], Filter::Active, 1).await.is_empty());
     }
@@ -1251,6 +1280,7 @@ mod tests {
             "a",
             &[described("Assigned", None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1260,6 +1290,7 @@ mod tests {
             "b",
             &[described("Needinfo", Some(10)), item("other", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1293,6 +1324,7 @@ mod tests {
             "a",
             &[item("1", 1, Some(10)), item("2", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1336,6 +1368,7 @@ mod tests {
                 scheduled("neither", None, None),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1383,9 +1416,16 @@ mod tests {
     #[tokio::test]
     async fn sets_and_clears_scheduled_overrides() {
         let pool = pool().await;
-        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[item("1", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
         let one = group(&pool, "1").await;
         let scheduled = async || {
             list_groups(&pool, &["a"], Filter::Active, time(1))
@@ -1411,9 +1451,16 @@ mod tests {
     #[tokio::test]
     async fn snoozing_keeps_the_scheduled_date() {
         let pool = pool().await;
-        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[item("1", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
         let one = group(&pool, "1").await;
         set_scheduled_override(&pool, one, Some(date(1)))
             .await
@@ -1589,7 +1636,7 @@ mod tests {
         ] {
             sqlx::query(query).execute(&pool).await.unwrap();
         }
-        migrator.run(&pool).await.unwrap();
+        migrator.run_to(32, &pool).await.unwrap();
         let sources: (String, String, String, String, String) = sqlx::query_as(
             "SELECT (SELECT group_concat(source_id) FROM items),
                     (SELECT group_concat(source_id) FROM agenda_events),
@@ -1641,6 +1688,7 @@ mod tests {
             "a",
             &[item("1", 1, None), item("2", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1683,9 +1731,16 @@ mod tests {
     #[tokio::test]
     async fn snooze_forever_and_unsnooze() {
         let pool = pool().await;
-        replace_items(&pool, "a", &[item("1", 1, None)], &HashSet::new(), time(1))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "a",
+            &[item("1", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
         let one = group(&pool, "1").await;
         set_snooze(&pool, one, None).await.unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 30).await.is_empty());
@@ -1710,7 +1765,7 @@ mod tests {
         let replace = |items: Vec<SourceItem>| {
             let pool = pool.clone();
             async move {
-                replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+                replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
                     .await
                     .unwrap();
             }
@@ -1761,6 +1816,7 @@ mod tests {
             "a",
             &[item("1", 1, None), item("2", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1778,6 +1834,7 @@ mod tests {
             "a",
             &[item("1", 2, None), updated, item("3", 1, None)],
             &HashSet::new(),
+            None,
             time(2),
         )
         .await
@@ -1793,7 +1850,7 @@ mod tests {
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 2).await, ["a/1"]);
 
         // Groups go with their items.
-        replace_items(&pool, "a", &[], &HashSet::new(), time(3))
+        replace_items(&pool, "a", &[], &HashSet::new(), None, time(3))
             .await
             .unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 3).await.is_empty());
@@ -1828,6 +1885,7 @@ mod tests {
                 bug,
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1838,6 +1896,7 @@ mod tests {
             "b",
             &[referring("task", 9, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1881,6 +1940,7 @@ mod tests {
             "a",
             &[referring("bug", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1894,6 +1954,7 @@ mod tests {
             "b",
             &[referring("patch", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(2),
         )
         .await
@@ -1916,7 +1977,7 @@ mod tests {
     async fn new_items_wake_a_snoozed_group() {
         let pool = pool().await;
         let fetch = async |items: &[SourceItem], now: u32| {
-            replace_items(&pool, "a", items, &HashSet::new(), time(now))
+            replace_items(&pool, "a", items, &HashSet::new(), None, time(now))
                 .await
                 .unwrap();
         };
@@ -1962,6 +2023,7 @@ mod tests {
                 referring("two", 1, None, &[2]),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1973,6 +2035,7 @@ mod tests {
             "b",
             &[referring("patch", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -1989,6 +2052,7 @@ mod tests {
             "b",
             &[referring("patch", 1, None, &[1, 2])],
             &HashSet::new(),
+            None,
             time(2),
         )
         .await
@@ -2022,6 +2086,7 @@ mod tests {
                 referring("two", 1, None, &[2]),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2037,6 +2102,7 @@ mod tests {
             "b",
             &[referring("patch", 1, None, &[1, 2])],
             &HashSet::new(),
+            None,
             time(2),
         )
         .await
@@ -2068,14 +2134,14 @@ mod tests {
                 referring("patch", 1, None, patch),
             ]
         };
-        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), None, time(1))
             .await
             .unwrap();
         let id = group(&pool, "one").await;
         set_snooze(&pool, id, None).await.unwrap();
 
         // The patch no longer names bug 2: the larger part keeps the group.
-        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), time(2))
+        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), None, time(2))
             .await
             .unwrap();
         assert_eq!(group(&pool, "two").await, id);
@@ -2095,7 +2161,7 @@ mod tests {
             item("two", 2, None),
             item("three", 3, None),
         ];
-        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
             .await
             .unwrap();
         let (one, two, three) = (
@@ -2115,7 +2181,7 @@ mod tests {
         );
 
         // A refetch keeps them together.
-        replace_items(&pool, "a", &items, &HashSet::new(), time(2))
+        replace_items(&pool, "a", &items, &HashSet::new(), None, time(2))
             .await
             .unwrap();
         assert_eq!(group(&pool, "three").await, joined);
@@ -2141,7 +2207,7 @@ mod tests {
         );
 
         // An item that's no longer fetched loses its links.
-        replace_items(&pool, "a", &items[..2], &HashSet::new(), time(3))
+        replace_items(&pool, "a", &items[..2], &HashSet::new(), None, time(3))
             .await
             .unwrap();
         assert!(group(&pool, "one").await != group(&pool, "two").await);
@@ -2159,7 +2225,7 @@ mod tests {
             item("rest", 1, None),
             item("other", 1, None),
         ];
-        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
             .await
             .unwrap();
         let today = group(&pool, "today").await;
@@ -2202,7 +2268,7 @@ mod tests {
             item("two", 1, None),
             item("three", 1, None),
         ];
-        replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
             .await
             .unwrap();
         let title = async |id: &str| {
@@ -2262,7 +2328,7 @@ mod tests {
                 item("solo", 1, None),
             ]
         };
-        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), None, time(1))
             .await
             .unwrap();
         let id = group(&pool, "one").await;
@@ -2279,7 +2345,7 @@ mod tests {
 
         // The part that keeps the group keeps its title; the other keeps
         // its dates but not the title.
-        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), time(1))
+        replace_items(&pool, "a", &items(&[1]), &HashSet::new(), None, time(1))
             .await
             .unwrap();
         assert_eq!(group(&pool, "two").await, id);
@@ -2321,7 +2387,7 @@ mod tests {
             .iter()
             .map(|(id, due)| referring(id, 1, *due, &[1]))
             .collect();
-        replace_items(pool, "a", &items, &HashSet::new(), time(1))
+        replace_items(pool, "a", &items, &HashSet::new(), None, time(1))
             .await
             .unwrap();
     }
@@ -2418,7 +2484,7 @@ mod tests {
             } else {
                 HashSet::new()
             };
-            replace_items(&pool, "a", &items, &defaulted, time(1))
+            replace_items(&pool, "a", &items, &defaulted, None, time(1))
                 .await
                 .unwrap();
         };
@@ -2520,7 +2586,7 @@ mod tests {
                         ..item
                     })
                     .collect();
-                replace_items(&pool, "a", &items, &HashSet::new(), time(1))
+                replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
                     .await
                     .unwrap();
             }
@@ -2566,6 +2632,7 @@ mod tests {
                 referring("two", 1, Some(5), &[2]),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2576,9 +2643,16 @@ mod tests {
         // Merged by a patch for both bugs: the override is kept, as is
         // "one"'s mark, and "two" counts.
         let patch = |bugs: &[u32]| referring("patch", 1, None, bugs);
-        replace_items(&pool, "b", &[patch(&[1, 2])], &HashSet::new(), time(2))
-            .await
-            .unwrap();
+        replace_items(
+            &pool,
+            "b",
+            &[patch(&[1, 2])],
+            &HashSet::new(),
+            None,
+            time(2),
+        )
+        .await
+        .unwrap();
         assert_eq!(group(&pool, "two").await, group(&pool, "one").await);
         assert_eq!(group_of(&pool, "one").await.due, Some(date(5)));
         assert_eq!(
@@ -2591,7 +2665,7 @@ mod tests {
         );
 
         // Split again: "one" keeps its mark in its group with the override.
-        replace_items(&pool, "b", &[patch(&[1])], &HashSet::new(), time(3))
+        replace_items(&pool, "b", &[patch(&[1])], &HashSet::new(), None, time(3))
             .await
             .unwrap();
         assert_eq!(group_of(&pool, "one").await.due, Some(date(20)));
@@ -2606,6 +2680,7 @@ mod tests {
             "a",
             &[scheduled("a", None, Some(3)), scheduled("b", None, Some(5))],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2671,6 +2746,7 @@ mod tests {
                 source,
                 &[item("bug", 1, None)],
                 &HashSet::new(),
+                None,
                 time(1),
             )
             .await
@@ -2727,6 +2803,7 @@ mod tests {
             "a",
             &[referring("bug", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2736,6 +2813,7 @@ mod tests {
             "b",
             &[referring("patch", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2745,6 +2823,7 @@ mod tests {
             "x",
             &[referring("task", 1, None, &[1])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2787,6 +2866,7 @@ mod tests {
                 referring("two", 1, None, &[2]),
             ],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2796,6 +2876,7 @@ mod tests {
             "x",
             &[referring("three", 1, None, &[2])],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -2852,6 +2933,7 @@ mod tests {
                 source,
                 &[referring(id, 1, None, &[1])],
                 &HashSet::new(),
+                None,
                 time(1),
             )
             .await
@@ -3114,6 +3196,7 @@ mod tests {
             "a",
             &[one.clone(), two.clone()],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -3129,6 +3212,7 @@ mod tests {
             "a",
             std::slice::from_ref(&kept),
             &HashSet::new(),
+            None,
             time(2),
         )
         .await
@@ -3139,6 +3223,7 @@ mod tests {
             "a",
             &[kept, item("three", 3, None)],
             &HashSet::new(),
+            None,
             time(3),
         )
         .await
@@ -3154,6 +3239,7 @@ mod tests {
             "a",
             &[item("one", 1, None)],
             &HashSet::new(),
+            None,
             time(1),
         )
         .await
@@ -3202,7 +3288,7 @@ mod tests {
         assert_eq!(status.last_success, None);
         assert_eq!(status.last_error.as_deref(), Some("boom"));
 
-        replace_items(&pool, "a", &[], &HashSet::new(), time(2))
+        replace_items(&pool, "a", &[], &HashSet::new(), None, time(2))
             .await
             .unwrap();
         let status = &source_statuses(&pool).await.unwrap()["a"];
@@ -3215,10 +3301,41 @@ mod tests {
         assert_eq!(status.last_success, Some(time(2)));
         assert_eq!(status.last_error.as_deref(), Some("again"));
 
-        record_success(&pool, "a", time(4)).await.unwrap();
+        record_success(&pool, "a", None, time(4)).await.unwrap();
         let status = &source_statuses(&pool).await.unwrap()["a"];
         assert_eq!(status.last_attempt, Some(time(4)));
         assert_eq!(status.last_success, Some(time(4)));
         assert_eq!(status.last_error, None);
+    }
+
+    #[tokio::test]
+    async fn successes_replace_warnings_and_failures_keep_them() {
+        let pool = pool().await;
+        async fn warning(pool: &SqlitePool) -> Option<String> {
+            source_statuses(pool).await.unwrap()["a"].warning.clone()
+        }
+        replace_items(&pool, "a", &[], &HashSet::new(), Some("hidden"), time(1))
+            .await
+            .unwrap();
+        assert_eq!(warning(&pool).await.as_deref(), Some("hidden"));
+
+        record_failure(&pool, "a", "boom", time(2)).await.unwrap();
+        assert_eq!(warning(&pool).await.as_deref(), Some("hidden"));
+
+        record_success(&pool, "a", Some("still hidden"), time(3))
+            .await
+            .unwrap();
+        assert_eq!(warning(&pool).await.as_deref(), Some("still hidden"));
+
+        record_success(&pool, "a", None, time(4)).await.unwrap();
+        assert_eq!(warning(&pool).await, None);
+
+        replace_items(&pool, "a", &[], &HashSet::new(), Some("hidden"), time(5))
+            .await
+            .unwrap();
+        replace_items(&pool, "a", &[], &HashSet::new(), None, time(6))
+            .await
+            .unwrap();
+        assert_eq!(warning(&pool).await, None);
     }
 }

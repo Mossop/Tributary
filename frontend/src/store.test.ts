@@ -622,7 +622,12 @@ describe("Store", () => {
       type: "google-tasks",
       context,
       config: { account: "a1" },
-      status: { last_attempt: null, last_success: null, last_error: error },
+      status: {
+        last_attempt: null,
+        last_success: null,
+        last_error: error,
+        warning: null,
+      },
     });
   }
 
@@ -655,13 +660,39 @@ describe("Store", () => {
     let failing = makeSource({
       id: "other",
       context: "home",
-      status: { last_attempt: null, last_success: null, last_error: "403" },
+      status: {
+        last_attempt: null,
+        last_success: null,
+        last_error: "403",
+        warning: null,
+      },
     });
     routes({ "GET /api/sources": [makeSource(), failing] });
     await store.loadSettings();
     expect(store.settingsAttention()).toBeNull();
 
     routes({ "GET /api/sources": [{ ...failing, context: "work" }] });
+    await store.loadSettings();
+    expect(store.settingsAttention()).toBe("A source couldn't update");
+  });
+
+  it("flags the current context's sources that left out results", async () => {
+    let status = {
+      last_attempt: null,
+      last_success: null,
+      last_error: null,
+      warning: "Some results are hidden",
+    };
+    routes({ "GET /api/sources": [makeSource({ status })] });
+    await store.start(work);
+    expect(store.settingsAttention()).toBe("A source left out some results");
+
+    // The error is what matters when it has both.
+    routes({
+      "GET /api/sources": [
+        makeSource({ status: { ...status, last_error: "403" } }),
+      ],
+    });
     await store.loadSettings();
     expect(store.settingsAttention()).toBe("A source couldn't update");
   });

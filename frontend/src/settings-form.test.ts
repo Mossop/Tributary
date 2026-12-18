@@ -355,6 +355,7 @@ describe("accounts", () => {
       last_attempt: null,
       last_success: null,
       last_error: "Failed",
+      warning: null,
     };
     let failing = makeSource({
       type: "google-tasks",

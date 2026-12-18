@@ -67,6 +67,21 @@ async fn last_error(app: &TestApp) -> Value {
     app.get("/api/sources").await[0]["status"]["last_error"].clone()
 }
 
+/// The ids of the default context's items.
+async fn item_ids(app: &TestApp) -> Vec<String> {
+    let items = app.items("default").await;
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn warning(app: &TestApp) -> Value {
+    app.get("/api/sources").await[0]["status"]["warning"].clone()
+}
+
 /// A search result for pull request `number` in `owner/repo`.
 fn pr(number: u64, updated_at: &str) -> Value {
     json!({
@@ -410,32 +425,117 @@ async fn reports_http_errors() {
     );
 }
 
+const SSO_MESSAGE: &str = "Resource protected by organization SAML enforcement. You must \
+     grant your OAuth token access to this organization.";
+
+/// An error for a result withheld for an organization's SAML single sign-on.
+fn withheld_for_sso(node: u64) -> Value {
+    json!({
+        "type": "FORBIDDEN",
+        "path": ["search", "nodes", node],
+        "extensions": { "saml_failure": true },
+        "locations": [{ "line": 4, "column": 5 }],
+        "message": SSO_MESSAGE,
+    })
+}
+
+/// A last page of results with `errors`.
+fn page_with_errors(nodes: Value, errors: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "data": { "search": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": nodes,
+        }},
+        "errors": errors,
+    }))
+}
+
 #[tokio::test]
-async fn skips_results_github_withholds() {
+async fn skips_results_withheld_for_sso_with_a_warning() {
     let github = MockServer::start().await;
     let app = start().await;
     mock_search(
         &github,
-        ResponseTemplate::new(200).set_body_json(json!({
-            "data": { "search": {
-                "pageInfo": { "hasNextPage": false, "endCursor": null },
-                "nodes": [null, pr(12, "2026-03-04T05:06:07Z")],
-            }},
-            "errors": [{
-                "type": "FORBIDDEN",
-                "path": ["search", "nodes", 0],
-                "message": "Resource protected by organization SAML enforcement.",
-            }],
-        })),
+        page_with_errors(
+            json!([null, pr(12, "2026-03-04T05:06:07Z"), null]),
+            json!([withheld_for_sso(0), withheld_for_sso(2)]),
+        ),
     )
     .await;
 
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
-    let items = app.items("default").await;
-    assert_eq!(items.as_array().unwrap().len(), 1);
-    assert_eq!(items[0]["id"], "owner/repo#12");
+    assert_eq!(
+        warning(&app).await,
+        format!(
+            "Some results are hidden until the GitHub account's token is authorized for an \
+             organization's single sign-on. GitHub said: {SSO_MESSAGE}"
+        )
+    );
+    assert_eq!(item_ids(&app).await, ["owner/repo#12"]);
+
+    // A clean fetch of the same results clears the warning.
+    github.reset().await;
+    mock_search(&github, page(json!([pr(12, "2026-03-04T05:06:07Z")]), None)).await;
+    app.refresh("default").await;
+    assert_eq!(warning(&app).await, Value::Null);
+    assert_eq!(item_ids(&app).await, ["owner/repo#12"]);
+}
+
+#[tokio::test]
+async fn skips_null_results_without_errors() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_search(
+        &github,
+        page(json!([null, pr(12, "2026-03-04T05:06:07Z")]), None),
+    )
+    .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(warning(&app).await, Value::Null);
+    assert_eq!(item_ids(&app).await, ["owner/repo#12"]);
+}
+
+#[tokio::test]
+async fn fails_on_other_errors_with_results() {
+    let timeout = json!({
+        "type": "SERVICE_UNAVAILABLE",
+        "path": ["search", "nodes", 0, "timelineItems"],
+        "message": "Timeout on validation of query",
+    });
+    for errors in [
+        json!([timeout.clone()]),
+        json!([withheld_for_sso(1), timeout.clone()]),
+    ] {
+        let github = MockServer::start().await;
+        let app = start().await;
+        mock_search(&github, page(json!([pr(1, "2026-03-04T05:06:07Z")]), None)).await;
+        add_source(&app, &github, "is:open").await;
+        app.refresh("default").await;
+        assert_eq!(item_ids(&app).await, ["owner/repo#1"]);
+
+        github.reset().await;
+        mock_search(
+            &github,
+            page_with_errors(
+                json!([null, null, pr(2, "2026-03-04T05:06:07Z")]),
+                errors.clone(),
+            ),
+        )
+        .await;
+        app.refresh("default").await;
+        let error = last_error(&app).await;
+        let error = error.as_str().unwrap();
+        assert!(error.starts_with("GitHub returned "), "{error}");
+        assert!(error.contains("Timeout on validation of query"), "{error}");
+        assert_eq!(warning(&app).await, Value::Null);
+        // What was stored is kept.
+        assert_eq!(item_ids(&app).await, ["owner/repo#1"]);
+    }
 }
 
 #[tokio::test]

@@ -238,12 +238,15 @@ pub struct SourceItem {
 }
 
 /// What a source fetches: items for the dashboard's list, events for its
-/// agenda, or jobs the user is waiting on.
+/// agenda, or jobs the user is waiting on; or a warning shown on the source
+/// that the fetch knowingly left something out, for a reason the user can
+/// act on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceEntry {
     Item(SourceItem),
     Event(SourceEvent),
     Job(SourceJob),
+    Warning(String),
 }
 
 impl From<SourceItem> for SourceEntry {

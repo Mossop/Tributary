@@ -781,7 +781,12 @@ describe("app-shell settings", () => {
     revoked: true,
   };
 
-  let failed = { last_attempt: null, last_success: null, last_error: "403" };
+  let failed = {
+    last_attempt: null,
+    last_success: null,
+    last_error: "403",
+    warning: null,
+  };
 
   /** A source in `context` using the account a1. */
   function usingAccount(context: string): Source {

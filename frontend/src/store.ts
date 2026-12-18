@@ -15,7 +15,10 @@ import type {
 } from "./api.ts";
 import { onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
 import { type Route, contextSettings } from "./route.ts";
-import { sourcesNeedReconnecting } from "./settings-form.ts";
+import {
+  sourcesLeftOutResults,
+  sourcesNeedReconnecting,
+} from "./settings-form.ts";
 import { dialogOpen, frontendChanged } from "./update.ts";
 
 /** Identifies an item across sources. */
@@ -233,14 +236,17 @@ export class Store extends EventTarget {
   }
 
   /** Why the current context's settings need a look, if they do: an
-   * account its sources use to reconnect, or a source that failed to
-   * update. */
+   * account its sources use to reconnect, a source that failed to update,
+   * or one that left out some results. */
   settingsAttention(): string | null {
     if (this.accountsNeedReconnecting()) {
       return "An account needs reconnecting";
     }
     if (this.contextSources().some((s) => s.status.last_error)) {
       return "A source couldn't update";
+    }
+    if (sourcesLeftOutResults(this.contextSources())) {
+      return "A source left out some results";
     }
     return null;
   }

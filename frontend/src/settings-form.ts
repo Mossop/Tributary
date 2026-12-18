@@ -188,6 +188,14 @@ export function sourcesNeedFixing(
   );
 }
 
+/** Whether one of `sources` left out some results, with a warning saying
+ * why, and isn't failing (when the warning is from an older fetch). */
+export function sourcesLeftOutResults(sources: Source[]): boolean {
+  return sources.some(
+    (source) => source.status.warning && !source.status.last_error,
+  );
+}
+
 /** The accounts that can be chosen for an account field. */
 export function accountsFor(
   provider: string | null,

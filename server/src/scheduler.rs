@@ -153,7 +153,7 @@ pub fn spawn(
                 let fetching = async {
                     let mut result = fetch(id, source.as_ref()).await;
                     // First, as links may lead to Drive files.
-                    if let Ok((items, agenda_events, _)) = &mut result {
+                    if let Ok((items, agenda_events, _, _)) = &mut result {
                         let lists = items
                             .iter_mut()
                             .map(|item| &mut item.references)
@@ -161,7 +161,7 @@ pub fn spawn(
                             .collect();
                         short_links.resolve(lists, Utc::now()).await;
                     }
-                    if let (Ok((items, agenda_events, _)), Some(drive)) = (&result, &drive) {
+                    if let (Ok((items, agenda_events, _, _)), Some(drive)) = (&result, &drive) {
                         let references = items
                             .iter()
                             .flat_map(|item| &item.references)
@@ -184,7 +184,8 @@ pub fn spawn(
                         ))
                     });
                 let mut defaulted = HashSet::new();
-                if let (Ok((items, _, _)), Some(default_due)) = (&mut result, schedule.default_due)
+                if let (Ok((items, _, _, _)), Some(default_due)) =
+                    (&mut result, schedule.default_due)
                 {
                     defaulted = apply_default_due(items, default_due, schedule.timezone);
                 }
@@ -194,11 +195,14 @@ pub fn spawn(
                     return true;
                 }
                 match result {
-                    Ok((items, agenda_events, jobs)) => {
-                        let fetched = (items, agenda_events, jobs, defaulted);
+                    Ok((items, agenda_events, jobs, warning)) => {
+                        let fetched = (items, agenda_events, jobs, defaulted, warning);
                         if succeeded && stored.as_ref() == Some(&fetched) {
                             debug!(source = id, "unchanged");
-                            if let Err(error) = db::record_success(&pool, id, Utc::now()).await {
+                            let warning = fetched.4.as_deref();
+                            if let Err(error) =
+                                db::record_success(&pool, id, warning, Utc::now()).await
+                            {
                                 warn!(source = id, %error, "failed to record fetch");
                             }
                         } else if store(id, &fetched, &pool, &events).await {
@@ -317,11 +321,20 @@ fn apply_default_due(
     defaulted
 }
 
-/// Fetches a source's items, events and jobs.
+/// Fetches a source's items, events and jobs, and its warnings joined into
+/// one.
 async fn fetch(
     id: &str,
     source: &dyn Source,
-) -> Result<(Vec<SourceItem>, Vec<SourceEvent>, Vec<SourceJob>), String> {
+) -> Result<
+    (
+        Vec<SourceItem>,
+        Vec<SourceEvent>,
+        Vec<SourceJob>,
+        Option<String>,
+    ),
+    String,
+> {
     debug!(source = id, "fetching");
     let entries = source.fetch().await.map_err(|error| {
         warn!(source = id, %error, "fetch failed");
@@ -330,29 +343,34 @@ async fn fetch(
     let mut items = Vec::new();
     let mut events = Vec::new();
     let mut jobs = Vec::new();
+    let mut warnings = Vec::new();
     for entry in entries {
         match entry {
             SourceEntry::Item(item) => items.push(item),
             SourceEntry::Event(event) => events.push(event),
             SourceEntry::Job(job) => jobs.push(job),
+            SourceEntry::Warning(warning) => warnings.push(warning),
         }
     }
-    Ok((items, events, jobs))
+    let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
+    Ok((items, events, jobs, warning))
 }
 
-/// A successful fetch's items, events and jobs, and the ids of the items
-/// given default due dates.
+/// A successful fetch's items, events and jobs, the ids of the items given
+/// default due dates, and its warnings. A change in the warnings alone is
+/// stored and announced like any other.
 type Fetched = (
     Vec<SourceItem>,
     Vec<SourceEvent>,
     Vec<SourceJob>,
     HashSet<String>,
+    Option<String>,
 );
 
 /// Stores a successful fetch's results and announces them, returning
 /// whether they were stored.
 async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) -> bool {
-    let (items, agenda_events, fetched_jobs, defaulted) = fetched;
+    let (items, agenda_events, fetched_jobs, defaulted, warning) = fetched;
     debug!(
         source = id,
         items = items.len(),
@@ -366,7 +384,7 @@ async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) 
         Err(error) => Err(error),
     };
     let stored = match stored {
-        Ok(()) => db::replace_items(pool, id, items, defaulted, now).await,
+        Ok(()) => db::replace_items(pool, id, items, defaulted, warning.as_deref(), now).await,
         Err(error) => Err(error),
     };
     if let Err(error) = &stored {

@@ -12,7 +12,6 @@ use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, RETRY_AFTER, USER_AGENT};
 use serde::Deserialize;
 use serde_json::json;
-use tracing::warn;
 
 use super::{
     CONNECT_TIMEOUT, Field, FieldKind, ItemKind, REQUEST_TIMEOUT, Source, SourceContext,
@@ -258,12 +257,15 @@ impl GithubSource {
         anyhow!(rate_limited(until))
     }
 
-    async fn search(&self) -> anyhow::Result<Vec<SourceItem>> {
+    /// The results, and a warning if some were withheld for an organization's
+    /// single sign-on.
+    async fn search(&self) -> anyhow::Result<(Vec<SourceItem>, Option<String>)> {
         self.check_retry_after()?;
         let (account, token) = self.accounts.token(&self.account, GITHUB, "GitHub").await?;
         let url = graphql_url(&api_url(account.api_url.as_deref()));
         let query = sorted(&self.query);
         let mut items = Vec::new();
+        let mut withheld = Vec::new();
         let mut after: Option<String> = None;
         for _ in 0..SEARCH_PAGES {
             let response = self
@@ -313,15 +315,13 @@ impl GithubSource {
             let Some(search) = data.and_then(|data| data.search) else {
                 bail!("GitHub returned {}", messages(&errors));
             };
-            // Results GitHub withheld, e.g. for SAML single sign-on, are null
-            // and explained in `errors`.
-            if !errors.is_empty() {
-                warn!(
-                    account = account.name,
-                    errors = messages(&errors),
-                    "skipping GitHub results"
-                );
+            // Results withheld for an organization's SAML single sign-on are
+            // null, and left out with a warning. Any other error may have
+            // left out anything, so fails the fetch.
+            if errors.iter().any(|error| !error.withheld_for_sso()) {
+                bail!("GitHub returned {}", messages(&errors));
             }
+            withheld.extend(errors);
             for issue in search.nodes.into_iter().flatten() {
                 // Only present when `due_from` asked for them.
                 let requested = issue
@@ -338,7 +338,14 @@ impl GithubSource {
             }
             after = search.page_info.end_cursor;
         }
-        Ok(items)
+        let warning = (!withheld.is_empty()).then(|| {
+            format!(
+                "Some results are hidden until the GitHub account's token is authorized \
+                 for an organization's single sign-on. GitHub said: {}",
+                messages(&withheld)
+            )
+        });
+        Ok((items, warning))
     }
 }
 
@@ -469,6 +476,22 @@ struct GraphqlError {
     #[serde(default, rename = "type")]
     kind: Option<String>,
     message: String,
+    #[serde(default)]
+    extensions: Option<ErrorExtensions>,
+}
+
+impl GraphqlError {
+    /// Whether this withheld a result because an organization enforces SAML
+    /// single sign-on and the token isn't authorized for it.
+    fn withheld_for_sso(&self) -> bool {
+        self.extensions.as_ref().is_some_and(|e| e.saml_failure)
+    }
+}
+
+#[derive(Deserialize)]
+struct ErrorExtensions {
+    #[serde(default)]
+    saml_failure: bool,
 }
 
 #[derive(Deserialize)]
@@ -480,7 +503,7 @@ struct SearchData {
 #[serde(rename_all = "camelCase")]
 struct Search {
     page_info: PageInfo,
-    /// Null for results GitHub withheld.
+    /// Null for results GitHub withheld, explained in `errors`.
     nodes: Vec<Option<Issue>>,
 }
 
@@ -665,11 +688,15 @@ impl Source for GithubSource {
     }
 
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError> {
-        let items = self
+        let (items, warning) = self
             .search()
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))?;
-        Ok(items.into_iter().map(SourceEntry::Item).collect())
+        Ok(items
+            .into_iter()
+            .map(SourceEntry::Item)
+            .chain(warning.map(SourceEntry::Warning))
+            .collect())
     }
 }
 

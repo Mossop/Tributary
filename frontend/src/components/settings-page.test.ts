@@ -595,7 +595,12 @@ describe("settings-page", () => {
   });
 
   it("marks a context's tab when one of its sources couldn't update", async () => {
-    let status = { last_attempt: null, last_success: null, last_error: "403" };
+    let status = {
+      last_attempt: null,
+      last_success: null,
+      last_error: "403",
+      warning: null,
+    };
     let { page } = await render(
       [
         makeSource({ id: "s1", context: "home", status }),
@@ -682,6 +687,35 @@ describe("settings-page", () => {
     expect(
       row(page, "My tasks").querySelector(".warning")!.textContent,
     ).toContain("needs reconnecting");
+  });
+
+  it("shows a source's warning, or its error when it has both", async () => {
+    let status = {
+      last_attempt: null,
+      last_success: null,
+      last_error: null,
+      warning: "Some results are hidden",
+    };
+    let { page } = await render([makeSource({ name: "PRs", status })]);
+    let shown = row(page, "PRs");
+    expect(shown.querySelector(".meta.warning")!.textContent).toBe(
+      "Some results are hidden",
+    );
+    expect(shown.querySelector(".meta.error")).toBeNull();
+    expect(
+      tab(page, "Work").querySelector(".dot")!.getAttribute("aria-label"),
+    ).toBe("A source left out some results");
+
+    page.sources = [
+      makeSource({ name: "PRs", status: { ...status, last_error: "403" } }),
+    ];
+    await page.updateComplete;
+    shown = row(page, "PRs");
+    expect(shown.querySelector(".meta.error")!.textContent).toBe("403");
+    expect(shown.querySelector(".meta.warning")).toBeNull();
+    expect(
+      tab(page, "Work").querySelector(".dot")!.getAttribute("aria-label"),
+    ).toBe("A source couldn't update");
   });
 
   it("only deletes contexts without sources, when there are others", async () => {

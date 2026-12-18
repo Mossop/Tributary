@@ -29,6 +29,8 @@ pub struct TestSource {
     events: Mutex<Vec<SourceEvent>>,
     /// Fetched along with the items, unless fetching fails.
     jobs: Mutex<Vec<SourceJob>>,
+    /// Fetched along with the items, unless fetching fails.
+    warnings: Mutex<Vec<String>>,
     fetches: AtomicUsize,
     /// Fetches wait while this is set, like a request on a dead connection.
     hang: AtomicBool,
@@ -47,6 +49,7 @@ impl TestSource {
             result: Mutex::new(Ok(Vec::new())),
             events: Mutex::new(Vec::new()),
             jobs: Mutex::new(Vec::new()),
+            warnings: Mutex::new(Vec::new()),
             fetches: AtomicUsize::new(0),
             hang: AtomicBool::new(false),
             panic: AtomicBool::new(false),
@@ -66,6 +69,10 @@ impl TestSource {
 
     pub fn set_jobs(&self, jobs: Vec<SourceJob>) {
         *self.jobs.lock().unwrap() = jobs;
+    }
+
+    pub fn set_warnings(&self, warnings: &[&str]) {
+        *self.warnings.lock().unwrap() = warnings.iter().map(|w| w.to_string()).collect();
     }
 
     pub fn set_error(&self, error: &str) {
@@ -122,11 +129,13 @@ impl Source for TestSource {
             .map_err(SourceError::Message)?;
         let events = self.events.lock().unwrap().clone();
         let jobs = self.jobs.lock().unwrap().clone();
+        let warnings = self.warnings.lock().unwrap().clone();
         Ok(items
             .into_iter()
             .map(SourceEntry::Item)
             .chain(events.into_iter().map(SourceEntry::Event))
             .chain(jobs.into_iter().map(SourceEntry::Job))
+            .chain(warnings.into_iter().map(SourceEntry::Warning))
             .collect())
     }
 

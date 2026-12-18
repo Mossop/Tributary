@@ -148,7 +148,8 @@ Add the account ("Add account" → GitHub) with a
 repositories a classic token needs the `repo` scope, and `read:org` to see
 which teams were asked for reviews; for organisations that use SSO, also
 authorize the token for them ("Configure SSO" on the token); results from
-organisations it isn't authorized for are left out. For GitHub Enterprise,
+organisations it isn't authorized for are left out, with a warning on the
+source (see [GitHub search](#github-search)). For GitHub Enterprise,
 give its API URL, e.g. `https://github.example.com/api/v3`. The account is
 named after the token's GitHub login.
 
@@ -275,7 +276,11 @@ be stored or Tributary hit an internal error, shows its error on its entry and k
 context's tab gets a
 dot unless its account needs reconnecting (that's fixed on the Accounts
 tab), and while that context is shown the dashboard's settings button gets
-one too, opening its tab. Each source type adds its own settings:
+one too, opening its tab. A source that updated but knowingly left some
+results out shows a warning saying why on its entry instead, and gets the
+same dots; its next update without anything left out clears it. When a
+source has both, only its error is shown. Each source type adds its own
+settings:
 
 ### GitHub search
 
@@ -283,6 +288,12 @@ A GitHub account and a search query (e.g. `is:open is:pr author:@me`).
 Shows up to 100 results, most recently updated first unless the query has a
 `sort:` of its own. Issues are issues, your pull requests patches and other
 people's reviews.
+
+Results from organisations that enforce SAML single sign-on the account's
+token isn't authorized for are left out, and the source shows a warning
+saying so, with GitHub's message; authorize the token for the organisation
+("Configure SSO" on the token) to see them. Any other error GitHub reports,
+even alongside results, fails the update.
 
 ### Google Tasks
 

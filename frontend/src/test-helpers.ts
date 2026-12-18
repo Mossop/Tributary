@@ -106,7 +106,12 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     config: {},
     secrets_set: [],
     default_due: null,
-    status: { last_attempt: null, last_success: null, last_error: null },
+    status: {
+      last_attempt: null,
+      last_success: null,
+      last_error: null,
+      warning: null,
+    },
     capabilities: [],
     ...fields,
   };

@@ -178,6 +178,54 @@ async fn unchanged_fetches_only_record_success() {
 }
 
 #[tokio::test]
+async fn warnings_are_recorded_with_the_status() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+    assert_eq!(status(&app, &id).await.warning, None);
+
+    // A change in the warnings alone is stored and announced.
+    let mut events = app.workspace.events.subscribe();
+    app.source("a")
+        .set_warnings(&["Some left out.", "Others too."]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    assert_eq!(
+        status(&app, &id).await.warning.as_deref(),
+        Some("Some left out.\nOthers too.")
+    );
+    let sources = app.get("/api/sources").await;
+    assert_eq!(
+        sources[0]["status"]["warning"],
+        "Some left out.\nOthers too."
+    );
+
+    // Unchanged, it's kept.
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 0);
+    assert!(status(&app, &id).await.warning.is_some());
+
+    // A failure keeps the last success's warning beside its error.
+    app.source("a").set_error("boom");
+    app.refresh("default").await;
+    let failed = status(&app, &id).await;
+    assert_eq!(failed.last_error.as_deref(), Some("boom"));
+    assert_eq!(
+        failed.warning.as_deref(),
+        Some("Some left out.\nOthers too.")
+    );
+
+    // A success without warnings clears it.
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.source("a").set_warnings(&[]);
+    app.refresh("default").await;
+    let cleared = status(&app, &id).await;
+    assert_eq!(cleared.last_error, None);
+    assert_eq!(cleared.warning, None);
+}
+
+#[tokio::test]
 async fn changed_fetches_are_stored() {
     let app = start().await;
     let id = app.add_source("a", "default").await;

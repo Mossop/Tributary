@@ -28,6 +28,7 @@ import {
   sourceAccount,
   sourceSettings,
   sortSources,
+  sourcesLeftOutResults,
   sourcesNeedFixing,
   sourcesUsing,
 } from "../settings-form.ts";
@@ -775,7 +776,9 @@ export class SettingsPage extends LitElement {
         ${
           source.status.last_error
             ? html`<div class="meta error">${source.status.last_error}</div>`
-            : nothing
+            : source.status.warning
+              ? html`<div class="meta warning">${source.status.warning}</div>`
+              : nothing
         }
         ${
           account && needsReconnecting(account)
@@ -944,7 +947,9 @@ export class SettingsPage extends LitElement {
       ${
         sourcesNeedFixing(sources, this.sourceTypes, this.accounts)
           ? this.renderDot("A source couldn't update")
-          : nothing
+          : sourcesLeftOutResults(sources)
+            ? this.renderDot("A source left out some results")
+            : nothing
       }
     </wa-tab>`;
   }

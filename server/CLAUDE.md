@@ -57,7 +57,10 @@ source contract and how the tests are set up.
 - **GitHub**: accounts are added with a token, deliberately not by OAuth
   (see INSTALL.md). Search pages of 100 with review requests time out with
   a 502. Running out of points is a `RATE_LIMITED` error with a 200
-  status. Results GitHub withholds (e.g. for SAML SSO) are null.
+  status. Results GitHub withholds are null, with an error for each in
+  `errors`; those withheld for SAML SSO have `extensions.saml_failure`
+  (and `type: FORBIDDEN`), and are the only errors tolerated, by the
+  owner's choice: others fail the fetch.
 - **Google Tasks**: a task's `deadline` is returned by the REST API but
   missing from its published schema, and REST silently ignores writes to
   it, so `set_due` goes through the Tasks MCP server with the same access

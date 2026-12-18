@@ -201,8 +201,10 @@ registry of source types and the running sources.
   (`agenda::replace_events`) and jobs (`jobs::replace_jobs`, which keeps
   the user's state for those still returned). A fetch returning what the
   task last stored, after one that succeeded, only records the success, so
-  it doesn't regroup or tell browsers to reload. A failed fetch keeps
-  the previous items, events and jobs and records the error.
+  it doesn't regroup or tell browsers to reload. A fetch's warnings are
+  stored with the source's status, replacing the last success's. A failed
+  fetch keeps the previous items, events, jobs and warning and records the
+  error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
   `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
@@ -372,7 +374,13 @@ Also remember:
 `SourceEntry::Item`, `SourceEntry::Event` and `SourceEntry::Job`; those it
 no longer returns are dropped. So fail rather than return a partial or empty
 list when paging is cut short or a response isn't understood: a failed
-fetch keeps what was stored and shows its error. A source can return any mix, but types
+fetch keeps what was stored and shows its error. The one exception is a
+fetch that knowingly leaves something out for a reason the user can act
+on (e.g. GitHub results hidden until the token is authorized for an
+organisation's single sign-on): it succeeds and adds a
+`SourceEntry::Warning` saying what was left out, why and how to fix it,
+which the source shows until a fetch returns none (several are joined).
+Anything else that makes the results incomplete must fail the fetch. A source can return any mix, but types
 usually return one kind: declare a type whose sources only return events
 with `SourceType::events_only`, or only jobs with `SourceType::jobs_only`,
 which tells the settings page (`events_only` or `jobs_only` in
