@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use super::phabricator::conduit::{self, Conduit, ConduitError, Revision};
 use super::{
     CONNECT_TIMEOUT, Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, REQUEST_TIMEOUT,
-    ShownWhen, Source, SourceContext, SourceEntry, SourceError, SourceItem, SourceType, references,
+    ShownWhen, Source, SourceContext, SourceEntry, SourceError, SourceItem, SourceType,
+    check_api_url, references, same_origin_redirects,
 };
 use crate::accounts::{Accounts, BUGZILLA, PHABRICATOR};
 
@@ -149,12 +150,17 @@ pub fn source_type() -> SourceType {
 async fn client(accounts: &Accounts, account: &str) -> anyhow::Result<(Bugzilla, String)> {
     let (account, key) = accounts.token(account, BUGZILLA, "Bugzilla").await?;
     let base_url = client::base_url(account.api_url.as_deref());
+    check_api_url(&base_url).map_err(anyhow::Error::msg)?;
     Ok((Bugzilla::new(http()?, &base_url, &key), account.name))
 }
 
+/// A client for Bugzilla, and for Phabricator when leaving out bugs with
+/// the user's patches. Both send their secret other than in
+/// `Authorization`, so redirects to another site are refused.
 pub fn http() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("tributary")
+        .redirect(same_origin_redirects())
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
@@ -223,6 +229,7 @@ impl BugzillaSource {
             .token(account, PHABRICATOR, "Phabricator")
             .await?;
         let api_url = conduit::api_url(account.api_url.as_deref());
+        check_api_url(&api_url).map_err(anyhow::Error::msg)?;
         let conduit = Conduit::new(http()?, &api_url, &token);
         let result = async {
             let me = conduit.whoami().await?.phid;

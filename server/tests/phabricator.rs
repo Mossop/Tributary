@@ -242,6 +242,128 @@ async fn rejects_bad_tokens() {
 }
 
 #[tokio::test]
+async fn refuses_plain_http_api_urls() {
+    let app = start().await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/accounts/phabricator",
+            Some(json!({ "token": "api-token", "api_url": "http://phab.example.com/api" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("must be an https URL"),
+        "{body}"
+    );
+    assert_eq!(app.get("/api/accounts").await, json!([]));
+}
+
+/// Answers `user.whoami` on `conduit` with a 307, which resends the body
+/// with the token, to `to`.
+async fn mock_redirect(conduit: &MockServer, to: &str) {
+    Mock::given(path("/api/user.whoami"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", to))
+        .mount(conduit)
+        .await;
+}
+
+/// `elsewhere`, which must not be asked anything.
+async fn mock_elsewhere() -> MockServer {
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ok(
+            json!({ "phid": ME, "userName": "dave", "realName": "Dave" }),
+        ))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+    elsewhere
+}
+
+#[tokio::test]
+async fn refuses_redirects_to_another_site() {
+    let conduit = MockServer::start().await;
+    let elsewhere = mock_elsewhere().await;
+    let app = start().await;
+    mock_redirect(&conduit, &format!("{}/api/user.whoami", elsewhere.uri())).await;
+
+    let (status, body) = add_account(&app, &conduit, "api-token").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(
+        body["error"],
+        format!(
+            "Couldn't check the token: refused a redirect to another site ({}), so as not to \
+             send it the credential",
+            elsewhere.uri()
+        )
+    );
+    assert_eq!(app.get("/api/accounts").await, json!([]));
+}
+
+#[tokio::test]
+async fn sources_refuse_redirects_to_another_site() {
+    let conduit = MockServer::start().await;
+    let elsewhere = mock_elsewhere().await;
+    let app = start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/user.whoami"))
+        .respond_with(ok(
+            json!({ "phid": ME, "userName": "dave", "realName": "Dave" }),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&conduit)
+        .await;
+    mock_redirect(&conduit, &format!("{}/api/user.whoami", elsewhere.uri())).await;
+
+    let (status, account) = add_account(&app, &conduit, "api-token").await;
+    assert_eq!(status, StatusCode::CREATED, "{account}");
+    app.request(
+        Method::POST,
+        "/api/sources",
+        Some(json!({
+            "type": "phabricator",
+            "name": "Phabricator",
+            "context": "default",
+            "config": { "account": account["id"], "list": "review" },
+        })),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        format!(
+            "refused a redirect to another site ({}), so as not to send it the credential",
+            elsewhere.uri()
+        )
+    );
+}
+
+#[tokio::test]
+async fn follows_redirects_within_the_site() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    mock_redirect(&conduit, "/phab/api/user.whoami").await;
+    Mock::given(method("POST"))
+        .and(path("/phab/api/user.whoami"))
+        .and(with_token("api-token"))
+        .respond_with(ok(
+            json!({ "phid": ME, "userName": "dave", "realName": "Dave" }),
+        ))
+        .expect(1)
+        .mount(&conduit)
+        .await;
+
+    let (status, body) = add_account(&app, &conduit, "api-token").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], "dave");
+}
+
+#[tokio::test]
 async fn offers_the_three_lists() {
     let app = start().await;
     let (status, options) = app
@@ -515,7 +637,9 @@ async fn rejected_tokens_need_reconnecting() {
     let app = start().await;
     // Accepted when the account is added, then revoked.
     Mock::given(path("/api/user.whoami"))
-        .respond_with(ok(json!({ "phid": ME, "userName": "dave" })))
+        .respond_with(ok(
+            json!({ "phid": ME, "userName": "dave", "realName": "Dave" }),
+        ))
         .up_to_n_times(1)
         .with_priority(1)
         .mount(&conduit)

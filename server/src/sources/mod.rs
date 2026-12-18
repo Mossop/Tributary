@@ -20,6 +20,7 @@
 //!    fields and how to build it from its JSON config.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use futures::future::BoxFuture;
+use reqwest::{Url, redirect};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -94,6 +96,76 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The longest a source's HTTP client may take to connect.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Checks an account's API URL is one its secret may be sent to: `https`,
+/// or `http` to this machine (a local gateway, or the tests' mock servers),
+/// so a typo or a copied internal URL doesn't send it in clear text.
+pub(crate) fn check_api_url(url: &str) -> Result<(), String> {
+    let Ok(parsed) = Url::parse(url) else {
+        return Err(format!(
+            "The API URL `{url}` isn't a valid URL; it must be an https URL"
+        ));
+    };
+    // `host_str` gives IPv6 addresses in brackets; domains can't have them.
+    let loopback = parsed.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    match parsed.scheme() {
+        "https" if parsed.has_host() => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(format!(
+            "The API URL `{url}` must be an https URL; http is only allowed to this machine \
+             (localhost, 127.0.0.1 or [::1])"
+        )),
+    }
+}
+
+/// The most redirects a [`same_origin_redirects`] client follows, as many
+/// as reqwest's default policy.
+const MAX_REDIRECTS: usize = 10;
+
+/// The redirect policy for clients that send a credential other than in
+/// `Authorization` (a custom header or the body), which reqwest would pass
+/// on to wherever a redirect leads: redirects within the origin are
+/// followed, and one to another fails the request with [`RedirectRefused`].
+pub(crate) fn same_origin_redirects() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        let to = attempt.url().origin();
+        let from = attempt.previous().last().map(Url::origin);
+        if from.is_some_and(|from| from != to) {
+            attempt.error(RedirectRefused(to.ascii_serialization()))
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// A redirect to another site, refused by [`same_origin_redirects`].
+#[derive(Debug, thiserror::Error)]
+#[error("refused a redirect to another site ({0}), so as not to send it the credential")]
+pub(crate) struct RedirectRefused(String);
+
+impl RedirectRefused {
+    /// The message for the refused redirect that failed a request, if
+    /// that's why it failed. reqwest's own message doesn't say why.
+    pub(crate) fn of(error: &reqwest::Error) -> Option<String> {
+        let mut source = std::error::Error::source(error);
+        while let Some(error) = source {
+            if let Some(refused) = error.downcast_ref::<Self>() {
+                return Some(refused.to_string());
+            }
+            source = error.source();
+        }
+        None
+    }
+}
 
 /// An item's title or description, which the model may rewrite (see
 /// [`crate::summaries`]) from fuller source text when the text a source can
@@ -999,6 +1071,57 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn allows_https_api_urls_to_any_host() {
+        assert!(check_api_url("https://bugzilla.example.com").is_ok());
+        assert!(check_api_url("https://ghe.example.com:8443/api/v3").is_ok());
+        assert!(check_api_url("https://203.0.113.5/api").is_ok());
+    }
+
+    #[test]
+    fn allows_http_api_urls_only_to_this_machine() {
+        for url in [
+            "http://localhost",
+            "http://localhost:8080/mcp",
+            "http://LOCALHOST/",
+            "http://127.0.0.1",
+            "http://127.0.0.1:1234/api",
+            "http://127.4.5.6/",
+            "http://[::1]",
+            "http://[::1]:9000/rest",
+        ] {
+            assert!(check_api_url(url).is_ok(), "{url} should be allowed");
+        }
+        for url in [
+            "http://example.com",
+            "http://localhost.example.com",
+            "http://example.com/localhost",
+            "http://127.0.0.1.example.com",
+            "http://10.0.0.1",
+            "http://[::2]",
+        ] {
+            let error = check_api_url(url).unwrap_err();
+            assert!(error.contains("must be an https URL"), "{url}: {error}");
+        }
+    }
+
+    #[test]
+    fn refuses_other_api_urls() {
+        for url in [
+            "ftp://localhost/",
+            "file:///tmp/api",
+            "mailto:me@example.com",
+            "data:text/plain,hi",
+            "https:",
+            "localhost:8080",
+            "bugzilla.example.com",
+            "",
+            "not a url",
+        ] {
+            assert!(check_api_url(url).is_err(), "{url} should be refused");
+        }
+    }
 
     fn test_type() -> SourceType {
         SourceType::new(

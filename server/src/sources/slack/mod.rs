@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::{
     CONNECT_TIMEOUT, Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction,
     REQUEST_TIMEOUT, Source, SourceEntry, SourceError, SourceItem, SourceType, SummarizableString,
-    references,
+    check_api_url, references,
 };
 use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
@@ -290,6 +290,7 @@ impl SlackSource {
         let Some(url) = account.api_url.clone() else {
             bail!("Slack account {} has no MCP server URL", account.name);
         };
+        check_api_url(&url).map_err(anyhow::Error::msg)?;
         Ok((account, token, url))
     }
 

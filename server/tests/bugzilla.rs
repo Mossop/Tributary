@@ -8,6 +8,7 @@ use wiremock::matchers::{header, method, path, query_param, query_param_is_missi
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{TestApp, start};
+use tributary::accounts;
 
 const ME: &str = "me@example.com";
 const KEY: &str = "the-api-key";
@@ -174,6 +175,171 @@ async fn rejects_bad_api_keys() {
     let (status, body) = add_account(&app, &bugzilla, "wrong").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Bugzilla didn't accept the API key");
+}
+
+#[tokio::test]
+async fn refuses_plain_http_api_urls_except_to_this_machine() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    mock_whoami(&bugzilla).await;
+
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/accounts/bugzilla",
+            Some(json!({ "token": KEY, "api_url": "http://example.com" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "The API URL `http://example.com` must be an https URL; http is only allowed to this \
+         machine (localhost, 127.0.0.1 or [::1])"
+    );
+    assert_eq!(app.get("/api/accounts").await, json!([]));
+
+    // The mock server is on 127.0.0.1, over http.
+    assert!(bugzilla.uri().starts_with("http://127.0.0.1:"));
+    let (status, body) = add_account(&app, &bugzilla, KEY).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn accounts_stored_with_plain_http_api_urls_fail_without_sending_the_key() {
+    let app = start().await;
+    // As an account added before http was refused would be.
+    let account = accounts::save_account(
+        &app.pool,
+        &accounts::NewAccount {
+            provider: "bugzilla",
+            subject: "http://bugzilla.example.com#42",
+            name: ME,
+            secret: KEY,
+            scopes: "",
+            api_url: Some("http://bugzilla.example.com"),
+            workspace_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "bugzilla",
+                "name": "Bugs",
+                "context": "default",
+                "config": { "account": account, "show": "assigned" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    app.refresh("default").await;
+    // Refused before any request: one would fail to resolve the host.
+    assert_eq!(
+        last_error(&app).await,
+        "The API URL `http://bugzilla.example.com` must be an https URL; http is only allowed \
+         to this machine (localhost, 127.0.0.1 or [::1])"
+    );
+}
+
+/// Answers `/rest/whoami` on `bugzilla` with a redirect to `to`.
+async fn mock_redirect(bugzilla: &MockServer, status: u16, to: &str) {
+    Mock::given(path("/rest/whoami"))
+        .respond_with(ResponseTemplate::new(status).insert_header("location", to))
+        .mount(bugzilla)
+        .await;
+}
+
+#[tokio::test]
+async fn refuses_redirects_to_another_site() {
+    for status in [302, 307] {
+        let bugzilla = MockServer::start().await;
+        let elsewhere = MockServer::start().await;
+        let app = start().await;
+        mock_redirect(
+            &bugzilla,
+            status,
+            &format!("{}/rest/whoami", elsewhere.uri()),
+        )
+        .await;
+        Mock::given(path("/rest/whoami"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&elsewhere)
+            .await;
+
+        let (code, body) = add_account(&app, &bugzilla, KEY).await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY, "{status}: {body}");
+        assert_eq!(
+            body["error"],
+            format!(
+                "Couldn't check the API key: refused a redirect to another site ({}), so as \
+                 not to send it the credential",
+                elsewhere.uri()
+            )
+        );
+        assert_eq!(app.get("/api/accounts").await, json!([]));
+    }
+}
+
+#[tokio::test]
+async fn sources_refuse_redirects_to_another_site() {
+    let bugzilla = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/rest/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 42, "name": ME })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&bugzilla)
+        .await;
+    mock_redirect(&bugzilla, 307, &format!("{}/rest/whoami", elsewhere.uri())).await;
+    Mock::given(path("/rest/whoami"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+
+    let (_, account) = add_account(&app, &bugzilla, KEY).await;
+    app.request(
+        Method::POST,
+        "/api/sources",
+        Some(json!({
+            "type": "bugzilla",
+            "name": "Bugs",
+            "context": "default",
+            "config": { "account": account["id"], "show": "assigned" },
+        })),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        format!(
+            "refused a redirect to another site ({}), so as not to send it the credential",
+            elsewhere.uri()
+        )
+    );
+}
+
+#[tokio::test]
+async fn follows_redirects_within_the_site() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    mock_redirect(&bugzilla, 301, "/bmo/rest/whoami").await;
+    Mock::given(path("/bmo/rest/whoami"))
+        .and(header("x-bugzilla-api-key", KEY))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 42, "name": ME })))
+        .expect(1)
+        .mount(&bugzilla)
+        .await;
+
+    let (status, body) = add_account(&app, &bugzilla, KEY).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], ME);
 }
 
 #[tokio::test]

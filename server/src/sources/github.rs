@@ -15,7 +15,7 @@ use serde_json::json;
 
 use super::{
     CONNECT_TIMEOUT, Field, FieldKind, ItemKind, REQUEST_TIMEOUT, Source, SourceContext,
-    SourceEntry, SourceError, SourceItem, SourceType, references,
+    SourceEntry, SourceError, SourceItem, SourceType, check_api_url, references,
 };
 use crate::accounts::{Accounts, GITHUB};
 
@@ -262,7 +262,9 @@ impl GithubSource {
     async fn search(&self) -> anyhow::Result<(Vec<SourceItem>, Option<String>)> {
         self.check_retry_after()?;
         let (account, token) = self.accounts.token(&self.account, GITHUB, "GitHub").await?;
-        let url = graphql_url(&api_url(account.api_url.as_deref()));
+        let api_url = api_url(account.api_url.as_deref());
+        check_api_url(&api_url).map_err(anyhow::Error::msg)?;
+        let url = graphql_url(&api_url);
         let query = sorted(&self.query);
         let mut items = Vec::new();
         let mut withheld = Vec::new();

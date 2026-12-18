@@ -367,7 +367,17 @@ Also remember:
     asks for a workspace id).
   - For token providers, add an add-account handler that validates the
     token (usually through `save_token_account`) and route it in
-    `server/src/api/mod.rs` as `/accounts/<provider>`.
+    `server/src/api/mod.rs` as `/accounts/<provider>`. Take the API URL
+    from `TokenAccountBody::api_url`, which refuses one the token mustn't
+    be sent to, and check the account's resolved URL with `check_api_url`
+    (`sources/mod.rs`) wherever the source builds its client, so accounts
+    saved before the check fail rather than send the token: `https`, or
+    `http` only to this machine.
+  - If the client sends the credential anywhere but `Authorization` (a
+    custom header, the body), which reqwest passes on to wherever a
+    redirect leads, build it with `.redirect(same_origin_redirects())`, as
+    Bugzilla's and Phabricator's are, including the client that validates
+    the token.
   - Describe the account in INSTALL.md under "Accounts".
   - The settings page's token dialog needs no changes: without an
     `api_url_placeholder` it simply requires the API URL.

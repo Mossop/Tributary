@@ -20,7 +20,9 @@ use crate::sources::bugzilla;
 use crate::sources::github;
 use crate::sources::phabricator::{self, conduit};
 use crate::sources::slack;
-use crate::sources::{CONNECT_TIMEOUT, FieldKind, REQUEST_TIMEOUT};
+use crate::sources::{
+    CONNECT_TIMEOUT, FieldKind, REQUEST_TIMEOUT, check_api_url, same_origin_redirects,
+};
 
 /// How accounts with a provider are connected.
 #[derive(Serialize)]
@@ -210,6 +212,20 @@ impl TokenAccountBody {
         }
         Ok(token)
     }
+
+    /// The API URL given, if any, once it's checked to be one the token may
+    /// be sent to.
+    fn api_url(&self) -> ApiResult<Option<&str>> {
+        let url = self
+            .api_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty());
+        if let Some(url) = url {
+            check_api_url(url).map_err(ApiError::BadRequest)?;
+        }
+        Ok(url)
+    }
 }
 
 /// Saves a token account, clears any revocation, refreshes its sources and
@@ -243,7 +259,7 @@ pub async fn add_github(
     Json(body): Json<TokenAccountBody>,
 ) -> ApiResult<(StatusCode, Json<AccountInfo>)> {
     let token = body.token()?;
-    let api_url = github::api_url(body.api_url.as_deref());
+    let api_url = github::api_url(body.api_url()?);
     let client = github::client().map_err(|e| ApiError::Internal(e.to_string()))?;
     let user = github::current_user(&client, &api_url, token)
         .await
@@ -277,9 +293,10 @@ pub async fn add_phabricator(
     Json(body): Json<TokenAccountBody>,
 ) -> ApiResult<(StatusCode, Json<AccountInfo>)> {
     let token = body.token()?;
-    let api_url = conduit::api_url(body.api_url.as_deref());
+    let api_url = conduit::api_url(body.api_url()?);
     let http = reqwest::Client::builder()
         .user_agent("tributary")
+        .redirect(same_origin_redirects())
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
@@ -316,7 +333,7 @@ pub async fn add_bugzilla(
     Json(body): Json<TokenAccountBody>,
 ) -> ApiResult<(StatusCode, Json<AccountInfo>)> {
     let key = body.token()?;
-    let base_url = bugzilla::client::base_url(body.api_url.as_deref());
+    let base_url = bugzilla::client::base_url(body.api_url()?);
     let http = bugzilla::http().map_err(|e| ApiError::Internal(e.to_string()))?;
     let user = bugzilla::client::Bugzilla::new(http, &base_url, key)
         .whoami()
@@ -350,12 +367,11 @@ pub async fn add_slack(
     Json(body): Json<TokenAccountBody>,
 ) -> ApiResult<(StatusCode, Json<AccountInfo>)> {
     let token = body.token()?;
-    let url = body.api_url.as_deref().map(str::trim).unwrap_or_default();
-    if url.is_empty() {
+    let Some(url) = body.api_url()? else {
         return Err(ApiError::BadRequest(
             "The MCP server URL is required".to_string(),
         ));
-    }
+    };
     let user = slack::current_user(url, token)
         .await
         .map_err(|error| match error {

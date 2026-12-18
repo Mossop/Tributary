@@ -17,7 +17,7 @@ use tracing::warn;
 use super::{
     CONNECT_TIMEOUT, Field, FieldKind, FieldOption, ITEM_REQUESTS, ItemKind, JobStatus,
     QuickAction, REQUEST_TIMEOUT, Source, SourceContext, SourceEntry, SourceError, SourceItem,
-    SourceJob, SourceType, references,
+    SourceJob, SourceType, check_api_url, references, same_origin_redirects,
 };
 use crate::accounts::{Accounts, PHABRICATOR};
 
@@ -211,6 +211,8 @@ impl PhabricatorSource {
         Ok(Self {
             http: reqwest::Client::builder()
                 .user_agent("tributary")
+                // The token is in the body, which a 307 or 308 sends on.
+                .redirect(same_origin_redirects())
                 .timeout(REQUEST_TIMEOUT)
                 .connect_timeout(CONNECT_TIMEOUT)
                 .build()?,
@@ -237,6 +239,7 @@ impl PhabricatorSource {
             .token(&self.account, PHABRICATOR, "Phabricator")
             .await?;
         let api_url = conduit::api_url(account.api_url.as_deref());
+        check_api_url(&api_url).map_err(anyhow::Error::msg)?;
         // Lando only knows about Mozilla's Phabricator.
         let lando = self
             .lando_url

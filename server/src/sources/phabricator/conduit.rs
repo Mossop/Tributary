@@ -8,6 +8,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::sources::RedirectRefused;
+
 /// Mozilla's Phabricator.
 pub const DEFAULT_API_URL: &str = "https://phabricator.services.mozilla.com/api";
 
@@ -29,8 +31,20 @@ pub enum ConduitError {
     /// A search matched more than [`MAX_PAGES`] pages of results.
     #[error("Phabricator's {0} matches more than {max} results", max = MAX_PAGES as u64 * PAGE_SIZE)]
     TooManyResults(String),
+    /// A redirect to another site was refused.
+    #[error("{0}")]
+    RedirectRefused(String),
     #[error(transparent)]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
+}
+
+impl From<reqwest::Error> for ConduitError {
+    fn from(error: reqwest::Error) -> Self {
+        match RedirectRefused::of(&error) {
+            Some(refused) => Self::RedirectRefused(refused),
+            None => Self::Http(error),
+        }
+    }
 }
 
 #[derive(Deserialize)]

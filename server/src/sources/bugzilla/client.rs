@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::sources::RedirectRefused;
+
 /// Mozilla's Bugzilla.
 pub const DEFAULT_URL: &str = "https://bugzilla.mozilla.org";
 
@@ -29,8 +31,20 @@ pub enum BugzillaError {
     /// A search matched more than [`MAX_BUGS`] bugs.
     #[error("the Bugzilla search matches more than {MAX_BUGS} bugs")]
     TooManyBugs,
+    /// A redirect to another site was refused.
+    #[error("{0}")]
+    RedirectRefused(String),
     #[error(transparent)]
-    Http(#[from] reqwest::Error),
+    Http(reqwest::Error),
+}
+
+impl From<reqwest::Error> for BugzillaError {
+    fn from(error: reqwest::Error) -> Self {
+        match RedirectRefused::of(&error) {
+            Some(refused) => Self::RedirectRefused(refused),
+            None => Self::Http(error),
+        }
+    }
 }
 
 /// The base URL to use, given an optional configured one.

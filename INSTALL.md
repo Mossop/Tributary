@@ -148,6 +148,17 @@ refreshed access token. A request that's refused for other reasons, such
 as a missing permission, a gateway's policy or a bug you can't see, only
 fails with the service's message.
 
+The token is sent to the account's API URL with every request, so a GitHub,
+Phabricator, Bugzilla or Slack account's API URL must be `https`, unless
+it's on the same machine (`localhost`, `127.x.x.x` or `[::1]`), where `http`
+is allowed too, e.g. for a local gateway. Adding an account with any other
+URL is refused, and the sources of an account saved with a plain `http` URL
+before this was checked fail, saying so, until they're changed to use an
+account with an `https` one. Bugzilla and Phabricator accounts also refuse
+to follow a redirect to another site, since their key or token would go
+with it: requests that get one fail, saying so. Redirects within the same
+site are followed.
+
 ### GitHub
 
 Add the account ("Add account" → GitHub) with a
