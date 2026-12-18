@@ -30,14 +30,42 @@ Left as is: a failing source shows its error, which is enough of a sign.
 
 ### An in-progress job hides everything about its bug
 
-Try pushes and Phabricator landings reference the bug as well as the
-revision, so while one runs, a new needinfo or review request on the same
-bug doesn't appear until it finishes. One cancelled task also marks a whole
-push Cancelled, and that's remembered, so later failures in the push aren't
-reported.
+Try pushes, Phabricator landings and Phabricator reviews reference the bug
+as well as the revision, so while one runs, a new needinfo or review
+request on the same bug doesn't appear until it finishes. A review can
+wait for days, during which the bug's other items (another patch in the
+stack needing work, a review asked of the user on that bug) are hidden. One
+cancelled task also marks a whole push Cancelled, and that's remembered, so
+later failures in the push aren't reported.
 
 Left as is: hiding the bug's work while its job runs is the point of the
-feature, and a job can be hidden by hand.
+feature, and a job can be hidden by hand. For reviews, by the owner's
+decision: the finished review job shows as complete or failed under
+"Waiting on" for 24 hours, which is the sign to look again (so after a
+weekend there may be no sign left).
+
+### A finished review doesn't wake a snoozed patch
+
+A patch waiting for review stays listed under "My patches" (hidden by its
+review job), so when the review finishes nothing new joins its group, and
+a group the user snoozed stays snoozed.
+
+Left as is, by the owner's decision: the finished review job under
+"Waiting on" is the signal, though it's only listed for 24 hours, so after
+a weekend there may be no sign left.
+
+### A Lando failure stops every patch and review job updating
+
+With an accepted revision in "My patches", Lando being unreachable or
+giving an answer that can't be read fails the whole fetch, so drafts,
+patches needing revision and review jobs keep what was stored (a finished
+review keeps hiding its patch) until Lando recovers. Before the lists were
+merged only the "ready to land" source failed.
+
+Left as is: a fetch that can't be read in full fails rather than returning
+a partial list (CONTRIBUTING's fetching contract), dropping the landings
+would delete their jobs and the user's state for them, and the source
+shows its error.
 
 ### Any shared reference groups items, and such groups can't be split
 

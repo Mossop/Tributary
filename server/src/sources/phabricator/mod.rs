@@ -1,5 +1,5 @@
-//! Lists Phabricator revisions: those waiting for my review, my own that
-//! need work, and my own that are ready to land, with those revisions'
+//! Lists Phabricator revisions: those waiting for my review, or my own open
+//! ones, with my revisions' current reviews and my accepted revisions'
 //! landings in Lando as jobs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,19 +44,26 @@ const PENDING: &[&str] = &[
 pub enum List {
     /// Waiting for my review, directly or through one of my groups.
     Review,
-    /// Mine, needing more work.
-    Work,
-    /// Mine, accepted.
-    Land,
+    /// Mine, open.
+    Mine,
 }
 
 impl List {
-    const ALL: [(List, &str, &str); 3] = [
+    const ALL: [(List, &str, &str); 2] = [
         (List::Review, "review", "Patches to review"),
-        (List::Work, "work", "Patches to work on"),
-        (List::Land, "land", "Patches ready to land"),
+        (List::Mine, "mine", "My patches"),
     ];
 }
+
+/// The statuses of my revisions listed: all the open ones, named rather
+/// than asked for with an `open()` token.
+const MINE: [&str; 5] = [
+    "draft",
+    "needs-review",
+    "needs-revision",
+    "changes-planned",
+    "accepted",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PhabricatorConfig {
@@ -101,7 +108,7 @@ pub fn source_type() -> SourceType {
         },
     )
     .with_icon(ICON)
-    .with_requested("Counted from review request or acceptance")
+    .with_requested("Counted from review request, or when your patch was accepted or sent back")
     .with_options(|_, _, _| {
         Box::pin(async {
             Ok(List::ALL
@@ -157,8 +164,9 @@ pub struct PhabricatorSource {
     accounts: Arc<Accounts>,
     account: String,
     list: List,
-    /// Work out when reviews were requested and patches accepted, which
-    /// costs a call per revision.
+    /// Work out when reviews were requested, which costs a call per
+    /// revision. My own revisions' histories are read anyway, for their
+    /// review jobs.
     due_from: bool,
     lando_url: Option<String>,
     /// Landing jobs' details by job id and the Lando status they were asked
@@ -280,22 +288,18 @@ impl PhabricatorSource {
         let conduit = Conduit::new(self.http.clone(), &api_url, &token);
         let result = async {
             let me = conduit.whoami().await?.phid;
-            let histories = self.due_from.then_some(&self.histories);
             match self.list {
-                List::Review => reviews(&conduit, &me, histories).await,
-                List::Work => {
-                    let statuses = ["draft", "needs-revision", "changes-planned"];
-                    authored(&conduit, &me, List::Work, &statuses, None, None).await
+                List::Review => {
+                    let histories = self.due_from.then_some(&self.histories);
+                    let items = reviews(&conduit, &me, histories).await?;
+                    let items = items.into_iter().map(Listed::from).collect();
+                    Ok(items)
                 }
-                List::Land => {
-                    let statuses = ["accepted"];
-                    let lando = lando.as_deref();
-                    authored(&conduit, &me, List::Land, &statuses, lando, histories).await
-                }
+                List::Mine => mine(&conduit, &me, lando.as_deref(), &self.histories).await,
             }
         }
         .await;
-        let items = match result {
+        let listed = match result {
             Err(ConduitError::Rejected) => {
                 self.accounts.mark_revoked(&self.account);
                 bail!(
@@ -306,23 +310,34 @@ impl PhabricatorSource {
             result => result?,
         };
         // Only the listed revisions' histories are kept.
-        let listed: HashSet<u64> = items
+        let ids: HashSet<u64> = listed
             .iter()
-            .filter_map(|item| item.id.strip_prefix('D')?.parse().ok())
+            .filter_map(|listed| listed.item.id.strip_prefix('D')?.parse().ok())
             .collect();
         self.histories
             .lock()
             .unwrap()
-            .retain(|id, _| listed.contains(id));
-        let jobs = match (self.list, lando) {
-            (List::Land, Some(lando)) => self.landings(&lando, &items).await?,
+            .retain(|id, _| ids.contains(id));
+        let landings = match (self.list, lando) {
+            (List::Mine, Some(lando)) => {
+                let accepted: Vec<&SourceItem> = listed
+                    .iter()
+                    .filter(|listed| listed.accepted)
+                    .map(|listed| &listed.item)
+                    .collect();
+                self.landings(&lando, &accepted).await?
+            }
             _ => Vec::new(),
         };
-        Ok(items
-            .into_iter()
-            .map(SourceEntry::Item)
-            .chain(jobs.into_iter().map(SourceEntry::Job))
-            .collect())
+        let mut items = Vec::new();
+        let mut reviews = Vec::new();
+        for listed in listed {
+            items.push(SourceEntry::Item(listed.item));
+            reviews.extend(listed.review.map(SourceEntry::Job));
+        }
+        items.extend(reviews);
+        items.extend(landings.into_iter().map(SourceEntry::Job));
+        Ok(items)
     }
 
     /// GETs JSON from Lando.
@@ -342,10 +357,10 @@ impl PhabricatorSource {
     /// The landing jobs of the accepted revisions (`items`): one for each
     /// revision's latest job, shared by the revisions of a stack landed
     /// together.
-    async fn landings(&self, lando: &str, items: &[SourceItem]) -> anyhow::Result<Vec<SourceJob>> {
+    async fn landings(&self, lando: &str, items: &[&SourceItem]) -> anyhow::Result<Vec<SourceJob>> {
         let revisions: BTreeMap<u64, &SourceItem> = items
             .iter()
-            .filter_map(|item| Some((item.id.strip_prefix('D')?.parse().ok()?, item)))
+            .filter_map(|&item| Some((item.id.strip_prefix('D')?.parse().ok()?, item)))
             .collect();
         if revisions.is_empty() {
             self.landing_jobs.lock().unwrap().clear();
@@ -406,7 +421,7 @@ impl PhabricatorSource {
                 }
                 Ok::<_, anyhow::Error>(SourceJob {
                     id: job.to_string(),
-                    name: revisions[&tip].title.summarized.clone(),
+                    name: format!("Landing: {}", revisions[&tip].title.summarized),
                     url: format!("{lando}/D{tip}/"),
                     status,
                     started: details.created_at,
@@ -543,16 +558,72 @@ pub fn review_requested_at(
 /// change of status to accepted, else its latest acceptance, else
 /// `fallback`.
 pub fn accepted_at(transactions: &[Transaction], fallback: i64) -> i64 {
-    let latest = |pick: &dyn Fn(&Transaction) -> bool| {
-        transactions
-            .iter()
-            .filter(|t| pick(t))
-            .map(|t| t.date_created)
-            .max()
-    };
-    latest(&|t| t.kind.as_deref() == Some("status") && t.fields["new"] == "accepted")
-        .or_else(|| latest(&|t| t.kind.as_deref() == Some("accept")))
-        .unwrap_or(fallback)
+    latest(transactions, |t| became(t, "accepted"))
+        .or_else(|| latest(transactions, |t| t.kind.as_deref() == Some("accept")))
+        .map_or(fallback, |t| t.date_created)
+}
+
+/// The transaction latest by time, then id, that `pick` chooses.
+fn latest(
+    transactions: &[Transaction],
+    pick: impl Fn(&Transaction) -> bool,
+) -> Option<&Transaction> {
+    transactions
+        .iter()
+        .filter(|t| pick(t))
+        .max_by_key(|t| (t.date_created, t.id))
+}
+
+/// Whether `t` changed the revision's status to `status`.
+fn became(t: &Transaction, status: &str) -> bool {
+    t.kind.as_deref() == Some("status") && t.fields["new"] == status
+}
+
+/// When a revision's latest review round started, in epoch seconds: when it
+/// last came to need review, else `created`. The history is replayed, as
+/// Phabricator writes no `status` transaction when asking for review or a
+/// new diff puts a revision back in review.
+pub fn review_started_at(transactions: &[Transaction], created: i64) -> i64 {
+    let mut ordered: Vec<&Transaction> = transactions.iter().collect();
+    ordered.sort_by_key(|t| (t.date_created, t.id));
+    let mut status: Option<&str> = None;
+    let mut started = None;
+    for t in ordered {
+        let next = match t.kind.as_deref() {
+            Some("request-review" | "reclaim" | "reopen") => Some("needs-review"),
+            Some("plan-changes") => Some("changes-planned"),
+            Some("abandon") => Some("abandoned"),
+            Some("status") => t.fields["new"].as_str(),
+            Some("update")
+                if matches!(
+                    status,
+                    Some("needs-revision" | "changes-planned" | "abandoned")
+                ) =>
+            {
+                Some("needs-review")
+            }
+            _ => None,
+        };
+        let Some(next) = next else { continue };
+        if next == "needs-review" && status != Some("needs-review") {
+            started = Some(t.date_created);
+        }
+        status = Some(next);
+    }
+    started.unwrap_or(created)
+}
+
+/// When a revision was last sent back to its author, in epoch seconds: its
+/// latest change of status to needs-revision, else its latest request for
+/// changes, else `fallback`.
+pub fn sent_back_at(transactions: &[Transaction], fallback: i64) -> i64 {
+    latest(transactions, |t| became(t, "needs-revision"))
+        .or_else(|| {
+            latest(transactions, |t| {
+                t.kind.as_deref() == Some("request-changes")
+            })
+        })
+        .map_or(fallback, |t| t.date_created)
 }
 
 /// Revisions waiting for my review, with when review was requested if
@@ -658,22 +729,37 @@ async fn reviews(
         .await
 }
 
-/// My revisions in `list`, those with one of `statuses`, with a quick action
-/// to open them in Lando if given its URL, and with when they were accepted
-/// if given `histories` to read their transactions through.
-async fn authored(
+/// A listed revision's item, whether it's one of my accepted ones, and the
+/// job for its current review if it's mine and has one.
+struct Listed {
+    item: SourceItem,
+    accepted: bool,
+    review: Option<SourceJob>,
+}
+
+impl From<SourceItem> for Listed {
+    fn from(item: SourceItem) -> Self {
+        Self {
+            item,
+            accepted: false,
+            review: None,
+        }
+    }
+}
+
+/// My open revisions, with a quick action to open the accepted ones in
+/// Lando if given its URL, and their reviews as jobs.
+async fn mine(
     conduit: &Conduit,
     me: &str,
-    list: List,
-    statuses: &[&str],
     lando: Option<&str>,
-    histories: Option<&Histories>,
-) -> Result<Vec<SourceItem>, ConduitError> {
+    histories: &Histories,
+) -> Result<Vec<Listed>, ConduitError> {
     let revisions: Vec<Revision> = conduit
         .search(
             "differential.revision.search",
             json!({
-                "constraints": { "authorPHIDs": [me], "statuses": statuses },
+                "constraints": { "authorPHIDs": [me], "statuses": MINE },
                 "order": "updated",
             }),
         )
@@ -681,22 +767,53 @@ async fn authored(
     // Owned items, as in `reviews`.
     stream::iter(revisions)
         .map(|revision| async move {
-            let mut item = authored_item(&revision, list, lando);
-            if let Some(histories) = histories {
-                let transactions = history(conduit, histories, &revision).await?;
-                let accepted = accepted_at(&transactions, revision.fields.date_modified);
-                item.due_from = Some(timestamp(accepted));
+            let mut item = authored_item(&revision, lando);
+            let status = revision.fields.status.value.as_str();
+            let accepted = status == "accepted";
+            if !matches!(status, "needs-review" | "accepted" | "needs-revision") {
+                return Ok(Listed::from(item));
             }
-            Ok(item)
+            let transactions = history(conduit, histories, &revision).await?;
+            let modified = revision.fields.date_modified;
+            let (status, finished) = match status {
+                "needs-review" => (JobStatus::InProgress, None),
+                "accepted" => (
+                    JobStatus::Complete,
+                    Some(accepted_at(&transactions, modified)),
+                ),
+                _ => (
+                    JobStatus::Failed,
+                    Some(sent_back_at(&transactions, modified)),
+                ),
+            };
+            let finished = finished.map(timestamp);
+            item.due_from = finished;
+            let started = review_started_at(&transactions, revision.fields.date_created);
+            let review = SourceJob {
+                // A new round is a new job, so the user's state for the last
+                // one doesn't carry over.
+                id: format!("review-D{}-{started}", revision.id),
+                name: format!("Review: {}", item.title.summarized),
+                url: revision.fields.uri.clone(),
+                status,
+                started: timestamp(started),
+                finished,
+                references: item.references.clone(),
+            };
+            Ok(Listed {
+                item,
+                accepted,
+                review: Some(review),
+            })
         })
         .buffered(ITEM_REQUESTS)
         .try_collect()
         .await
 }
 
-/// The item for one of my revisions in `list`, with a link to land it in
-/// Lando if given Lando's URL.
-fn authored_item(revision: &Revision, list: List, lando: Option<&str>) -> SourceItem {
+/// The item for one of my revisions, with a link to land it in Lando if it's
+/// accepted and given Lando's URL.
+fn authored_item(revision: &Revision, lando: Option<&str>) -> SourceItem {
     let status = &revision.fields.status.name;
     let description = format!("D{} · {status}", revision.id);
     let mut item = item(revision, description);
@@ -704,11 +821,13 @@ fn authored_item(revision: &Revision, list: List, lando: Option<&str>) -> Source
         "The user's revision D{} \"{}\"",
         revision.id, item.title.summarized
     );
-    item.context = Some(match list {
-        List::Land => format!("{named} has been accepted and is ready for them to land."),
+    let accepted = revision.fields.status.value == "accepted";
+    item.context = Some(match revision.fields.status.value.as_str() {
+        "accepted" => format!("{named} has been accepted and is ready for them to land."),
+        "needs-review" => format!("{named} is waiting for review."),
         _ => format!("{named} needs more work from them (status: {status})."),
     });
-    if let Some(lando) = lando {
+    if let Some(lando) = lando.filter(|_| accepted) {
         item.actions.push(QuickAction {
             id: "lando".to_string(),
             label: "Open in Lando".to_string(),
@@ -847,8 +966,9 @@ mod tests {
     fn links_to_lando() {
         let mut accepted = revision(ME, &[]);
         accepted.id = 42;
+        accepted.fields.status.value = "accepted".into();
         accepted.fields.status.name = "Accepted".into();
-        let item = authored_item(&accepted, List::Land, Some(LANDO_URL));
+        let item = authored_item(&accepted, Some(LANDO_URL));
         assert_eq!(item.id, "D42");
         assert_eq!(
             item.description.as_ref().map(|d| d.summarized.as_str()),
@@ -870,11 +990,15 @@ mod tests {
                 url: Some("https://lando.moz.tools/D42/".into()),
             }]
         );
-        assert!(
-            authored_item(&accepted, List::Land, None)
-                .actions
-                .is_empty()
-        );
+        assert!(authored_item(&accepted, None).actions.is_empty());
+        // Only accepted revisions can be landed.
+        for status in ["draft", "needs-review", "needs-revision", "changes-planned"] {
+            accepted.fields.status.value = status.into();
+            assert!(
+                authored_item(&accepted, Some(LANDO_URL)).actions.is_empty(),
+                "{status}"
+            );
+        }
     }
 
     #[test]
@@ -882,14 +1006,24 @@ mod tests {
         let mut revision = revision(ME, &[]);
         revision.id = 43;
         revision.fields.title = "Fix it".into();
+        revision.fields.status.value = "changes-planned".into();
         revision.fields.status.name = "Changes Planned".into();
         assert_eq!(
-            authored_item(&revision, List::Work, None)
-                .context
-                .as_deref(),
+            authored_item(&revision, None).context.as_deref(),
             Some(
                 "The user's revision D43 \"Fix it\" needs more work from them (status: Changes Planned)."
             )
+        );
+    }
+
+    #[test]
+    fn revisions_waiting_for_review_say_so() {
+        let mut revision = revision(ME, &[]);
+        revision.id = 44;
+        revision.fields.title = "Fix it".into();
+        assert_eq!(
+            authored_item(&revision, None).context.as_deref(),
+            Some("The user's revision D44 \"Fix it\" is waiting for review.")
         );
     }
 
@@ -962,6 +1096,7 @@ mod tests {
 
     fn transaction(kind: &str, at: i64, fields: serde_json::Value) -> Transaction {
         Transaction {
+            id: 0,
             kind: Some(kind.into()),
             date_created: at,
             fields,
@@ -1040,6 +1175,102 @@ mod tests {
         assert_eq!(accepted_at(&history, 1), 200);
         assert_eq!(accepted_at(&history[..1], 1), 100);
         assert_eq!(accepted_at(&[], 42), 42);
+    }
+
+    fn status(at: i64, old: &str, new: &str) -> Transaction {
+        transaction("status", at, json!({ "old": old, "new": new }))
+    }
+
+    fn kind(kind: &str, at: i64) -> Transaction {
+        transaction(kind, at, json!({}))
+    }
+
+    #[test]
+    fn finds_when_a_review_round_started() {
+        let started = |history: &[Transaction]| review_started_at(history, 1);
+        // Published from a draft.
+        let published = [kind("create", 100), kind("request-review", 110)];
+        assert_eq!(started(&published), 110);
+        // Sent back, then a new diff.
+        let mut updated = published.to_vec();
+        updated.push(kind("request-changes", 150));
+        updated.push(status(150, "needs-review", "needs-revision"));
+        assert_eq!(started(&updated), 110);
+        updated.push(kind("update", 200));
+        assert_eq!(started(&updated), 200);
+        // The round's start is kept once it's reviewed.
+        updated.push(status(300, "needs-review", "accepted"));
+        assert_eq!(started(&updated), 200);
+        // Sent back, then asked for review again.
+        let mut requested = published.to_vec();
+        requested.push(status(150, "needs-review", "needs-revision"));
+        requested.push(kind("request-review", 160));
+        assert_eq!(started(&requested), 160);
+        // Acceptance lost, then a newer round.
+        let lost = [
+            kind("request-review", 100),
+            status(150, "needs-review", "accepted"),
+            status(160, "accepted", "needs-review"),
+            status(170, "needs-review", "needs-revision"),
+            kind("update", 180),
+        ];
+        assert_eq!(started(&lost[..3]), 160);
+        assert_eq!(started(&lost), 180);
+        // Changes planned, then a new diff.
+        let planned = [
+            kind("request-review", 100),
+            kind("plan-changes", 150),
+            kind("update", 160),
+        ];
+        assert_eq!(started(&planned), 160);
+        // A new diff while accepted or in review asks nothing.
+        let unchanged = [
+            kind("request-review", 100),
+            kind("update", 120),
+            status(150, "needs-review", "accepted"),
+            kind("update", 160),
+        ];
+        assert_eq!(started(&unchanged), 100);
+        // Abandoned and reclaimed.
+        let reclaimed = [
+            kind("request-review", 100),
+            kind("abandon", 150),
+            kind("reclaim", 160),
+        ];
+        assert_eq!(started(&reclaimed), 160);
+        // Created needing review, or nothing recognised.
+        assert_eq!(review_started_at(&[kind("create", 100)], 100), 100);
+        assert_eq!(review_started_at(&[kind("update", 120)], 100), 100);
+        assert_eq!(review_started_at(&[kind("comment", 120)], 100), 100);
+        assert_eq!(review_started_at(&[], 42), 42);
+    }
+
+    #[test]
+    fn finds_when_a_revision_was_sent_back() {
+        let history = [
+            transaction("request-changes", 100, json!({})),
+            status(100, "needs-review", "needs-revision"),
+            status(150, "needs-revision", "needs-review"),
+            transaction("request-changes", 200, json!({})),
+            status(200, "needs-review", "needs-revision"),
+            // Further changes asked for that didn't change the status.
+            transaction("request-changes", 300, json!({})),
+        ];
+        assert_eq!(sent_back_at(&history, 1), 200);
+        assert_eq!(sent_back_at(&history[..1], 1), 100);
+        assert_eq!(sent_back_at(&[], 42), 42);
+    }
+
+    #[test]
+    fn replays_transactions_of_one_second_in_id_order() {
+        let mut requested = kind("request-review", 100);
+        requested.id = 1;
+        let mut update = kind("update", 200);
+        update.id = 6;
+        let mut sent_back = status(200, "needs-review", "needs-revision");
+        sent_back.id = 5;
+        // Sent back, then updated, in the same second, listed newest first.
+        assert_eq!(review_started_at(&[update, sent_back, requested], 1), 200);
     }
 
     #[test]

@@ -75,6 +75,26 @@ def gmail(id): {source: "gmail", id: id};
     references: [phab(4242), bug(263547)]
   },
   {
+    id: "revision-in-review",
+    kind: "patch",
+    title: "Keep the tab strip's scroll position across restarts",
+    url: "https://phabricator.services.mozilla.com/D5300",
+    modified: at(-6),
+    description: "D5300 · Needs Review",
+    context: "The user's revision D5300 \"Keep the tab strip's scroll position across restarts\" is waiting for review.",
+    references: [phab(5300), bug(1990001)]
+  },
+  {
+    id: "revision-sent-back",
+    kind: "patch",
+    title: "Show a source's last error in its settings entry",
+    url: "https://phabricator.services.mozilla.com/D5310",
+    modified: at(-7),
+    description: "D5310 · Needs Revision",
+    context: "The user's revision D5310 \"Show a source's last error in its settings entry\" needs more work from them (status: Needs Revision).",
+    references: [phab(5310), bug(1990002)]
+  },
+  {
     id: "task-links",
     kind: "task",
     title: "Follow up on the review comments",

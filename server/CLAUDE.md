@@ -100,6 +100,17 @@ source contract and how the tests are set up.
 - **Treeherder**: refuses library default user agents with a 403, hence
   `User-Agent: tributary`. The module is `treeherder.rs` because `try` is
   a keyword.
+- **Phabricator**: a revision's history only has a `status` transaction
+  when reviewers' actions change its status as a side effect: to
+  `accepted`, to `needs-revision`, and to `needs-review` only when an
+  accepted revision loses its acceptance or its last rejecting reviewer
+  resigns or is removed. Asking for review (`request-review`, which is also
+  how a draft is published once its builds pass), `reclaim`, `reopen`,
+  `plan-changes`, `abandon`, and a new diff (`update`) putting a revision
+  that needs revision, has changes planned or is abandoned back in review
+  (or in draft, if never published) set the status with no `status`
+  transaction. `update` on an accepted, in-review or draft revision doesn't
+  change it. Checked in upstream's source and Mozilla's fork.
 - **Lando**: answers reqwest's HTTP/2 requests with a 406 (curl's are
   fine), hence `http1_only` on both clients that talk to it. Its API is
   public, so nothing is sent to authenticate. It leaves `revisions` out

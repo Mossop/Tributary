@@ -22,6 +22,14 @@ const ME: &str = "PHID-USER-me";
 const ALICE: &str = "PHID-USER-alice";
 const COLLEAGUE: &str = "PHID-USER-colleague";
 const GROUP: &str = "PHID-PROJ-group";
+/// The statuses "My patches" asks for.
+const MINE: [&str; 5] = [
+    "draft",
+    "needs-review",
+    "needs-revision",
+    "changes-planned",
+    "accepted",
+];
 
 /// The `params` JSON of a Conduit call.
 fn params(request: &Request) -> Value {
@@ -364,7 +372,7 @@ async fn follows_redirects_within_the_site() {
 }
 
 #[tokio::test]
-async fn offers_the_three_lists() {
+async fn offers_the_two_lists() {
     let app = start().await;
     let (status, options) = app
         .request(
@@ -378,8 +386,7 @@ async fn offers_the_three_lists() {
         options,
         json!([
             { "value": "review", "label": "Patches to review" },
-            { "value": "work", "label": "Patches to work on" },
-            { "value": "land", "label": "Patches ready to land" },
+            { "value": "mine", "label": "My patches" },
         ])
     );
 }
@@ -522,12 +529,13 @@ async fn lists_patches_waiting_for_my_review() {
 }
 
 #[tokio::test]
-async fn lists_my_patches_to_work_on_across_pages() {
+async fn lists_my_patches_across_pages() {
     let conduit = MockServer::start().await;
     let app = start().await;
     let constraints = |p: &Value| {
         p["constraints"]["authorPHIDs"] == json!([ME])
-            && p["constraints"]["statuses"] == json!(["draft", "needs-revision", "changes-planned"])
+            && p["constraints"]["statuses"] == json!(MINE)
+            && p["order"] == "updated"
     };
     Mock::given(path("/api/differential.revision.search"))
         .and(Params(Box::new(move |p| {
@@ -543,20 +551,20 @@ async fn lists_my_patches_to_work_on_across_pages() {
     Mock::given(path("/api/differential.revision.search"))
         .and(Params(Box::new(constraints)))
         .respond_with(page(
-            json!([revision(8, ME, ("needs-revision", "Needs Revision"), &[])]),
+            json!([revision(8, ME, ("changes-planned", "Changes Planned"), &[])]),
             Some("next"),
         ))
         .mount(&conduit)
         .await;
 
-    add_source(&app, &conduit, "work").await;
+    add_source(&app, &conduit, "mine").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
     assert_eq!(
         items(&app).await,
         [
             ("D9".to_string(), json!("D9 · Draft")),
-            ("D8".to_string(), json!("D8 · Needs Revision")),
+            ("D8".to_string(), json!("D8 · Changes Planned")),
         ]
     );
 }
@@ -572,7 +580,7 @@ async fn fails_when_a_search_matches_more_than_ten_pages() {
         ))
         .mount(&conduit)
         .await;
-    add_source(&app, &conduit, "work").await;
+    add_source(&app, &conduit, "mine").await;
     app.refresh("default").await;
     assert_eq!(items(&app).await, [("D8".to_string(), json!("D8 · Draft"))]);
 
@@ -610,7 +618,7 @@ async fn lists_my_patches_ready_to_land() {
     Mock::given(path("/api/differential.revision.search"))
         .and(Params(Box::new(|p| {
             p["constraints"]["authorPHIDs"] == json!([ME])
-                && p["constraints"]["statuses"] == json!(["accepted"])
+                && p["constraints"]["statuses"] == json!(MINE)
         })))
         .respond_with(page(
             json!([revision(10, ME, ("accepted", "Accepted"), &[])]),
@@ -618,8 +626,9 @@ async fn lists_my_patches_ready_to_land() {
         ))
         .mount(&conduit)
         .await;
+    mock_history(&conduit, "D10", json!([])).await;
 
-    add_source(&app, &conduit, "land").await;
+    add_source(&app, &conduit, "mine").await;
     app.refresh("default").await;
     assert_eq!(
         items(&app).await,
@@ -657,7 +666,7 @@ async fn rejected_tokens_need_reconnecting() {
             "type": "phabricator",
             "name": "Phabricator",
             "context": "default",
-            "config": { "account": account["id"], "list": "work" },
+            "config": { "account": account["id"], "list": "mine" },
         })),
     )
     .await;
@@ -788,13 +797,70 @@ async fn landing_is_due_after_acceptance() {
     add_source_with(
         &app,
         &conduit,
-        "land",
+        "mine",
         json!({ "days": 1, "business_days": true, "from": "requested" }),
     )
     .await;
     app.refresh("default").await;
     let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-03");
+}
+
+#[tokio::test]
+async fn work_is_due_after_changes_were_requested() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(
+            json!([
+                revision(10, ME, ("needs-revision", "Needs Revision"), &[]),
+                revision(11, ME, ("needs-review", "Needs Review"), &[]),
+                revision(12, ME, ("draft", "Draft"), &[]),
+            ]),
+            None,
+        ))
+        .mount(&conduit)
+        .await;
+    mock_history(&conduit, "D11", json!([step("request-review", MONDAY, 1)])).await;
+    mock_history(
+        &conduit,
+        "D10",
+        json!([
+            transaction("request-changes", MONDAY, json!({})),
+            transaction(
+                "status",
+                MONDAY,
+                json!({ "old": "needs-review", "new": "needs-revision" })
+            ),
+        ]),
+    )
+    .await;
+
+    add_source_with(
+        &app,
+        &conduit,
+        "mine",
+        json!({ "days": 1, "business_days": true, "from": "requested" }),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    // As stored, since D11 is hidden by its review.
+    let dues: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT item_id, due FROM items ORDER BY item_id")
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+    let due = |id: &str, due: Option<&str>| (id.to_string(), due.map(String::from));
+    // Waiting for review or a draft, there's nothing to count from.
+    assert_eq!(
+        dues,
+        [
+            due("D10", Some("2026-02-03")),
+            due("D11", None),
+            due("D12", None)
+        ]
+    );
 }
 
 /// Mocks my accepted revision D10, last modified at `modified`, as accepted
@@ -828,7 +894,7 @@ async fn histories_are_only_read_again_when_revisions_change() {
     add_source_with(
         &app,
         &conduit,
-        "land",
+        "mine",
         json!({ "days": 1, "business_days": true, "from": "requested" }),
     )
     .await;
@@ -849,7 +915,7 @@ async fn histories_are_only_read_again_when_revisions_change() {
 async fn patches_can_be_due_after_they_were_created() {
     let conduit = MockServer::start().await;
     let app = start().await;
-    let mut created = revision(10, ME, ("needs-revision", "Changes Planned"), &[]);
+    let mut created = revision(10, ME, ("changes-planned", "Changes Planned"), &[]);
     created["fields"]["dateCreated"] = json!(MONDAY);
     Mock::given(path("/api/differential.revision.search"))
         .respond_with(page(json!([created]), None))
@@ -859,7 +925,7 @@ async fn patches_can_be_due_after_they_were_created() {
     add_source_with(
         &app,
         &conduit,
-        "work",
+        "mine",
         json!({ "days": 2, "business_days": false, "from": "created" }),
     )
     .await;
@@ -867,7 +933,7 @@ async fn patches_can_be_due_after_they_were_created() {
     assert_eq!(last_error(&app).await, Value::Null);
     let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-04");
-    // Histories are only needed for the requested time.
+    // A patch whose changes are planned has no review, so no history to read.
     assert_eq!(history_calls(&conduit).await, 0);
 }
 
@@ -879,7 +945,8 @@ fn instant(at: &str) -> DateTime<Utc> {
     at.parse().unwrap()
 }
 
-/// A Conduit and a Lando, and a "Patches ready to land" source using them.
+/// A Conduit and a Lando, and "My patches" or "Patches to review" sources
+/// using them.
 struct Landing {
     app: TestApp,
     conduit: MockServer,
@@ -933,12 +1000,23 @@ impl Landing {
             .iter()
             .map(|&id| revision(id, ME, ("accepted", "Accepted"), &[]))
             .collect();
+        self.mine(revisions).await;
+    }
+
+    /// My open revisions, nothing in any other list, and empty histories
+    /// for revisions without one mocked.
+    async fn mine(&self, revisions: Vec<Value>) {
         Mock::given(path("/api/differential.revision.search"))
             .and(Params(Box::new(|p| {
-                p["constraints"]["statuses"] == json!(["accepted"])
+                p["constraints"]["statuses"] == json!(MINE)
             })))
             .respond_with(page(json!(revisions), None))
             .with_priority(1)
+            .mount(&self.conduit)
+            .await;
+        Mock::given(path("/api/transaction.search"))
+            .respond_with(page(json!([]), None))
+            .with_priority(10)
             .mount(&self.conduit)
             .await;
         Mock::given(path("/api/differential.revision.search"))
@@ -1002,8 +1080,8 @@ impl Landing {
     }
 }
 
-/// The items' ids and the jobs a fetch returns.
-async fn fetch(source: &dyn Source) -> (Vec<String>, Vec<SourceJob>) {
+/// The items' ids and all the jobs a fetch returns, in order.
+async fn fetch_all(source: &dyn Source) -> (Vec<String>, Vec<SourceJob>) {
     let mut items = Vec::new();
     let mut jobs = Vec::new();
     for entry in source.fetch().await.unwrap() {
@@ -1013,6 +1091,13 @@ async fn fetch(source: &dyn Source) -> (Vec<String>, Vec<SourceJob>) {
             entry => panic!("not an item or job: {entry:?}"),
         }
     }
+    (items, jobs)
+}
+
+/// The items' ids and the landing jobs a fetch returns.
+async fn fetch(source: &dyn Source) -> (Vec<String>, Vec<SourceJob>) {
+    let (items, mut jobs) = fetch_all(source).await;
+    jobs.retain(|job| !job.id.starts_with("review-"));
     (items, jobs)
 }
 
@@ -1034,14 +1119,27 @@ async fn landings_are_jobs() {
         .await;
     t.job(50628, "LANDED", Some(&[10])).await;
 
-    let source = t.source("land");
+    let source = t.source("mine");
+    // Items, then reviews, then landings.
+    let entries: Vec<String> = source
+        .fetch()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| match entry {
+            SourceEntry::Item(item) => format!("item {}", item.id),
+            SourceEntry::Job(job) => format!("job {}", job.id),
+            entry => panic!("not an item or job: {entry:?}"),
+        })
+        .collect();
+    assert_eq!(entries, ["item D10", "job review-D10-0", "job 50628"]);
     let (items, jobs) = fetch(&*source).await;
     assert_eq!(items, ["D10"]);
     assert_eq!(
         jobs,
         [SourceJob {
             id: "50628".into(),
-            name: "Change 10".into(),
+            name: "Landing: Change 10".into(),
             url: format!("{}/D10/", t.lando.uri()),
             status: JobStatus::Complete,
             started: instant(CREATED),
@@ -1075,9 +1173,9 @@ async fn a_stack_landed_together_is_one_job_named_after_its_tip() {
     // Lando's order, not the revisions' numbers, says which is the tip.
     t.job(7, "IN_PROGRESS", Some(&[12, 11, 10])).await;
 
-    let job = only_job(&*t.source("land")).await;
+    let job = only_job(&*t.source("mine")).await;
     assert_eq!(job.id, "7");
-    assert_eq!(job.name, "Change 10");
+    assert_eq!(job.name, "Landing: Change 10");
     assert_eq!(job.url, format!("{}/D10/", t.lando.uri()));
     assert_eq!(job.status, JobStatus::InProgress);
     assert_eq!(job.finished, None);
@@ -1118,7 +1216,7 @@ async fn the_tip_is_the_highest_revision_when_lando_withholds_it() {
     // The tip isn't one of the revisions that reported it.
     t.job(8, "WAITING", Some(&[11, 99])).await;
 
-    let (_, jobs) = fetch(&*t.source("land")).await;
+    let (_, jobs) = fetch(&*t.source("mine")).await;
     let named: Vec<(&str, &str, &str)> = jobs
         .iter()
         .map(|j| {
@@ -1131,7 +1229,10 @@ async fn the_tip_is_the_highest_revision_when_lando_withholds_it() {
         .collect();
     assert_eq!(
         named,
-        [("7", "Change 12", "D12"), ("8", "Change 11", "D11")]
+        [
+            ("7", "Landing: Change 12", "D12"),
+            ("8", "Landing: Change 11", "D11")
+        ]
     );
     assert_eq!(
         jobs[0].references,
@@ -1163,8 +1264,8 @@ async fn the_tip_is_the_highest_revision_when_its_url_is_unexpected() {
         .mount(&t.lando)
         .await;
 
-    let job = only_job(&*t.source("land")).await;
-    assert_eq!(job.name, "Change 11");
+    let job = only_job(&*t.source("mine")).await;
+    assert_eq!(job.name, "Landing: Change 11");
     assert_eq!(job.url, format!("{}/D11/", t.lando.uri()));
 }
 
@@ -1191,7 +1292,7 @@ async fn maps_landing_statuses() {
     }
     t.landings(landings).await;
 
-    let (_, jobs) = fetch(&*t.source("land")).await;
+    let (_, jobs) = fetch(&*t.source("mine")).await;
     let found: Vec<(String, JobStatus, bool)> = jobs
         .into_iter()
         .map(|j| (j.id, j.status, j.finished.is_some()))
@@ -1207,7 +1308,7 @@ async fn maps_landing_statuses() {
     let t = Landing::start().await;
     t.accepted(&[1]).await;
     t.landings(json!({ "D1": [landing(1, "EXPLODED")] })).await;
-    assert_eq!(fetch(&*t.source("land")).await, (vec!["D1".into()], vec![]));
+    assert_eq!(fetch(&*t.source("mine")).await, (vec!["D1".into()], vec![]));
     assert_eq!(t.lando_asked().await, [LANDINGS]);
 }
 
@@ -1221,7 +1322,7 @@ async fn only_the_latest_landing_counts() {
     .await;
     t.job(52391, "FAILED", Some(&[10])).await;
 
-    let job = only_job(&*t.source("land")).await;
+    let job = only_job(&*t.source("mine")).await;
     assert_eq!(job.id, "52391");
     assert_eq!(job.status, JobStatus::Failed);
     assert_eq!(t.lando_asked().await, [LANDINGS, "/landing_jobs/52391/"]);
@@ -1234,7 +1335,7 @@ async fn revisions_without_landings_have_no_jobs() {
     // One with none, the other left out.
     t.landings(json!({ "D10": [] })).await;
 
-    let (mut items, jobs) = fetch(&*t.source("land")).await;
+    let (mut items, jobs) = fetch(&*t.source("mine")).await;
     items.sort();
     assert_eq!(items, ["D10", "D11"]);
     assert!(jobs.is_empty());
@@ -1245,10 +1346,27 @@ async fn revisions_without_landings_have_no_jobs() {
 async fn lando_is_only_asked_about_accepted_revisions() {
     let t = Landing::start().await;
     t.accepted(&[]).await;
-    assert_eq!(fetch(&*t.source("land")).await, (vec![], vec![]));
+    assert_eq!(fetch(&*t.source("mine")).await, (vec![], vec![]));
     assert!(t.lando_asked().await.is_empty());
 
-    // Other lists never ask, whatever they show.
+    // Of my patches, only the accepted ones.
+    let t = Landing::start().await;
+    t.mine(vec![
+        revision(1, ME, ("needs-review", "Needs Review"), &[]),
+        revision(2, ME, ("draft", "Draft"), &[]),
+        revision(3, ME, ("needs-revision", "Needs Revision"), &[]),
+        revision(10, ME, ("accepted", "Accepted"), &[]),
+    ])
+    .await;
+    t.landings(json!({ "D10": [] })).await;
+    let (items, _) = fetch(&*t.source("mine")).await;
+    assert_eq!(items, ["D1", "D2", "D3", "D10"]);
+    let requests = t.lando.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let query: Vec<(String, String)> = requests[0].url.query_pairs().into_owned().collect();
+    assert_eq!(query, [("revision_id".into(), "D10".into())]);
+
+    // Patches to review never ask.
     let t = Landing::start().await;
     let needs_review = ("needs-review", "Needs Review");
     Mock::given(path("/api/differential.revision.search"))
@@ -1268,19 +1386,11 @@ async fn lando_is_only_asked_about_accepted_revisions() {
         ))
         .mount(&t.conduit)
         .await;
-    Mock::given(path("/api/differential.revision.search"))
-        .and(Params(Box::new(|p| {
-            p["constraints"]["statuses"][0] == "draft"
-        })))
-        .respond_with(page(
-            json!([revision(2, ME, ("draft", "Draft"), &[])]),
-            None,
-        ))
-        .mount(&t.conduit)
-        .await;
     t.accepted(&[]).await;
-    assert_eq!(fetch(&*t.source("review")).await.0, ["D1"]);
-    assert_eq!(fetch(&*t.source("work")).await.0, ["D2"]);
+    assert_eq!(
+        fetch_all(&*t.source("review")).await,
+        (vec!["D1".into()], vec![])
+    );
     assert!(t.lando_asked().await.is_empty());
 }
 
@@ -1310,7 +1420,7 @@ async fn lando_failures_fail_fetches() {
             .respond_with(details)
             .mount(&t.lando)
             .await;
-        let error = t.source("land").fetch().await.unwrap_err().to_string();
+        let error = t.source("mine").fetch().await.unwrap_err().to_string();
         assert!(error.contains("Lando"), "{error}");
         assert!(!t.accounts.is_revoked(&t.account));
     }
@@ -1332,7 +1442,7 @@ async fn landing_details_are_asked_for_once_per_status() {
     t.landings(json!({ "D10": [landing(5, "LANDED")] })).await;
     t.job(5, "LANDED", Some(&[10])).await;
 
-    let source = t.source("land");
+    let source = t.source("mine");
     let details = || async {
         t.lando_asked()
             .await
@@ -1366,7 +1476,7 @@ async fn landings_in_progress_hide_their_patches() {
                 "type": "phabricator",
                 "name": "Phabricator",
                 "context": "default",
-                "config": t.config("land"),
+                "config": t.config("mine"),
             })),
         )
         .await;
@@ -1377,10 +1487,257 @@ async fn landings_in_progress_hide_their_patches() {
     let jobs = t.app.get("/api/contexts/default/jobs").await;
     assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
     assert_eq!(jobs[0]["id"], "5");
-    assert_eq!(jobs[0]["name"], "Change 10");
+    assert_eq!(jobs[0]["name"], "Landing: Change 10");
     assert_eq!(jobs[0]["status"], "in_progress");
     assert_eq!(
         items(&t.app).await,
         [("D11".to_string(), json!("D11 · Accepted"))]
     );
+}
+
+/// A status transaction, with an id of its own.
+fn became(at: i64, id: u64, old: &str, new: &str) -> Value {
+    json!({
+        "id": id,
+        "type": "status",
+        "dateCreated": at,
+        "fields": { "old": old, "new": new },
+    })
+}
+
+/// A transaction of `kind` without fields, with an id of its own.
+fn step(kind: &str, at: i64, id: u64) -> Value {
+    json!({ "id": id, "type": kind, "dateCreated": at, "fields": {} })
+}
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).unwrap()
+}
+
+/// Revision D`id` of mine with `status`, created at `created`.
+fn mine(id: u64, status: (&str, &str), created: i64) -> Value {
+    let mut revision = revision(id, ME, status, &[]);
+    revision["fields"]["dateCreated"] = json!(created);
+    revision
+}
+
+/// The revisions whose histories were asked for, in order.
+async fn histories_asked(conduit: &MockServer) -> Vec<String> {
+    let requests = conduit.received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|r| r.url.path() == "/api/transaction.search")
+        .map(|r| params(r)["objectIdentifier"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn reviews_of_my_patches_are_jobs() {
+    let t = Landing::start().await;
+    let created = MONDAY - 24 * HOUR;
+    t.mine(vec![
+        mine(1, ("needs-review", "Needs Review"), created),
+        mine(2, ("accepted", "Accepted"), created),
+        mine(3, ("needs-revision", "Needs Revision"), created),
+        mine(4, ("draft", "Draft"), created),
+        mine(5, ("changes-planned", "Changes Planned"), created),
+        // Created needing review, with no change of status since.
+        mine(6, ("needs-review", "Needs Review"), created),
+    ])
+    .await;
+    mock_history(
+        &t.conduit,
+        "D1",
+        json!([
+            // A new diff after being sent back.
+            step("update", MONDAY, 3),
+            became(MONDAY - HOUR, 2, "needs-review", "needs-revision"),
+            step("request-review", MONDAY - 2 * HOUR, 1),
+        ]),
+    )
+    .await;
+    mock_history(
+        &t.conduit,
+        "D2",
+        json!([
+            became(MONDAY + HOUR, 5, "needs-review", "accepted"),
+            step("accept", MONDAY + HOUR, 4),
+            step("request-review", MONDAY, 3),
+        ]),
+    )
+    .await;
+    mock_history(
+        &t.conduit,
+        "D3",
+        json!([
+            became(MONDAY + 2 * HOUR, 7, "needs-review", "needs-revision"),
+            step("request-changes", MONDAY + 2 * HOUR, 6),
+            step("request-review", MONDAY, 5),
+        ]),
+    )
+    .await;
+    t.landings(json!({})).await;
+
+    let (items, jobs) = fetch_all(&*t.source("mine")).await;
+    assert_eq!(items, ["D1", "D2", "D3", "D4", "D5", "D6"]);
+    let review = |id: u64, started: i64, status, finished: Option<i64>| SourceJob {
+        id: format!("review-D{id}-{started}"),
+        name: format!("Review: Change {id}"),
+        url: format!("https://phab.test/D{id}"),
+        status,
+        started: at(started),
+        finished: finished.map(at),
+        references: vec![phab(id), bugzilla(id)],
+    };
+    assert_eq!(
+        jobs,
+        [
+            review(1, MONDAY, JobStatus::InProgress, None),
+            review(2, MONDAY, JobStatus::Complete, Some(MONDAY + HOUR)),
+            review(3, MONDAY, JobStatus::Failed, Some(MONDAY + 2 * HOUR)),
+            review(6, created, JobStatus::InProgress, None),
+        ]
+    );
+    // Drafts and patches with changes planned have no review to read.
+    assert_eq!(histories_asked(&t.conduit).await, ["D1", "D2", "D3", "D6"]);
+}
+
+/// Mocks my revision D10 as `status`, last modified at `modified`, with
+/// `history`, until the guards are dropped.
+async fn mock_mine(
+    conduit: &MockServer,
+    status: (&str, &str),
+    modified: i64,
+    history: Value,
+) -> [MockGuard; 2] {
+    let mut revision = mine(10, status, MONDAY - 24 * HOUR);
+    revision["fields"]["dateModified"] = json!(modified);
+    let search = Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(json!([revision]), None))
+        .mount_as_scoped(conduit)
+        .await;
+    let history = Mock::given(path("/api/transaction.search"))
+        .respond_with(page(history, None))
+        .mount_as_scoped(conduit)
+        .await;
+    [search, history]
+}
+
+#[tokio::test]
+async fn each_review_round_is_a_new_job() {
+    let t = Landing::start().await;
+    let source = t.source("mine");
+    let needs_review = ("needs-review", "Needs Review");
+    let first = json!([step("request-review", MONDAY, 1)]);
+    let guards = mock_mine(&t.conduit, needs_review, MONDAY, first.clone()).await;
+    let (_, jobs) = fetch_all(&*source).await;
+    assert_eq!(jobs[0].id, format!("review-D10-{MONDAY}"));
+    // Its history is read once while the revision doesn't change.
+    let (_, again) = fetch_all(&*source).await;
+    assert_eq!(again, jobs);
+    assert_eq!(history_calls(&t.conduit).await, 1);
+    drop(guards);
+
+    // Sent back, then a new diff the next day.
+    let next = MONDAY + 24 * HOUR;
+    let mut history = first.as_array().unwrap().clone();
+    history.push(became(MONDAY + HOUR, 2, "needs-review", "needs-revision"));
+    history.push(step("update", next, 3));
+    let _guards = mock_mine(&t.conduit, needs_review, next, json!(history)).await;
+    let (_, jobs) = fetch_all(&*source).await;
+    // Read again, as the revision changed.
+    assert_eq!(history_calls(&t.conduit).await, 2);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, format!("review-D10-{next}"));
+    assert_eq!(jobs[0].started, at(next));
+    assert_eq!(jobs[0].status, JobStatus::InProgress);
+}
+
+#[tokio::test]
+async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    // Relative to now, as the jobs API lists jobs finished in the last day.
+    let now = Utc::now().timestamp();
+    let (published, sent) = (now - 3 * HOUR, now - 2 * HOUR);
+    let sent_back = json!([
+        step("request-review", published, 1),
+        became(sent, 2, "needs-review", "needs-revision"),
+    ]);
+    let guards = mock_mine(
+        &conduit,
+        ("needs-revision", "Needs Revision"),
+        sent,
+        sent_back.clone(),
+    )
+    .await;
+    add_source(&app, &conduit, "mine").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    let source = app.get("/api/sources").await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let group = app.group(&source, "D10").await;
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/title"),
+            Some(json!({ "title": "My change" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The failed review is listed, and hidden by the user.
+    let jobs = app.get("/api/contexts/default/jobs").await;
+    let failed = format!("review-D10-{published}");
+    assert_eq!(jobs[0]["id"], failed, "{jobs}");
+    assert_eq!(jobs[0]["status"], "failed");
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/jobs/{source}/{failed}/hide"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.get("/api/contexts/default/jobs").await, json!([]));
+    drop(guards);
+
+    // Asked for review again: a new round, listed and hiding the patch.
+    let mut history = sent_back.as_array().unwrap().clone();
+    let asked = now - HOUR;
+    history.push(step("request-review", asked, 3));
+    let guards = mock_mine(
+        &conduit,
+        ("needs-review", "Needs Review"),
+        asked,
+        json!(history.clone()),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert!(items(&app).await.is_empty());
+    let jobs = app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
+    assert_eq!(jobs[0]["id"], format!("review-D10-{asked}"));
+    assert_eq!(jobs[0]["name"], "Review: Change 10");
+    assert_eq!(jobs[0]["status"], "in_progress");
+    drop(guards);
+
+    // Accepted: the same group is back, with its title.
+    history.push(became(asked + 60, 4, "needs-review", "accepted"));
+    let _guards = mock_mine(
+        &conduit,
+        ("accepted", "Accepted"),
+        asked + 60,
+        json!(history),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    let groups = app.get("/api/contexts/default/items").await;
+    assert_eq!(groups.as_array().unwrap().len(), 1, "{groups}");
+    assert_eq!(groups[0]["id"], group);
+    assert_eq!(groups[0]["title"], "My change");
+    assert_eq!(groups[0]["items"][0]["description"], "D10 · Accepted");
 }

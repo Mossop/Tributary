@@ -1,12 +1,15 @@
-# Jobs for the demo's "Try" stub source: try pushes, for the "Waiting on"
-# card. Times are relative to now, so they read the same whenever it's run.
-# The one in progress tests D4242 and bug 263547, which demo items also
-# refer to, so their group is hidden from the lists while it runs. The one
-# that finished 30 hours ago is too old to be listed.
+# Jobs for the demo's "Try" stub source, for the "Waiting on" card: try
+# pushes and Phabricator reviews. Times are relative to now, so they read
+# the same whenever it's run. The push in progress tests D4242 and bug
+# 263547, and the review in progress is of D5300, which demo items also
+# refer to, so their groups are hidden from the lists while they run. The
+# failed review is of D5310, which is listed. The push that finished 30
+# hours ago is too old to be listed.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
+def review(id): "https://phabricator.services.mozilla.com/D\(id)";
 def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revision=\(revision)";
 
 [
@@ -53,5 +56,22 @@ def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revisi
     started: at(-31),
     finished: at(-30),
     references: [bug(1954321)]
+  },
+  {
+    id: "review-D5300",
+    name: "Review: Keep the tab strip's scroll position across restarts",
+    url: review(5300),
+    status: "in_progress",
+    started: at(-6),
+    references: [phab(5300), bug(1990001)]
+  },
+  {
+    id: "review-D5310",
+    name: "Review: Show a source's last error in its settings entry",
+    url: review(5310),
+    status: "failed",
+    started: at(-30),
+    finished: at(-7),
+    references: [phab(5310), bug(1990002)]
   }
 ]

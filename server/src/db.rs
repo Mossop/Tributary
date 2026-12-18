@@ -3363,6 +3363,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_merges_phabricator_lists_into_my_patches() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(35, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position)
+             VALUES ('c1', 'C1', 0), ('c2', 'C2', 1), ('c3', 'C3', 2)",
+            "INSERT INTO sources (id, type, name, config, due_days, context_id) VALUES
+                 ('work', 'phabricator', 'Work', '{\"account\":\"a\",\"list\":\"work\"}', NULL, 'c1'),
+                 ('land', 'phabricator', 'Land', '{\"account\":\"a\",\"list\":\"land\"}', 2, 'c1'),
+                 ('other-account', 'phabricator', 'B', '{\"account\":\"b\",\"list\":\"land\"}', NULL, 'c1'),
+                 ('review', 'phabricator', 'Review', '{\"account\":\"a\",\"list\":\"review\"}', NULL, 'c1'),
+                 ('stub', 'stub', 'Stub', '{\"account\":\"a\",\"list\":\"land\"}', NULL, 'c1'),
+                 ('land-alone', 'phabricator', 'Land', '{\"account\":\"a\",\"list\":\"land\"}', NULL, 'c2'),
+                 ('work-alone', 'phabricator', 'Work', '{\"account\":\"a\",\"list\":\"work\"}', NULL, 'c3')",
+            "INSERT INTO items (source_id, item_id, title, url, modified) VALUES
+                 ('work', 'D1', 'One', 'u1', 1),
+                 ('land', 'D2', 'Two', 'u2', 2),
+                 ('land', 'D1', 'One again', 'u1', 3),
+                 ('other-account', 'D3', 'Three', 'u3', 4)",
+            "INSERT INTO jobs (source_id, job_id, name, url, status, started, refs, hidden)
+             VALUES ('land', '50', 'Landing', 'u', 'complete', 1, '[]', 1)",
+            "INSERT INTO agenda_events (source_id, event_id, title, url, response, all_day)
+             VALUES ('land', 'e', 'E', 'u', 'accepted', 0)",
+            "INSERT INTO source_status (source_id, last_attempt) VALUES ('land', 1), ('work', 1)",
+            "INSERT INTO link_labels (owner, source_id, owner_id, ref_source, ref_id, label)
+             VALUES ('item', 'land', 'D2', 'web', 'x', 'L')",
+            // The user's state for the accepted patch's group.
+            "INSERT INTO groups (id, title, due_override) VALUES (7, 'Kept', '2026-01-20')",
+            "INSERT INTO group_members (context_id, url, group_id, due_overridden)
+             VALUES ('c1', 'u2', 7, 1)",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run(&pool).await.unwrap();
+
+        let sources: Vec<(String, String, Option<i64>)> =
+            sqlx::query_as("SELECT id, config, due_days FROM sources ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let source = |id: &str, account: &str, list: &str| {
+            (
+                id.to_string(),
+                format!("{{\"account\":\"{account}\",\"list\":\"{list}\"}}"),
+                None,
+            )
+        };
+        assert_eq!(
+            sources,
+            [
+                source("land-alone", "a", "mine"),
+                source("other-account", "b", "mine"),
+                source("review", "a", "review"),
+                source("stub", "a", "land"),
+                source("work", "a", "mine"),
+                source("work-alone", "a", "mine"),
+            ]
+        );
+        let items: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT source_id, item_id, title FROM items ORDER BY item_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let item = |source: &str, id: &str, title: &str| {
+            (source.to_string(), id.to_string(), title.to_string())
+        };
+        assert_eq!(
+            items,
+            [
+                item("work", "D1", "One"),
+                item("work", "D2", "Two"),
+                item("other-account", "D3", "Three"),
+            ]
+        );
+        let jobs: Vec<(String, String, bool)> =
+            sqlx::query_as("SELECT source_id, job_id, hidden FROM jobs")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs, [("work".to_string(), "50".to_string(), true)]);
+        let left: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM agenda_events),
+                    (SELECT count(*) FROM link_labels),
+                    (SELECT count(*) FROM source_status WHERE source_id = 'land')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, (0, 0, 0));
+
+        // The regroup on startup keeps the moved patch's group and its state.
+        regroup(&pool, Utc::now()).await.unwrap();
+        let group: (i64, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT g.id, g.title, g.due_override FROM group_members m
+             JOIN groups g ON g.id = m.group_id
+             WHERE m.context_id = 'c1' AND m.url = 'u2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            group,
+            (7, Some("Kept".to_string()), Some("2026-01-20".to_string()))
+        );
+    }
+
+    #[tokio::test]
     async fn group_ids_are_not_reused() {
         let pool = pool().await;
         let (one, two) = (item("one", 1, None), item("two", 2, None));

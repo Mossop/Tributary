@@ -40,7 +40,8 @@ for calendar in work team; do
     curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 done
 
-# A stub source of the try pushes in demo-jobs.jq, for the "Waiting on" card.
+# A stub source of the try pushes and reviews in demo-jobs.jq, for the
+# "Waiting on" card.
 jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   '{type: "stub", name: "Try", context: "demo", config: {jobs: $jobs[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null

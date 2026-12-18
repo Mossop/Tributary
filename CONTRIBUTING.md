@@ -68,7 +68,7 @@ of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
-server restarts), and a "Try" stub source of the try pushes in
+server restarts), and a "Try" stub source of the try pushes and two Phabricator reviews in
 `dev/demo-jobs.jq`, for the "Waiting on" card. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 `dev/demo.sh` won't seed a server that already has sources or a "demo"
 context, such as `mise run dev` holding `:8081`.
@@ -665,3 +665,5 @@ What the current sources reference:
   aren't resolved for jobs.
 - Phabricator landings (jobs) reference each revision reporting the
   landing (`phab`) and its bug, in ascending revision order.
+- Phabricator reviews (jobs) reference what their revision's item does:
+  the revision and its bug.

@@ -12,8 +12,8 @@ prioritised list, so you can see everything you need to do in one place.
 ## Features
 
 - **Sources** for GitHub (issue and pull request searches), Google Tasks,
-  Google Calendar, Gmail (conversation searches), Phabricator (patches to review, to work on
-  and ready to land), Bugzilla (bugs assigned to you, or with flags
+  Google Calendar, Gmail (conversation searches), Phabricator (patches to review, or
+  your own with their reviews and landings), Bugzilla (bugs assigned to you, or with flags
   requested of you), Slack (saved messages or to-dos, through an MCP
   gateway) and Try pushes (your pushes to Mozilla's Try server, from
   Treeherder). Sources are polled in the background, more slowly while nobody

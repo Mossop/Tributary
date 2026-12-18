@@ -240,10 +240,13 @@ pub struct Reviewer {
 }
 
 /// One change to a revision, e.g. `reviewers` (with `fields.operations`),
-/// `accept`, `request-review`, `update` (a new diff) or `status` (with
-/// `fields.old` and `fields.new`).
+/// `accept`, `request-changes`, `request-review`, `update` (a new diff) or
+/// `status` (with `fields.old` and `fields.new`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Transaction {
+    /// Increasing, so it orders transactions made in the same second.
+    #[serde(default)]
+    pub id: u64,
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
     /// Epoch seconds.

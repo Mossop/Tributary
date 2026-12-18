@@ -472,22 +472,49 @@ A Phabricator account and which patches to show:
   requested changes on are left out until they're updated. A group's request
   is ignored when another member of that group is a reviewer themselves (and
   hasn't resigned). Your own revisions are left out.
-- **Patches to work on**: your revisions that are drafts, need revision or
-  have changes planned.
-- **Patches ready to land**: your accepted revisions. On Mozilla's
-  Phabricator each has an "Open in Lando" quick action, and their landings
-  in Lando are shown as [jobs](#jobs) under "Waiting on": each revision's
-  latest landing, one line per landing, so a stack landed together is one
-  line, named after its tip and referring to every revision in it and their
-  bugs, linking to the tip in Lando. While a landing is in progress its
-  patches are left out of the list along with the rest of their groups
-  (e.g. their bugs); a failed or cancelled landing brings them back. Once a
-  landing succeeds, its patches can briefly reappear beside the completed
-  landing until Phabricator closes the revisions, then both go. Lando is
-  asked without your Phabricator token. A landing in a state Tributary
-  doesn't know isn't shown, and its patches stay listed. If Lando can't be
-  reached or gives an answer Tributary doesn't understand, the source fails
-  (keeping what it last showed) until it can.
+- **My patches**: your open revisions: drafts, those waiting for review,
+  needing revision, with changes planned, and accepted. On Mozilla's
+  Phabricator accepted ones have an "Open in Lando" quick action.
+
+Each of your revisions' reviews is shown as a [job](#jobs) under "Waiting
+on", named "Review: _title_", linking to the revision and referring to it
+and its bug:
+
+- waiting for review: **in progress**, from the start of its round of
+  review;
+- accepted: **complete**, finished when it was accepted;
+- needing revision: **failed**, finished when it last changed to needing
+  revision.
+
+Drafts and revisions with changes planned have none. A round of review
+starts when you publish the patch, ask for review again, or update a patch
+that was sent back or had changes planned (or when it was created, if its
+history doesn't say). Each round is a new job, so snoozing or hiding one
+doesn't carry over to the next. While a review is in progress the patch is left
+out of the list along with the rest of its group (e.g. its bug, and
+anything else about that bug), as there's nothing to do until it's
+reviewed; hiding the job brings them back. Once reviewed, the same row
+returns with its dates and title as you left them, and the finished job
+shows the outcome for a day. A row you snoozed stays snoozed: the patch
+isn't new, so its review finishing doesn't bring it back.
+
+On Mozilla's Phabricator, the accepted revisions' landings in Lando are
+also shown as jobs: each revision's latest landing, one line per landing,
+so a stack landed together is one line, named "Landing: _title_" after its
+tip and referring to every revision in it and their bugs, linking to the
+tip in Lando. While a landing is in progress its patches are left out of
+the list along with the rest of their groups; a failed or cancelled
+landing brings them back. Once a landing succeeds, its patches can briefly
+reappear beside the completed landing until Phabricator closes the
+revisions, then both go. Lando is asked without your Phabricator token. A
+landing in a state Tributary doesn't know isn't shown, and its patches
+stay listed. If Lando can't be reached or gives an answer Tributary
+doesn't understand, the source fails (keeping what it last showed) until
+it can.
+
+Working out the reviews costs a request per revision waiting for review,
+accepted or needing revision, made again only once the revision has
+changed.
 
 Each list is read up to 1,000 revisions; with more, the source shows an
 error instead, keeping what it last showed.
@@ -497,6 +524,12 @@ than in the title, along with the spaces, dashes, or `:`, `,` or `.` and a
 space after it ("Bug 123: Fix it" is "Fix it"). Other punctuation is the
 title's own and stays (".eslintrc", "#include"), and a title that's only
 "Bug N" is shown whole.
+
+Upgrading turns sources showing "Patches to work on" or "Patches ready to
+land", lists that have been merged, into "My patches". Where a context had
+both for one account, the "Patches ready to land" one is removed, and its
+name and default due date go with it; its patches keep their rows under the
+other.
 
 ### Bugzilla
 
@@ -616,15 +649,18 @@ on the same day:
     team's, if not yours).
   - Phabricator: when review was last asked of you or your group (being
     added, the author requesting review again, or a new diff after you
-    reviewed an older one) for patches to review; when the patch was
-    accepted for patches ready to land.
+    reviewed an older one) for patches to review; for your own patches,
+    when an accepted one was accepted or when one needing revision last
+    changed to needing it (a further request for changes on a patch already
+    needing revision doesn't move it; others have none).
   - Bugzilla: when the request was made, for requests.
 
 Items without the chosen time (e.g. GitHub issues when counting from
 review requests) get no default due date. Working out the requested time
 costs Phabricator a request per item, made again only once the patch has
 changed, and makes GitHub's search slower, so it's only done when counting
-from it. A due date you set on the dashboard
+from it (Phabricator's "My patches" reads them anyway, for its review
+jobs). A due date you set on the dashboard
 replaces a default one as it does a source's (see
 [Dates](#dates)).
 
