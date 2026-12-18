@@ -29,8 +29,8 @@ const REPO: &str = "firefox-dev";
 const SITE_URL: &str = "https://treeherder.mozilla.org";
 const DEFAULT_API_URL: &str = SITE_URL;
 const DEFAULT_LANDO_URL: &str = "https://lando.moz.tools";
-/// Pushes older than this aren't jobs: their tasks' 24 hour deadline has
-/// passed, so they finished more than 24 hours ago.
+/// Pushes older than this aren't jobs, so they leave the dashboard: their
+/// tasks' 24 hour deadline has passed, so they've finished.
 const RECENT: Duration = Duration::hours(48);
 /// Pushes asked for at most.
 const PUSHES: usize = 20;

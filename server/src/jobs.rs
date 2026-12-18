@@ -9,16 +9,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::db;
 use crate::sources::references::{Described, Reference};
 use crate::sources::{JobStatus, SourceJob};
-
-/// How long a finished job is listed for.
-const LISTED_FOR: Duration = Duration::hours(24);
 
 /// A stored job, with the source it came from and the user's state.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -219,9 +216,9 @@ pub async fn hide(pool: &SqlitePool, source_id: &str, job_id: &str) -> sqlx::Res
     Ok(())
 }
 
-/// The jobs of the given sources that aren't hidden and are in progress or
-/// finished in the last 24 hours, most recently started first, with their
-/// references described as items' are (without link labels).
+/// The jobs of the given sources that aren't hidden, finished or not, most
+/// recently started first, with their references described as items' are
+/// (without link labels). `now` decides which snoozes have ended.
 pub async fn list_jobs(
     pool: &SqlitePool,
     source_ids: &[&str],
@@ -235,12 +232,10 @@ pub async fn list_jobs(
         FROM jobs
         WHERE source_id IN (SELECT value FROM json_each(?1))
           AND NOT hidden
-          AND (status = 'in_progress' OR finished > ?2)
         ORDER BY started DESC, source_id, job_id
         "#,
     )
     .bind(ids)
-    .bind(to_ms(now - LISTED_FOR))
     .fetch_all(pool)
     .await?;
     let jobs: Vec<SourceJob> = rows
@@ -301,7 +296,7 @@ pub async fn suppressing_references(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use chrono::{Duration, TimeZone};
 
     use super::*;
     use crate::db::connect_in_memory;
@@ -397,7 +392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_jobs_in_progress_or_finished_in_the_last_day() {
+    async fn lists_jobs_however_long_ago_they_finished() {
         let pool = pool().await;
         replace_jobs(
             &pool,
@@ -411,19 +406,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let listed = |now| {
-            let pool = pool.clone();
-            async move {
-                list_jobs(&pool, &["s"], now)
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|job| job.job.id)
-                    .collect::<Vec<_>>()
-            }
-        };
-        assert_eq!(listed(time(26)).await, ["recent", "running"]);
-        assert_eq!(listed(time(34)).await, ["running"]);
+        hide(&pool, "s", "recent").await.unwrap();
+        let listed: Vec<String> = list_jobs(&pool, &["s"], time(24 * 30))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|job| job.job.id)
+            .collect();
+        // All started together, so in id order.
+        assert_eq!(listed, ["old", "running"]);
         assert!(
             list_jobs(&pool, &["other"], time(24))
                 .await

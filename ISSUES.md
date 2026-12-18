@@ -41,8 +41,7 @@ later failures in the push aren't reported.
 Left as is: hiding the bug's work while its job runs is the point of the
 feature, and a job can be hidden by hand. For reviews, by the owner's
 decision: the finished review job shows as complete or failed under
-"Waiting on" for 24 hours, which is the sign to look again (so after a
-weekend there may be no sign left).
+"Waiting on" until hidden, which is the sign to look again.
 
 ### A finished review doesn't wake a snoozed patch
 
@@ -51,8 +50,7 @@ review job), so when the review finishes nothing new joins its group, and
 a group the user snoozed stays snoozed.
 
 Left as is, by the owner's decision: the finished review job under
-"Waiting on" is the signal, though it's only listed for 24 hours, so after
-a weekend there may be no sign left.
+"Waiting on" is the signal, and stays listed until hidden.
 
 ### A Lando failure stops every patch and review job updating
 

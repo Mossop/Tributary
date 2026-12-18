@@ -495,7 +495,8 @@ out of the list along with the rest of its group (e.g. its bug, and
 anything else about that bug), as there's nothing to do until it's
 reviewed; hiding the job brings them back. Once reviewed, the same row
 returns with its dates and title as you left them, and the finished job
-shows the outcome for a day. A row you snoozed stays snoozed: the patch
+shows the outcome until you hide it, the revision is closed, or it has
+no review any more (changes planned, or another round starts). A row you snoozed stays snoozed: the patch
 isn't new, so its review finishing doesn't bring it back.
 
 On Mozilla's Phabricator, the accepted revisions' landings in Lando are
@@ -601,8 +602,8 @@ Your pushes to Mozilla's Try server, from Treeherder, shown as
 [jobs](#jobs). The only setting is **Author**, the email address your
 pushes are made with. No account is needed, as Treeherder can be read
 without one. Only pushes to `firefox-dev` from the last 48 hours are
-followed: Try tasks have a 24 hour deadline, so older pushes finished more
-than a day ago. Only your 20 most recent pushes are looked at, so with more
+followed, so a push drops off the "Waiting on" card 48 hours after it was
+made (Try tasks have a 24 hour deadline, so it has finished by then). Only your 20 most recent pushes are looked at, so with more
 in that time the older ones aren't shown, even while in progress.
 
 A push's status leaves out tier 3 jobs, and failures classified as fixed by
@@ -756,10 +757,11 @@ every minute while the page is visible.
 
 Jobs are things you're waiting on rather than doing, such as a CI run,
 from sources that report them. A context lists its sources' jobs, most
-recently started first: those in progress, and those that finished
-(completed, failed or were cancelled) in the last 24 hours. A job's finish
-time is the one its source gives, else when the dashboard first saw it
-finished, or its start if it was already finished when first seen.
+recently started first, whether in progress or finished (completed,
+failed or cancelled). A finished job stays listed until its source stops
+returning it or you hide it. A job's finish time is the one its source
+gives, else when the dashboard first saw it finished, or its start if it
+was already finished when first seen.
 
 While a job is in progress, items referring to what it's about (e.g. the
 bug or patch it's testing) are left out of the list, along with the rest

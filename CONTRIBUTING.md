@@ -251,8 +251,7 @@ registry of source types and the running sources.
   runs. They aren't items either: no groups, dates, kinds or summaries,
   but they have the user's state (hidden, snoozed until a time or until
   their status changes), kept while the source returns them.
-  `jobs::list_jobs` lists a context's that are in progress or finished in
-  the last 24 hours, and `db::list_groups` leaves out of the list (not
+  `jobs::list_jobs` lists a context's unhidden ones, finished or not, and `db::list_groups` leaves out of the list (not
   the Snoozed view) every group with an item referring to something an
   in-progress, unhidden job of the context's sources refers to.
 - **Summaries** (`summaries.rs`) asks the language model for group titles,
@@ -509,8 +508,9 @@ groups with an item referring to any of them (items' references to
 themselves included) are left out of the context's list, so return a
 job's references in the same form as the items' (e.g.
 `references::bugzilla`). Return finished jobs for as long as the service
-lists them: the dashboard only shows those finished in the last 24 hours,
-and a job no longer returned loses the user's state for it.
+lists them, and no longer: the dashboard shows a finished job until the
+source stops returning it or the user hides it, and a job no longer
+returned loses the user's state for it.
 
 ### Quick actions
 

@@ -1484,9 +1484,15 @@ async fn landings_in_progress_hide_their_patches() {
     t.app.refresh("default").await;
     assert_eq!(last_error(&t.app).await, Value::Null);
 
+    // The accepted revisions' finished reviews are listed too.
     let jobs = t.app.get("/api/contexts/default/jobs").await;
-    assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
-    assert_eq!(jobs[0]["id"], "5");
+    let ids: Vec<&str> = jobs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| job["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["5", "review-D10-0", "review-D11-0"], "{jobs}");
     assert_eq!(jobs[0]["name"], "Landing: Change 10");
     assert_eq!(jobs[0]["status"], "in_progress");
     assert_eq!(

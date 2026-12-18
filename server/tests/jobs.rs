@@ -158,11 +158,10 @@ async fn lists_a_contexts_jobs_newest_first() {
 }
 
 #[tokio::test]
-async fn lists_finished_jobs_for_a_day() {
+async fn lists_finished_jobs_until_the_source_stops_returning_them() {
     let app = start().await;
     app.add_source("a", "default").await;
     app.source("a").set_jobs(vec![
-        // In progress jobs are always listed.
         job("running", JobStatus::InProgress, 48),
         job("watched", JobStatus::InProgress, 47),
         SourceJob {
@@ -170,17 +169,25 @@ async fn lists_finished_jobs_for_a_day() {
             ..job("recent", JobStatus::Complete, 46)
         },
         SourceJob {
-            finished: Some(ago(25)),
-            ..job("old", JobStatus::Complete, 45)
+            finished: Some(ago(24 * 30)),
+            ..job("old", JobStatus::Complete, 24 * 31)
         },
         // First seen finished, without a finish time: when it started.
         job("new-start", JobStatus::Cancelled, 2),
         job("old-start", JobStatus::Failed, 30),
     ]);
     app.refresh("default").await;
+    // However long ago they finished.
     assert_eq!(
         job_ids(&app, "default").await,
-        ["new-start", "recent", "watched", "running"]
+        [
+            "new-start",
+            "old-start",
+            "recent",
+            "watched",
+            "running",
+            "old"
+        ]
     );
     let listed = jobs(&app, "default").await;
     assert_eq!(listed[0]["finished"], listed[0]["started"]);

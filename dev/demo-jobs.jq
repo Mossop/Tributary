@@ -4,7 +4,7 @@
 # 263547, and the review in progress is of D5300, which demo items also
 # refer to, so their groups are hidden from the lists while they run. The
 # failed review is of D5310, which is listed. The push that finished 30
-# hours ago is too old to be listed.
+# hours ago is still listed, as finished jobs stay until hidden.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};

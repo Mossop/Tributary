@@ -39,8 +39,8 @@ prioritised list, so you can see everything you need to do in one place.
 - An **agenda** shows today's and tomorrow's events from your Google
   calendars beside the list, each event once even when it's in several of
   them, leaving out the ones you've declined.
-- **Jobs** you're waiting on, such as CI runs, are listed while they run
-  and for a day after they finish, and the items they're about are left
+- **Jobs** you're waiting on, such as CI runs, stay listed after they
+  finish until their source stops reporting them or you hide them, and the items they're about are left
   out of the list until they finish.
 - Items can be **snoozed** until a date and time, or forever.
 - **Quick actions**, such as completing a task or archiving an email, are
