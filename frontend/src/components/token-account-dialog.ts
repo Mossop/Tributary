@@ -13,6 +13,9 @@ export interface TokenAccountSettings {
   api_url: string | null;
   /** Only for providers with a `workspace_id_hint`; null for none. */
   workspace_id?: string | null;
+  /** The id of the account being reconnected, which the token must be
+   * for. */
+  account?: string;
 }
 
 type Save = (account: TokenAccountSettings) => Promise<void>;
@@ -66,6 +69,9 @@ export class TokenAccountDialog extends LitElement {
       };
       if (this.provider?.workspace_id_hint) {
         settings.workspace_id = this.workspaceId.trim() || null;
+      }
+      if (this.account) {
+        settings.account = this.account.id;
       }
       await this.save(settings);
       this.open = false;

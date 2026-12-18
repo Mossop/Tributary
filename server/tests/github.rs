@@ -157,6 +157,89 @@ async fn adds_accounts_from_tokens() {
 }
 
 #[tokio::test]
+async fn reconnecting_needs_a_token_for_the_same_account() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_user(&github, "secret").await;
+    mock_user(&github, "newer").await;
+    Mock::given(method("GET"))
+        .and(path("/user"))
+        .and(header("authorization", "Bearer bobs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 7, "login": "bob" })))
+        .mount(&github)
+        .await;
+    let (_, body) = add_account(&app, &github, "secret").await;
+    let id = body["id"].as_str().unwrap().to_string();
+    let reconnect = |token: &str, api_url: String| {
+        app.request(
+            Method::POST,
+            "/api/accounts/github",
+            Some(json!({ "token": token, "api_url": api_url, "account": id })),
+        )
+    };
+    let stored_token = || async {
+        sqlx::query_scalar::<_, String>("SELECT secret FROM accounts WHERE id = ?1")
+            .bind(&id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap()
+    };
+
+    // Another user's token changes nothing.
+    let (status, body) = reconnect("bobs", github.uri()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "This token belongs to bob, but you were reconnecting alice. Nothing was changed; \
+         use a token for alice, or add bob as a new account."
+    );
+    assert_eq!(app.get("/api/accounts").await.as_array().unwrap().len(), 1);
+    assert_eq!(stored_token().await, "secret");
+
+    // Nor does a token for the same user on another instance.
+    let other = MockServer::start().await;
+    mock_user(&other, "newer").await;
+    let (status, body) = reconnect("newer", other.uri()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let host = |server: &MockServer| server.uri().trim_start_matches("http://").to_string();
+    assert_eq!(
+        body["error"],
+        format!(
+            "This token belongs to alice on {}, but you were reconnecting alice on {}. Nothing \
+             was changed; use a token for alice on {}, or add alice on {} as a new account.",
+            host(&other),
+            host(&github),
+            host(&github),
+            host(&other),
+        )
+    );
+    assert_eq!(app.get("/api/accounts").await.as_array().unwrap().len(), 1);
+    assert_eq!(stored_token().await, "secret");
+
+    // The same user's token updates it.
+    let (status, body) = reconnect("newer", github.uri()).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["id"], id);
+    assert_eq!(stored_token().await, "newer");
+}
+
+#[tokio::test]
+async fn reconnecting_a_removed_account_adds_one() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_user(&github, "secret").await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/accounts/github",
+            Some(json!({ "token": "secret", "api_url": github.uri(), "account": "gone" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], "alice");
+}
+
+#[tokio::test]
 async fn rejects_bad_tokens() {
     let github = MockServer::start().await;
     let app = start().await;

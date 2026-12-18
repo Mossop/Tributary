@@ -22,6 +22,7 @@ import type {
 import { parseIcon } from "../icons.ts";
 import { CONTROL_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
+  type SourceFormValues,
   initialValues,
   missingAccount,
   needsReconnecting,
@@ -40,7 +41,11 @@ import type { Store } from "../store.ts";
 import { type SettingsTab, contextSettings } from "../route.ts";
 import type { ContextDialog } from "./context-dialog.ts";
 import "./context-dialog.ts";
-import type { AddAccount, SourceDialog } from "./source-dialog.ts";
+import type {
+  AddAccount,
+  RestoredForm,
+  SourceDialog,
+} from "./source-dialog.ts";
 import "./source-dialog.ts";
 
 /** The host of a URL, or the URL itself if it isn't valid. */
@@ -54,8 +59,12 @@ function hostOf(url: string): string {
 
 /** A source dialog to reopen after connecting an account takes the browser
  * away (e.g. to Google): adding a source of `type` to `context`, or editing
- * `source`. */
-type Resume = { type: string; context?: string } | { source: string };
+ * `source`. When the dialog was open, `values` are what was entered (without
+ * secrets) and `field` the account field the account was added for. */
+type Resume = ({ type: string; context?: string } | { source: string }) & {
+  values?: SourceFormValues;
+  field?: string;
+};
 
 const RESUME_KEY = "tributary:resume-source";
 
@@ -122,6 +131,9 @@ export class SettingsPage extends LitElement {
   /** Why connecting an account failed, from the URL the browser came back
    * to (`?error=`), which `app-shell` reads before the URL is rewritten. */
   @property({ attribute: false }) connectError: string | null = null;
+  /** The account connected, from the URL the browser came back to
+   * (`?account=`), which `app-shell` reads like `connectError`. */
+  @property({ attribute: false }) connectedAccount: string | null = null;
   @state() private error: string | null = null;
   /** The context whose tab a source is dragged over. */
   @state() private dropContext: string | null = null;
@@ -317,8 +329,9 @@ export class SettingsPage extends LitElement {
 
   updated() {
     // Reopen the source dialog left to connect an account, once what it
-    // needs has loaded, unless connecting failed.
-    if (this.connectError) {
+    // needs has loaded. If connecting failed, only a dialog that was open,
+    // with what was entered in it.
+    if (this.connectError && !this.resume?.values) {
       this.resume = null;
     }
     let resume = this.resume;
@@ -329,15 +342,37 @@ export class SettingsPage extends LitElement {
       let type = this.sourceTypes.find((t) => t.id == resume.type);
       this.resume = null;
       if (type) {
-        this.openAddSource(type, resume.context ?? null, this.accounts);
+        this.openAddSource(
+          type,
+          resume.context ?? null,
+          this.accounts,
+          this.restoredForm(resume),
+        );
       }
     } else if (this.sources.length > 0) {
       let source = this.sources.find((s) => s.id == resume.source);
       this.resume = null;
       if (source) {
-        this.editSource(source);
+        this.editSource(source, this.restoredForm(resume));
       }
     }
+  }
+
+  /** What was entered in the source dialog before connecting an account,
+   * with the account connected chosen for the field it was added for, or
+   * with the error if connecting failed. */
+  private restoredForm(resume: Resume): RestoredForm | null {
+    if (!resume.values) {
+      return null;
+    }
+    let values = resume.values;
+    if (!this.connectError && resume.field && this.connectedAccount) {
+      values = {
+        ...values,
+        fields: { ...values.fields, [resume.field]: this.connectedAccount },
+      };
+    }
+    return { values, error: this.connectError };
   }
 
   /** Runs a settings change, then reloads settings. Errors propagate to the
@@ -426,8 +461,8 @@ export class SettingsPage extends LitElement {
   /** Adding an account from a source dialog, which reopens `resume` if the
    * browser has to leave the page. */
   private addAccountFor(resume: Resume): AddAccount {
-    return (provider, added) =>
-      this.connect(provider, undefined, added, resume);
+    return (provider, added, form) =>
+      this.connect(provider, undefined, added, { ...resume, ...form });
   }
 
   private deleteAccount(account: Account) {
@@ -466,6 +501,7 @@ export class SettingsPage extends LitElement {
     type: SourceType,
     context: string | null,
     accounts: Account[],
+    restored: RestoredForm | null = null,
   ) {
     this.sourceDialog.show(
       type,
@@ -475,10 +511,11 @@ export class SettingsPage extends LitElement {
       context,
       (settings) => this.apply(() => api.createSource(settings)),
       this.addAccountFor({ type: type.id, context: context ?? undefined }),
+      restored,
     );
   }
 
-  private editSource(source: Source) {
+  private editSource(source: Source, restored: RestoredForm | null = null) {
     let type = this.sourceTypes.find((t) => t.id == source.type);
     if (!type) {
       this.error = `Sources of type “${source.type}” can't be edited here.`;
@@ -492,6 +529,7 @@ export class SettingsPage extends LitElement {
       null,
       (settings) => this.apply(() => api.updateSource(source.id, settings)),
       this.addAccountFor({ source: source.id }),
+      restored,
     );
   }
 

@@ -124,6 +124,11 @@ pub async fn delete_account(pool: &SqlitePool, id: &str) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// A connect attempt in progress: when it expires, the redirect URI it was
+/// started with, the path to return to and the account being reconnected,
+/// if any.
+type PendingConnect = (Instant, String, String, Option<String>);
+
 struct AccessToken {
     token: String,
     /// Wall-clock time, as a monotonic clock stops while the machine sleeps
@@ -137,9 +142,8 @@ pub struct Accounts {
     pool: SqlitePool,
     google: Option<GoogleClient>,
     tokens: Mutex<HashMap<String, AccessToken>>,
-    /// Connect attempts in progress: OAuth state to when it expires, the
-    /// redirect URI it was started with and the path to return to.
-    pending: Mutex<HashMap<String, (Instant, String, String)>>,
+    /// Connect attempts in progress, by OAuth state.
+    pending: Mutex<HashMap<String, PendingConnect>>,
     /// Accounts whose access was revoked or expired, found when refreshing
     /// their access token. Not stored: after a restart sources fetch
     /// straight away and find out again.
@@ -184,31 +188,39 @@ impl Accounts {
 
     /// Starts a connect attempt that redirects back to `redirect_uri`, and
     /// then to `return_to` on the dashboard, returning its OAuth state.
-    pub fn begin_connect(&self, redirect_uri: &str, return_to: &str) -> String {
+    /// `account` is the account being reconnected, if any.
+    pub fn begin_connect(
+        &self,
+        redirect_uri: &str,
+        return_to: &str,
+        account: Option<&str>,
+    ) -> String {
         let state = uuid::Uuid::new_v4().simple().to_string();
         let now = Instant::now();
         let mut pending = self.pending.lock().unwrap();
-        pending.retain(|_, (expires, _, _)| *expires > now);
+        pending.retain(|_, (expires, _, _, _)| *expires > now);
         pending.insert(
             state.clone(),
             (
                 now + STATE_LIFETIME,
                 redirect_uri.to_string(),
                 return_to.to_string(),
+                account.map(String::from),
             ),
         );
         state
     }
 
-    /// Ends a connect attempt, returning the redirect URI and the path to
-    /// return to it started with. None if the state is unknown or expired.
-    pub fn finish_connect(&self, state: &str) -> Option<(String, String)> {
+    /// Ends a connect attempt, returning the redirect URI, the path to
+    /// return to and the account being reconnected it started with. None if
+    /// the state is unknown or expired.
+    pub fn finish_connect(&self, state: &str) -> Option<(String, String, Option<String>)> {
         self.pending
             .lock()
             .unwrap()
             .remove(state)
-            .filter(|(expires, _, _)| *expires > Instant::now())
-            .map(|(_, redirect_uri, return_to)| (redirect_uri, return_to))
+            .filter(|(expires, _, _, _)| *expires > Instant::now())
+            .map(|(_, redirect_uri, return_to, account)| (redirect_uri, return_to, account))
     }
 
     /// Forgets the cached access token and revocation for an account, e.g.
@@ -428,20 +440,38 @@ mod tests {
     #[tokio::test]
     async fn connect_states_are_single_use() {
         let accounts = accounts().await;
-        let state = accounts.begin_connect("http://dash.test/back", "/settings");
+        let state = accounts.begin_connect("http://dash.test/back", "/settings", None);
         assert_eq!(accounts.finish_connect("other"), None);
         assert_eq!(
             accounts.finish_connect(&state),
-            Some(("http://dash.test/back".to_string(), "/settings".to_string()))
+            Some((
+                "http://dash.test/back".to_string(),
+                "/settings".to_string(),
+                None
+            ))
         );
         assert_eq!(accounts.finish_connect(&state), None);
+    }
+
+    #[tokio::test]
+    async fn connect_states_carry_the_account_being_reconnected() {
+        let accounts = accounts().await;
+        let state = accounts.begin_connect("http://dash.test/back", "/settings", Some("acc"));
+        assert_eq!(
+            accounts.finish_connect(&state),
+            Some((
+                "http://dash.test/back".to_string(),
+                "/settings".to_string(),
+                Some("acc".to_string())
+            ))
+        );
     }
 
     #[tokio::test]
     async fn connect_states_expire() {
         let accounts = accounts().await;
         tokio::time::pause();
-        let state = accounts.begin_connect("http://dash.test/back", "/settings");
+        let state = accounts.begin_connect("http://dash.test/back", "/settings", None);
         tokio::time::advance(STATE_LIFETIME + Duration::from_secs(1)).await;
         assert_eq!(accounts.finish_connect(&state), None);
     }

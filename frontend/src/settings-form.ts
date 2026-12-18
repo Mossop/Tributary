@@ -223,6 +223,21 @@ export function missingAccount(
   return null;
 }
 
+/** `values` without what's entered in `type`'s secret fields, for keeping
+ * somewhere secrets shouldn't go. */
+export function withoutSecrets(
+  type: SourceType,
+  values: SourceFormValues,
+): SourceFormValues {
+  let fields = { ...values.fields };
+  for (let field of type.fields) {
+    if (field.kind == "secret") {
+      delete fields[field.key];
+    }
+  }
+  return { ...values, fields };
+}
+
 /** Chooses the account for empty required account fields when there is
  * only one to choose from. */
 export function defaultAccounts(
@@ -249,4 +264,10 @@ export function defaultAccounts(
  * account failed, e.g. `?error=Access+denied`. */
 export function connectError(search: string): string | null {
   return new URLSearchParams(search).get("error");
+}
+
+/** The id of the account the server reports in the settings URL after
+ * connecting one, e.g. `?account=a1`. */
+export function connectedAccount(search: string): string | null {
+  return new URLSearchParams(search).get("account");
 }

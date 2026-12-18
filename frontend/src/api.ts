@@ -538,6 +538,8 @@ export function addTokenAccount(
     token: string;
     api_url: string | null;
     workspace_id?: string | null;
+    /** The id of the account being reconnected, if any. */
+    account?: string;
   },
 ) {
   return request<Account>(

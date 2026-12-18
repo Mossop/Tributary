@@ -202,6 +202,10 @@ pub struct TokenAccountBody {
     /// means none.
     #[serde(default)]
     workspace_id: Option<String>,
+    /// The id of the account being reconnected, if any. The token must then
+    /// be that account's.
+    #[serde(default)]
+    account: Option<String>,
 }
 
 impl TokenAccountBody {
@@ -228,12 +232,52 @@ impl TokenAccountBody {
     }
 }
 
+/// The host (and port, if not the default) of the instance a token account
+/// is on, from its subject (`<api url>#<user>`).
+fn instance(subject: &str) -> String {
+    let url = subject.split_once('#').map_or(subject, |(url, _)| url);
+    Url::parse(url)
+        .ok()
+        .and_then(|url| {
+            let host = url.host_str()?;
+            Some(match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            })
+        })
+        .unwrap_or_else(|| url.to_string())
+}
+
 /// Saves a token account, clears any revocation, refreshes its sources and
-/// returns it.
+/// returns it. When reconnecting the account `reconnecting`, a token for
+/// another account is refused and nothing is saved.
 async fn save_token_account(
     ws: &Workspace,
+    reconnecting: Option<&str>,
     account: accounts::NewAccount<'_>,
 ) -> ApiResult<(StatusCode, Json<AccountInfo>)> {
+    // An account that's gone can only be added.
+    let existing = match reconnecting {
+        Some(id) => accounts::get_account(&ws.pool, id).await?,
+        None => None,
+    };
+    if let Some(existing) = existing
+        && (existing.provider != account.provider || existing.subject != account.subject)
+    {
+        let (new_instance, old_instance) = (instance(account.subject), instance(&existing.subject));
+        let (new, old) = if new_instance == old_instance {
+            (account.name.to_string(), existing.name.clone())
+        } else {
+            (
+                format!("{} on {new_instance}", account.name),
+                format!("{} on {old_instance}", existing.name),
+            )
+        };
+        return Err(ApiError::BadRequest(format!(
+            "This token belongs to {new}, but you were reconnecting {old}. Nothing was changed; \
+             use a token for {old}, or add {new} as a new account."
+        )));
+    }
     let id = accounts::save_account(&ws.pool, &account).await?;
     ws.accounts.forget(&id);
     wake_users(ws, &id).await;
@@ -272,6 +316,7 @@ pub async fn add_github(
 
     save_token_account(
         &ws,
+        body.account.as_deref(),
         accounts::NewAccount {
             provider: GITHUB,
             // GitHub user ids are only unique within a host.
@@ -313,6 +358,7 @@ pub async fn add_phabricator(
 
     save_token_account(
         &ws,
+        body.account.as_deref(),
         accounts::NewAccount {
             provider: PHABRICATOR,
             subject: &format!("{api_url}#{}", user.phid),
@@ -347,6 +393,7 @@ pub async fn add_bugzilla(
 
     save_token_account(
         &ws,
+        body.account.as_deref(),
         accounts::NewAccount {
             provider: BUGZILLA,
             subject: &format!("{base_url}#{}", user.id),
@@ -383,6 +430,7 @@ pub async fn add_slack(
 
     save_token_account(
         &ws,
+        body.account.as_deref(),
         accounts::NewAccount {
             provider: SLACK,
             subject: &format!("{url}#{user}"),
@@ -428,11 +476,14 @@ fn path_and_query(url: &Url) -> String {
 }
 
 /// Back to `path` on the dashboard (from `return_path`), optionally
-/// reporting an error in its query.
-fn back_to(path: &str, error: Option<&str>) -> Redirect {
+/// reporting an error, or the id of the account connected, in its query.
+fn back_to(path: &str, error: Option<&str>, account: Option<&str>) -> Redirect {
     let mut url = Url::parse("http://localhost/").unwrap().join(path).unwrap();
     if let Some(error) = error {
         url.query_pairs_mut().append_pair("error", error);
+    }
+    if let Some(account) = account {
+        url.query_pairs_mut().append_pair("account", account);
     }
     Redirect::to(&path_and_query(&url))
 }
@@ -474,12 +525,14 @@ pub async fn connect_google(
         return Ok(back_to(
             &return_to,
             Some("Google isn't configured on the server; see the [google] settings"),
+            None,
         ));
     };
     let Some(redirect_uri) = google.redirect_uri(request_origin(&headers).as_deref()) else {
         return Ok(back_to(
             &return_to,
             Some("Couldn't tell the dashboard's URL; set public_url in [server]"),
+            None,
         ));
     };
     let login_hint = match &query.account {
@@ -488,7 +541,9 @@ pub async fn connect_google(
     };
     let mut scopes: Vec<String> = IDENTITY_SCOPES.iter().map(|s| s.to_string()).collect();
     scopes.extend(ws.registry.scopes_for(GOOGLE).into_iter().map(String::from));
-    let state = ws.accounts.begin_connect(&redirect_uri, &return_to);
+    let state = ws
+        .accounts
+        .begin_connect(&redirect_uri, &return_to, query.account.as_deref());
     let url = google.authorize_url(&redirect_uri, &state, &scopes, login_hint.as_deref());
     Ok(Redirect::to(url.as_str()))
 }
@@ -512,26 +567,32 @@ pub async fn google_callback(
         .and_then(|state| ws.accounts.finish_connect(state));
     let return_to = pending
         .as_ref()
-        .map_or(SETTINGS, |(_, return_to)| return_to.as_str())
+        .map_or(SETTINGS, |(_, return_to, _)| return_to.as_str())
         .to_string();
     let result = match pending {
-        Some((redirect_uri, _)) => finish_google_connect(&ws, &redirect_uri, query).await,
+        Some((redirect_uri, _, reconnecting)) => {
+            finish_google_connect(&ws, &redirect_uri, reconnecting.as_deref(), query).await
+        }
         None => Err("The Google sign in expired, please try again".to_string()),
     };
     match result {
-        Ok(()) => back_to(&return_to, None),
+        Ok(id) => back_to(&return_to, None, Some(&id)),
         Err(error) => {
             warn!(%error, "couldn't connect Google account");
-            back_to(&return_to, Some(&error))
+            back_to(&return_to, Some(&error), None)
         }
     }
 }
 
+/// Saves the account Google granted access to, returning its id. When
+/// reconnecting the account `reconnecting`, signing in as another account
+/// saves nothing.
 async fn finish_google_connect(
     ws: &Workspace,
     redirect_uri: &str,
+    reconnecting: Option<&str>,
     query: CallbackQuery,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if let Some(error) = query.error {
         return Err(if error == "access_denied" {
             "Access to the Google account wasn't granted".to_string()
@@ -560,6 +621,23 @@ async fn finish_google_connect(
         .await
         .map_err(failed)?;
 
+    // An account that's gone can only be added.
+    let existing = match reconnecting {
+        Some(id) => accounts::get_account(&ws.pool, id)
+            .await
+            .map_err(|error| format!("Couldn't load the account: {error}"))?,
+        None => None,
+    };
+    if let Some(existing) = existing
+        && (existing.provider != GOOGLE || existing.subject != user.sub)
+    {
+        return Err(format!(
+            "You signed in as {}, but were reconnecting {}. Nothing was changed; sign in as {}, \
+             or add {} as a new account.",
+            user.email, existing.name, existing.name, user.email
+        ));
+    }
+
     let id = accounts::save_account(
         &ws.pool,
         &accounts::NewAccount {
@@ -577,5 +655,5 @@ async fn finish_google_connect(
     ws.accounts.forget(&id);
     wake_users(ws, &id).await;
     let _ = ws.events.send(Event::SettingsChanged);
-    Ok(())
+    Ok(id)
 }

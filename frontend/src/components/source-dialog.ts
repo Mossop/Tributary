@@ -26,6 +26,7 @@ import {
   initialValues,
   isShown,
   sourceSettings,
+  withoutSecrets,
 } from "../settings-form.ts";
 
 /** The options of a select field, as loaded from the server. */
@@ -38,11 +39,26 @@ interface Options {
 type Save = (settings: SourceSettings) => Promise<void>;
 
 /** Starts adding a `provider` account, calling `added` with it once it's
- * added. (Accounts connected by redirecting elsewhere never call it.) */
+ * added. (Accounts connected by redirecting elsewhere never call it, and
+ * keep `form` to reopen the dialog with instead.) */
 export type AddAccount = (
   provider: string,
   added: (account: Account) => void,
+  form: KeptForm,
 ) => void;
+
+/** The form's values, without secrets, as an account is added for the
+ * account field `field`. */
+export interface KeptForm {
+  values: SourceFormValues;
+  field: string;
+}
+
+/** Values to reopen the dialog with, and an error to show. */
+export interface RestoredForm {
+  values: SourceFormValues;
+  error: string | null;
+}
 
 /** The value of the account select's "Add an account…" option. */
 const ADD_ACCOUNT = "+add";
@@ -86,7 +102,8 @@ export class SourceDialog extends LitElement {
    * Opens the dialog to add a source of `type`, or to edit `source`.
    * `save` is called with the settings; if it throws, its message is shown
    * and the dialog stays open. With `addAccount`, account fields offer to
-   * add an account.
+   * add an account. With `restored`, the form starts with its values and
+   * error instead.
    */
   show(
     type: SourceType,
@@ -96,18 +113,17 @@ export class SourceDialog extends LitElement {
     defaultContext: string | null,
     save: Save,
     addAccount: AddAccount | null = null,
+    restored: RestoredForm | null = null,
   ) {
     this.addAccount = addAccount;
     this.type = type;
     this.source = source;
     this.contexts = contexts;
     this.accounts = accounts;
-    this.values = defaultAccounts(
-      type,
-      initialValues(source, defaultContext),
-      accounts,
-    );
-    this.error = null;
+    this.values =
+      restored?.values ??
+      defaultAccounts(type, initialValues(source, defaultContext), accounts);
+    this.error = restored?.error ?? null;
     this.save = save;
     this.options = {};
     this.open = true;
@@ -188,16 +204,20 @@ export class SourceDialog extends LitElement {
   /** Adds a `field.provider` account, then chooses it for `field`. */
   private startAddingAccount(field: Field) {
     let provider = field.provider;
-    if (!this.addAccount || !provider) {
+    if (!this.addAccount || !this.type || !provider) {
       return;
     }
-    this.addAccount(provider, (account) => {
-      this.accounts = [
-        ...this.accounts.filter((a) => a.id != account.id),
-        account,
-      ];
-      this.setAccount(field.key, account.id);
-    });
+    this.addAccount(
+      provider,
+      (account) => {
+        this.accounts = [
+          ...this.accounts.filter((a) => a.id != account.id),
+          account,
+        ];
+        this.setAccount(field.key, account.id);
+      },
+      { values: withoutSecrets(this.type, this.values), field: field.key },
+    );
   }
 
   private renderAccountField(field: Field) {

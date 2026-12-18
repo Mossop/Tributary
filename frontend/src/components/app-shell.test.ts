@@ -959,6 +959,22 @@ describe("app-shell settings", () => {
     expect(page(shell)!.shadowRoot!.querySelector("wa-callout")).toBeNull();
   });
 
+  it("passes on the account connected once, leaving a clean URL", async () => {
+    let shell = await show("/settings/c/home?switcher=hide&account=a1");
+    expect(page(shell)!.connectedAccount).toBe("a1");
+    expect(location.pathname + location.search).toBe(
+      "/settings/c/home?switcher=hide",
+    );
+
+    // Not once settings is left.
+    withTooltip(shell.shadowRoot!, "Back")!.click();
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/work"));
+    history.pushState(null, "", "/settings");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(() => expect(page(shell)).not.toBeNull());
+    expect(page(shell)!.connectedAccount).toBeNull();
+  });
+
   it("shows a failed connection from the Accounts tab on it", async () => {
     let shell = await show("/settings/accounts?error=Access+denied");
     await page(shell)!.updateComplete;

@@ -94,6 +94,7 @@ interface Options {
   /** The context whose tab is shown; the first's by default. */
   context?: string;
   connectError?: string | null;
+  connectedAccount?: string | null;
   contexts?: Context[];
   accounts?: Account[];
 }
@@ -106,6 +107,7 @@ async function render(
     context,
     accounts = [account],
     connectError = null,
+    connectedAccount = null,
   }: Options = {},
 ) {
   let page = document.createElement("settings-page") as SettingsPage;
@@ -118,6 +120,7 @@ async function render(
     tab,
     context: context ?? contexts[0].id,
     connectError,
+    connectedAccount,
     contexts,
     sources,
     sourceTypes: [tasks],
@@ -946,6 +949,155 @@ describe("settings-page", () => {
       waDialog.querySelector<HTMLSelectElement>("wa-select[label='Context']")!
         .value,
     ).toBe("home");
+  });
+
+  it("keeps what was entered in the source dialog while connecting an account", async () => {
+    mockFetch();
+    history.replaceState(null, "", "/settings/c/work");
+    let assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    let { page } = await render([]);
+    addSourceItem(page, "google-tasks").dispatchEvent(
+      new CustomEvent("wa-select", {
+        bubbles: true,
+        detail: { item: { value: "google-tasks" } },
+      }),
+    );
+    let waDialog = await sourceDialog(page);
+    let name = waDialog.querySelector<HTMLInputElement>(
+      "wa-input[label='Name']",
+    )!;
+    name.value = "My tasks";
+    name.dispatchEvent(new Event("input"));
+    let select = waDialog.querySelector<HTMLSelectElement>(
+      "wa-select[label='Google account']",
+    )!;
+    select.value = "+add";
+    select.dispatchEvent(new Event("change"));
+
+    expect(assign).toHaveBeenCalledWith(
+      "/api/accounts/google/connect?return_to=%2Fsettings%2Fc%2Fwork",
+    );
+    expect(
+      JSON.parse(sessionStorage.getItem("tributary:resume-source")!),
+    ).toEqual({
+      type: "google-tasks",
+      context: "work",
+      field: "account",
+      values: {
+        name: "My tasks",
+        context: "work",
+        fields: { account: "a1" },
+        dueFrom: "",
+        dueDays: "",
+        businessDays: false,
+      },
+    });
+  });
+
+  /** Resume state for the source dialog left to add an account, with
+   * "My tasks" entered and the first account chosen. */
+  function resumeWithValues() {
+    sessionStorage.setItem(
+      "tributary:resume-source",
+      JSON.stringify({
+        type: "google-tasks",
+        context: "work",
+        field: "account",
+        values: {
+          name: "My tasks",
+          context: "work",
+          fields: { account: "a1" },
+          dueFrom: "",
+          dueDays: "",
+          businessDays: false,
+        },
+      }),
+    );
+  }
+
+  it("reopens the source dialog as it was, choosing the account connected", async () => {
+    mockFetch();
+    resumeWithValues();
+    let other = { ...account, id: "a2", name: "other@example.com" };
+    let { page } = await render([], {
+      accounts: [account, other],
+      connectedAccount: "a2",
+    });
+    let waDialog = await sourceDialog(page);
+    expect(waDialog.hasAttribute("open")).toBe(true);
+    expect(
+      waDialog.querySelector<HTMLInputElement>("wa-input[label='Name']")!.value,
+    ).toBe("My tasks");
+    expect(
+      waDialog.querySelector<HTMLSelectElement>(
+        "wa-select[label='Google account']",
+      )!.value,
+    ).toBe("a2");
+  });
+
+  it("reopens the source dialog as it was when connecting failed", async () => {
+    mockFetch();
+    resumeWithValues();
+    let { page } = await render([], { connectError: "Access denied" });
+    expect(page.shadowRoot!.querySelector("wa-callout")!.textContent).toContain(
+      "Access denied",
+    );
+    let waDialog = await sourceDialog(page);
+    expect(waDialog.hasAttribute("open")).toBe(true);
+    expect(
+      waDialog.querySelector<HTMLInputElement>("wa-input[label='Name']")!.value,
+    ).toBe("My tasks");
+    expect(
+      waDialog.querySelector<HTMLSelectElement>(
+        "wa-select[label='Google account']",
+      )!.value,
+    ).toBe("a1");
+    expect(waDialog.querySelector("wa-callout")!.textContent).toContain(
+      "Access denied",
+    );
+  });
+
+  it("sends the account being reconnected with its new token", async () => {
+    let calls = mockFetch({
+      "POST /api/accounts/github": new Response(
+        JSON.stringify({
+          error:
+            "This token belongs to bob, but you were reconnecting alice. Nothing was changed; use a token for alice, or add bob as a new account.",
+        }),
+        { status: 400 },
+      ),
+    });
+    let alice = {
+      ...account,
+      id: "gh1",
+      provider: "github",
+      name: "alice",
+    };
+    let { page } = await render([], { tab: "accounts", accounts: [alice] });
+    clickInRow(page, "alice", "Reconnect");
+    let dialog = page.shadowRoot!.querySelector("token-account-dialog")!;
+    await dialog.updateComplete;
+    let token = dialog.shadowRoot!.querySelector<HTMLInputElement>("wa-input")!;
+    token.value = "bobs";
+    token.dispatchEvent(new Event("input"));
+    dialog
+      .shadowRoot!.querySelector<HTMLElement>("wa-button[variant='brand']")!
+      .click();
+    await vi.waitFor(() =>
+      expect(
+        dialog.shadowRoot!.querySelector("wa-callout")?.textContent,
+      ).toContain("This token belongs to bob"),
+    );
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        url: "/api/accounts/github",
+        body: { token: "bobs", api_url: null, account: "gh1" },
+      },
+    ]);
+    expect(
+      dialog.shadowRoot!.querySelector("wa-dialog")!.hasAttribute("open"),
+    ).toBe(true);
   });
 
   it("shows why connecting failed instead of reopening the source dialog", async () => {

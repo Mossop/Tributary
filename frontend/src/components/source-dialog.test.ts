@@ -141,7 +141,10 @@ describe("source-dialog", () => {
 
     select.value = "+add";
     select.dispatchEvent(new Event("change"));
-    expect(addAccount).toHaveBeenCalledWith("google", expect.any(Function));
+    expect(addAccount).toHaveBeenCalledWith("google", expect.any(Function), {
+      values: expect.objectContaining({ fields: {} }),
+      field: "account",
+    });
     // Not chosen as a value.
     expect(select.value).toBe("");
 
@@ -159,6 +162,78 @@ describe("source-dialog", () => {
     expect(
       [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
     ).toEqual(["me@example.com", "Add an account…"]);
+  });
+
+  it("gives what was entered, without secrets, when adding an account", async () => {
+    mockFetch({
+      "POST /api/source-types/google-tasks/fields/list/options": [],
+    });
+    let withSecret: SourceType = {
+      ...tasks,
+      fields: [
+        ...tasks.fields,
+        {
+          key: "password",
+          label: "Password",
+          kind: "secret",
+          required: false,
+          placeholder: null,
+          help: null,
+          provider: null,
+          shown_when: null,
+        },
+      ],
+    };
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let addAccount = vi.fn();
+    dialog.show(withSecret, null, [], [], null, async () => {}, addAccount);
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    let input = (label: string) =>
+      root.querySelector<HTMLInputElement>(`wa-input[label='${label}']`)!;
+    input("Name").value = "My tasks";
+    input("Name").dispatchEvent(new Event("input"));
+    input("Password").value = "hunter2";
+    input("Password").dispatchEvent(new Event("input"));
+    let select = root.querySelector<HTMLSelectElement>(
+      "wa-select[label='Google account']",
+    )!;
+    select.value = "+add";
+    select.dispatchEvent(new Event("change"));
+
+    let form = addAccount.mock.calls[0][2];
+    expect(form.field).toBe("account");
+    expect(form.values.name).toBe("My tasks");
+    expect(form.values.fields).toEqual({});
+  });
+
+  it("reopens with the values and error it's given", async () => {
+    mockFetch({
+      "POST /api/source-types/google-tasks/fields/list/options": [],
+    });
+    let dialog = document.createElement("source-dialog") as SourceDialog;
+    document.body.append(dialog);
+    let values = {
+      name: "My tasks",
+      context: "",
+      fields: { account: "a" },
+      dueFrom: "",
+      dueDays: "",
+      businessDays: false,
+    };
+    dialog.show(tasks, null, [], [], null, async () => {}, null, {
+      values,
+      error: "Access denied",
+    });
+    await dialog.updateComplete;
+    let root = dialog.shadowRoot!;
+    expect(
+      root.querySelector<HTMLInputElement>("wa-input[label='Name']")!.value,
+    ).toBe("My tasks");
+    expect(root.querySelector("wa-callout")!.textContent).toContain(
+      "Access denied",
+    );
   });
 
   it("can't add accounts without a way to", async () => {

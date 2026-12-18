@@ -19,7 +19,7 @@ import {
   routeUrl,
 } from "../route.ts";
 import { localDate } from "../format.ts";
-import { connectError } from "../settings-form.ts";
+import { connectError, connectedAccount } from "../settings-form.ts";
 import { defaultTitle } from "../groups.ts";
 import { isToday, splitToday } from "../today.ts";
 import { parseIcon } from "../icons.ts";
@@ -373,9 +373,13 @@ export class AppShell extends LitElement {
    * back to settings with. Read before `onChange` rewrites the URL without
    * it, and shown by the settings page until navigating away. */
   private connectError = connectError(location.search);
+  /** The account connected, from the `?account=` the browser came back to
+   * settings with, read like `connectError`. */
+  private connectedAccount = connectedAccount(location.search);
 
   private onPopState = () => {
     this.connectError = null;
+    this.connectedAccount = null;
     this.store.navigate(this.currentRoute());
   };
 
@@ -405,6 +409,7 @@ export class AppShell extends LitElement {
 
   private async go(route: Route) {
     this.connectError = null;
+    this.connectedAccount = null;
     history.pushState(null, "", routeUrl(route, this.hideSwitcher));
     await this.store.navigate(route);
   }
@@ -1115,6 +1120,7 @@ export class AppShell extends LitElement {
         .tab=${route.tab ?? "context"}
         .context=${route.settingsContext ?? null}
         .connectError=${this.connectError}
+        .connectedAccount=${this.connectedAccount}
         @settings-tab=${(event: CustomEvent<Route>) => this.go(event.detail)}
       ></settings-page>`;
     }

@@ -4,6 +4,7 @@ import type { Account, SourceType } from "./api.ts";
 import {
   accountsFor,
   connectError,
+  connectedAccount,
   defaultAccounts,
   initialValues,
   missingAccount,
@@ -378,6 +379,11 @@ describe("accounts", () => {
       "Access wasn't granted",
     );
     expect(connectError("")).toBeNull();
+  });
+
+  it("reads the account connected", () => {
+    expect(connectedAccount("?switcher=hide&account=a1")).toBe("a1");
+    expect(connectedAccount("?error=Nope")).toBeNull();
   });
 });
 

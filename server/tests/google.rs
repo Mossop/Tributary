@@ -127,9 +127,12 @@ async fn connect(app: &TestApp, google: &MockServer) -> String {
         &format!("/api/oauth/google/callback?code=the-code&state={state}"),
     )
     .await;
-    assert_eq!(back, "/settings");
+    // Back with the id of the account connected.
+    let id = query(&back, "account").unwrap();
+    assert_eq!(back, format!("/settings?account={id}"));
     let accounts = app.get("/api/accounts").await;
-    accounts[0]["id"].as_str().unwrap().to_string()
+    assert_eq!(accounts[0]["id"], id);
+    id
 }
 
 /// Mocks refreshing the access token to `access-token`.
@@ -300,7 +303,7 @@ async fn connect_redirects_back_to_the_requested_origin() {
         &format!("/api/oauth/google/callback?code=the-code&state={state}"),
     )
     .await;
-    assert_eq!(back, "/settings");
+    assert!(back.starts_with("/settings?account="));
 }
 
 #[tokio::test]
@@ -349,6 +352,110 @@ async fn connects_and_reconnects_accounts() {
     // Connecting the same Google account again updates it.
     assert_eq!(connect(&app, &google).await, id);
     assert_eq!(app.get("/api/accounts").await.as_array().unwrap().len(), 1);
+}
+
+/// Mocks Google's side of signing in as other@example.com with the code
+/// `other-code`.
+async fn mock_other_consent(google: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("code=other-code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "other-token",
+            "expires_in": 3600,
+            "refresh_token": "refresh-other",
+            "scope": format!("openid email {CALENDAR_SCOPES} {DRIVE_SCOPE} {GMAIL_SCOPE} {TASKS_SCOPE}"),
+        })))
+        .mount(google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/userinfo"))
+        .and(header("authorization", "Bearer other-token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "sub": "456", "email": "other@example.com" })),
+        )
+        .mount(google)
+        .await;
+}
+
+/// Reconnects `account`, coming back from Google with `code`, returning
+/// where the browser is sent back to.
+async fn reconnect(app: &TestApp, account: &str, code: &str) -> String {
+    let consent = redirect(
+        app,
+        &format!("/api/accounts/google/connect?account={account}"),
+    )
+    .await;
+    let state = query(&consent, "state").unwrap();
+    redirect(
+        app,
+        &format!("/api/oauth/google/callback?code={code}&state={state}"),
+    )
+    .await
+}
+
+async fn stored_secret(app: &TestApp, id: &str) -> String {
+    sqlx::query_scalar("SELECT secret FROM accounts WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reconnecting_as_another_account_changes_nothing() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_other_consent(&google).await;
+    app.workspace.accounts.mark_revoked(&id);
+
+    let back = reconnect(&app, &id, "other-code").await;
+    assert_eq!(query(&back, "account"), None);
+    assert_eq!(
+        query(&back, "error").unwrap(),
+        "You signed in as other@example.com, but were reconnecting me@example.com. Nothing was \
+         changed; sign in as me@example.com, or add other@example.com as a new account."
+    );
+    let accounts = app.get("/api/accounts").await;
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["revoked"], true);
+    assert_eq!(stored_secret(&app, &id).await, "refresh-me");
+}
+
+#[tokio::test]
+async fn reconnecting_as_the_same_account_updates_it() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    sqlx::query("UPDATE accounts SET secret = 'old' WHERE id = ?1")
+        .bind(&id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.workspace.accounts.mark_revoked(&id);
+
+    let back = reconnect(&app, &id, "the-code").await;
+    assert_eq!(back, format!("/settings?account={id}"));
+    let accounts = app.get("/api/accounts").await;
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["revoked"], false);
+    assert_eq!(stored_secret(&app, &id).await, "refresh-me");
+}
+
+#[tokio::test]
+async fn reconnecting_a_removed_account_adds_one() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    mock_other_consent(&google).await;
+    let back = reconnect(&app, "gone", "other-code").await;
+    let accounts = app.get("/api/accounts").await;
+    assert_eq!(accounts[0]["name"], "other@example.com");
+    assert_eq!(
+        back,
+        format!("/settings?account={}", accounts[0]["id"].as_str().unwrap())
+    );
 }
 
 #[tokio::test]
@@ -401,7 +508,14 @@ async fn callback_returns_to_the_given_path() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;
     let back = connect_returning_to(&app, &google, "/settings/c/work?switcher=hide", false).await;
-    assert_eq!(back, "/settings/c/work?switcher=hide");
+    let id = app.get("/api/accounts").await[0]["id"].clone();
+    assert_eq!(
+        back,
+        format!(
+            "/settings/c/work?switcher=hide&account={}",
+            id.as_str().unwrap()
+        )
+    );
 
     let back = connect_returning_to(&app, &google, "/settings/accounts?switcher=hide", true).await;
     assert!(back.starts_with("/settings/accounts?switcher=hide&error="));
@@ -421,7 +535,10 @@ async fn callback_only_returns_to_local_paths() {
         "",
     ] {
         let back = connect_returning_to(&app, &google, return_to, false).await;
-        assert_eq!(back, "/settings", "return_to {return_to:?}");
+        assert!(
+            back.starts_with("/settings?account="),
+            "return_to {return_to:?}"
+        );
         let back = connect_returning_to(&app, &google, return_to, true).await;
         assert!(
             back.starts_with("/settings?error="),
