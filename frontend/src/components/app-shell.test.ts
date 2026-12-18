@@ -1049,6 +1049,121 @@ describe("app-shell settings", () => {
   });
 });
 
+describe("app-shell contexts", () => {
+  let home: Context = { ...context, id: "home", name: "Home" };
+
+  /** Shows the shell at `path` with the work and home contexts, once it's
+   * loaded. Returns the shell and the requests it makes. */
+  async function show(path: string): Promise<[AppShell, Call[]]> {
+    history.replaceState(null, "", path);
+    let calls = mockFetch({
+      "GET /api/contexts": [context, home],
+      "GET /api/sources": [],
+      "GET /api/source-types": [],
+      "GET /api/accounts": [],
+      "GET /api/account-providers": [],
+      "GET /api/contexts/work/items": [],
+      "GET /api/contexts/work/snoozed": [],
+      "GET /api/contexts/work/agenda": [],
+      "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/home/items": [],
+      "GET /api/contexts/home/snoozed": [],
+      "GET /api/contexts/home/agenda": [],
+      "GET /api/contexts/home/jobs": [],
+    });
+    let shell = document.createElement("app-shell");
+    shell.store = new Store({
+      connect: () => ({
+        onmessage: null,
+        onopen: null,
+        onerror: null,
+        readyState: 0,
+        close() {},
+      }),
+    });
+    document.body.append(shell);
+    await vi.waitFor(() => expect(shell.store.state.loaded).toBe(true));
+    await shell.updateComplete;
+    return [shell, calls];
+  }
+
+  /** The context switcher's item for a context. */
+  function switcherItem(shell: AppShell, id: string) {
+    return shell.shadowRoot!.querySelector<
+      HTMLElement & { checked: boolean; value: string }
+    >(`wa-dropdown-item[value="${id}"]`)!;
+  }
+
+  /** Chooses a context in the switcher, as Web Awesome does: toggling its
+   * item's tick, then reporting it. */
+  function choose(shell: AppShell, id: string) {
+    let item = switcherItem(shell, id);
+    // The mocked item has no `value` property of its own.
+    item.value = id;
+    item.checked = !item.checked;
+    item
+      .closest("wa-dropdown")!
+      .dispatchEvent(new CustomEvent("wa-select", { detail: { item } }));
+  }
+
+  let lastContext = () => sessionStorage.getItem("tributary:last-context");
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("opens the first context for an unknown one, replacing the address", async () => {
+    let push = vi.spyOn(history, "pushState");
+    let [shell, calls] = await show("/c/gone");
+    expect(location.pathname).toBe("/c/work");
+    expect(push).not.toHaveBeenCalled();
+    expect(shell.store.state.error).toBeNull();
+    expect(lastContext()).toBe("work");
+    expect(calls.some((c) => c.url.includes("/gone/"))).toBe(false);
+  });
+
+  it("opens the first context for a malformed one", async () => {
+    let [shell] = await show("/c/%");
+    expect(location.pathname).toBe("/c/work");
+    expect(shell.store.state.route).toEqual({ view: "items", context: "work" });
+  });
+
+  it("opens the last context on going back to an unknown one", async () => {
+    let [shell] = await show("/c/home");
+    let push = vi.spyOn(history, "pushState");
+    history.replaceState(null, "", "/c/gone/snoozed");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/home"));
+    expect(shell.store.state.route).toEqual({ view: "items", context: "home" });
+    expect(push).not.toHaveBeenCalled();
+    expect(lastContext()).toBe("home");
+  });
+
+  it("keeps the current context ticked when it's chosen again", async () => {
+    let [shell, calls] = await show("/c/work");
+    let push = vi.spyOn(history, "pushState");
+    let loads = calls.length;
+    choose(shell, "work");
+    await shell.updateComplete;
+    expect(switcherItem(shell, "work").checked).toBe(true);
+    expect(switcherItem(shell, "home").checked).toBe(false);
+    expect(push).not.toHaveBeenCalled();
+    expect(location.pathname).toBe("/c/work");
+    expect(calls).toHaveLength(loads);
+  });
+
+  it("switches to another context chosen", async () => {
+    let [shell] = await show("/c/work");
+    let push = vi.spyOn(history, "pushState");
+    choose(shell, "home");
+    await vi.waitFor(() => expect(location.pathname).toBe("/c/home"));
+    await shell.updateComplete;
+    expect(push).toHaveBeenCalledOnce();
+    expect(switcherItem(shell, "home").checked).toBe(true);
+    expect(switcherItem(shell, "work").checked).toBe(false);
+  });
+});
+
 describe("app-shell errors", () => {
   /** Makes snoozing fail as a proxy might over HTTP/2: no message and no
    * status text. */

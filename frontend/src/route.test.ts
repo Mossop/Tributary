@@ -64,6 +64,15 @@ describe("parseRoute", () => {
       context: null,
     });
   });
+
+  it("returns no context for a malformed one", () => {
+    expect(parseRoute("/c/%")).toEqual({ view: "items", context: null });
+    expect(parseRoute("/c/%/snoozed")).toEqual({
+      view: "snoozed",
+      context: null,
+    });
+    expect(parseRoute("/settings/c/%E0")).toEqual(contextSettings(null));
+  });
 });
 
 describe("routeUrl", () => {

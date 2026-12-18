@@ -29,8 +29,9 @@ the tests are set up.
 
 ## Traps
 
-- Checkbox dropdown items would need `.checked=${live(..)}`, because
-  choosing one ticks it inside Web Awesome without Lit knowing.
+- Checkbox dropdown items need `.checked=${live(..)}`, because choosing
+  one toggles its tick inside Web Awesome without Lit knowing. Choosing one
+  that changes nothing still needs a render to put the tick back.
 - Drag data can't be read before the drop, so the dragged group or source
   is kept in a module variable.
 - Links can't nest, so controls beside a link are its siblings, with the

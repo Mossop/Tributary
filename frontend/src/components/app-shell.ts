@@ -1,5 +1,6 @@
 import { LitElement, type PropertyValues, css, html, nothing } from "lit";
 import { customElement, query, state } from "lit/decorators.js";
+import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import "@awesome.me/webawesome/dist/components/badge/badge.js";
 import "@awesome.me/webawesome/dist/components/button/button.js";
@@ -596,8 +597,15 @@ export class AppShell extends LitElement {
   private renderContextSwitcher() {
     let { contexts, route } = this.state;
     let current = contexts.find((c) => c.id == route.context);
-    let onSelect = (event: CustomEvent<{ item: { value: string } }>) =>
-      this.go({ view: route.view, context: event.detail.item.value });
+    let onSelect = (event: CustomEvent<{ item: { value: string } }>) => {
+      let context = event.detail.item.value;
+      if (context == route.context) {
+        // Web Awesome unticked it: render to tick it again.
+        this.requestUpdate();
+        return;
+      }
+      this.go({ view: route.view, context });
+    };
 
     return html`<wa-dropdown @wa-select=${onSelect}>
       <wa-button
@@ -618,7 +626,7 @@ export class AppShell extends LitElement {
           html`<wa-dropdown-item
             value=${context.id}
             type="checkbox"
-            ?checked=${context.id == route.context}
+            .checked=${live(context.id == route.context)}
           >
             ${
               context.icon

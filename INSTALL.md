@@ -628,7 +628,9 @@ replaces a default one as it does a source's (see
 ### Contexts
 
 Each context has its own URL, `/c/<context>`, and a switcher in the header
-moves between them. Add `?switcher=hide` to the URL to show the context's
+moves between them. A URL for a context that doesn't exist, such as a
+bookmark from before it was renamed, opens the context last viewed, or else
+the first. Add `?switcher=hide` to the URL to show the context's
 name instead of the switcher, e.g. for a tab kept on one context; settings
 still shows every context's tab. Contexts are added ("Add context", at the
 top right of the settings page), renamed and removed on the settings page,

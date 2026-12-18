@@ -476,14 +476,18 @@ export class Store extends EventTarget {
   }
 
   async navigate(route: Route) {
+    if (route.view == "settings") {
+      route = this.settingsRoute(route);
+    } else if (!this.state.contexts.some((c) => c.id == route.context)) {
+      // A context that doesn't exist (an old bookmark) or none.
+      route = this.homeRoute();
+    }
     // Keep the snoozed items within a context, and across a visit to
     // settings, so their count doesn't drop to zero while the new route
     // loads.
     let keep = route.context == null || route.context == this.lastContext;
     let snoozed = keep ? this.state.snoozed : [];
-    if (route.view == "settings") {
-      route = this.settingsRoute(route);
-    } else if (route.context != null) {
+    if (route.context != null) {
       this.setLastContext(route.context);
     }
     this.clearError();

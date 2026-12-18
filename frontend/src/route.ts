@@ -47,7 +47,7 @@ export function parseRoute(pathname: string): Route {
       view: "settings",
       context: null,
       tab: "context",
-      settingsContext: settings[2] ? decodeURIComponent(settings[2]) : null,
+      settingsContext: settings[2] ? decode(settings[2]) : null,
     };
   }
   let match = /^\/c\/([^/]+)(\/snoozed)?\/?$/.exec(pathname);
@@ -56,8 +56,18 @@ export function parseRoute(pathname: string): Route {
   }
   return {
     view: match[2] ? "snoozed" : "items",
-    context: decodeURIComponent(match[1]),
+    context: decode(match[1]),
   };
+}
+
+/** A context from the URL, or null for a malformed one (e.g. `%`), which
+ * is then shown like a URL without a context. */
+function decode(context: string): string | null {
+  try {
+    return decodeURIComponent(context);
+  } catch {
+    return null;
+  }
 }
 
 export function routeUrl(route: Route, hideSwitcher = false): string {

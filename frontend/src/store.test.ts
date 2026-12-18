@@ -950,6 +950,22 @@ describe("Store", () => {
     expect(store.state.route).toEqual(contextSettings("work"));
   });
 
+  it("shows the last context in place of an unknown one", async () => {
+    let calls = routes();
+    await store.start({ view: "items", context: "gone" });
+    // The first, without a last context.
+    expect(store.state.route).toEqual(work);
+    expect(sessionStorage.getItem("tributary:last-context")).toBe("work");
+    expect(store.state.error).toBeNull();
+    expect(calls.some((c) => c.url.includes("/gone/"))).toBe(false);
+
+    await store.navigate({ view: "items", context: "home" });
+    await store.navigate({ view: "snoozed", context: "gone" });
+    expect(store.state.route).toEqual({ view: "items", context: "home" });
+    expect(sessionStorage.getItem("tributary:last-context")).toBe("home");
+    expect(calls.some((c) => c.url.includes("/gone/"))).toBe(false);
+  });
+
   it("reloads settings when they change", async () => {
     routes();
     await store.start(work);
