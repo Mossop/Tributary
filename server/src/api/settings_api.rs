@@ -228,10 +228,8 @@ pub struct SourceInfo {
     icon: String,
     /// The id of the context the source belongs to.
     context: String,
-    /// Type specific settings, without secrets.
+    /// Type specific settings.
     config: Map<String, Value>,
-    /// Keys of the secret settings that have a value.
-    secrets_set: Vec<String>,
     default_due: Option<DefaultDue>,
     status: SourceStatus,
     /// What the source can do, e.g. `edit_due`.
@@ -239,10 +237,9 @@ pub struct SourceInfo {
 }
 
 fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> SourceInfo {
-    let source_type = ws.registry.get(&record.kind);
-    let (config, secrets_set) = match source_type {
-        Some(source_type) => source_type.public_config(&record.config),
-        None => (Map::new(), Vec::new()),
+    let config = match &record.config {
+        Value::Object(map) if ws.registry.get(&record.kind).is_some() => map.clone(),
+        _ => Map::new(),
     };
     SourceInfo {
         capabilities: ws.capabilities(&record),
@@ -252,7 +249,6 @@ fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> So
         name: record.name,
         context: record.context,
         config,
-        secrets_set,
         default_due: record.default_due,
         status,
     }
@@ -431,7 +427,7 @@ pub async fn update_source(
         .get(&stored.kind)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown source type `{}`", stored.kind)))?
         .clone();
-    let config = source_type.merge_config(&stored.config, body.config.clone());
+    let config = Value::Object(body.config.clone());
     let record = record_from(&ws, id, &source_type, body, config).await?;
     Ok(Json(save_and_run(&ws, record).await?))
 }

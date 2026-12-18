@@ -31,7 +31,7 @@ use chrono_tz::Tz;
 use futures::future::BoxFuture;
 use reqwest::{Url, redirect};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::accounts::Accounts;
 use crate::due::DueFrom;
@@ -733,8 +733,6 @@ impl Serialize for Capabilities {
 pub enum FieldKind {
     Text,
     Url,
-    /// Write-only: never returned by the API once set.
-    Secret,
     /// The id of a connected account with the field's `provider`.
     Account,
     /// One of the options returned by the source type's options function.
@@ -975,47 +973,6 @@ impl SourceType {
         }
         (self.build)(config, context)
     }
-
-    fn is_secret(&self, key: &str) -> bool {
-        self.fields
-            .iter()
-            .any(|f| f.key == key && f.kind == FieldKind::Secret)
-    }
-
-    /// Splits a stored config into the parts safe to return to clients and
-    /// the keys of secrets that are set.
-    pub fn public_config(&self, config: &Value) -> (Map<String, Value>, Vec<String>) {
-        let mut public = Map::new();
-        let mut secrets = Vec::new();
-        if let Value::Object(map) = config {
-            for (key, value) in map {
-                if self.is_secret(key) {
-                    if !value.is_null() && value != "" {
-                        secrets.push(key.clone());
-                    }
-                } else {
-                    public.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        (public, secrets)
-    }
-
-    /// Applies an update from a client to a stored config. Secrets that the
-    /// client leaves empty or omits keep their stored value.
-    pub fn merge_config(&self, stored: &Value, update: Map<String, Value>) -> Value {
-        let mut merged = update;
-        if let Value::Object(stored) = stored {
-            for (key, value) in stored {
-                let unset = matches!(merged.get(key), None | Some(Value::Null))
-                    || merged.get(key).is_some_and(|v| v == "");
-                if self.is_secret(key) && unset {
-                    merged.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        Value::Object(merged)
-    }
 }
 
 /// The source types available to this dashboard.
@@ -1141,7 +1098,7 @@ mod tests {
                 Field {
                     key: "token",
                     label: "Token",
-                    kind: FieldKind::Secret,
+                    kind: FieldKind::Text,
                     required: true,
                     placeholder: None,
                     help: None,
@@ -1366,46 +1323,5 @@ mod tests {
         );
         let t = test_type().with_capabilities(Capabilities::EDIT_DUE);
         assert!(t.capabilities.contains(Capabilities::EDIT_DUE));
-    }
-
-    #[test]
-    fn public_config_hides_secrets() {
-        let t = test_type();
-        let (public, secrets) = t.public_config(&json!({ "query": "q", "token": "x" }));
-        assert_eq!(Value::Object(public), json!({ "query": "q" }));
-        assert_eq!(secrets, ["token"]);
-
-        let (_, secrets) = t.public_config(&json!({ "query": "q", "token": "" }));
-        assert!(secrets.is_empty());
-    }
-
-    #[test]
-    fn merge_keeps_unset_secrets() {
-        let t = test_type();
-        let stored = json!({ "query": "old", "token": "secret" });
-
-        let update = json!({ "query": "new" }).as_object().unwrap().clone();
-        assert_eq!(
-            t.merge_config(&stored, update),
-            json!({ "query": "new", "token": "secret" })
-        );
-
-        let update = json!({ "query": "new", "token": "" })
-            .as_object()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            t.merge_config(&stored, update),
-            json!({ "query": "new", "token": "secret" })
-        );
-
-        let update = json!({ "query": "new", "token": "changed" })
-            .as_object()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            t.merge_config(&stored, update),
-            json!({ "query": "new", "token": "changed" })
-        );
     }
 }

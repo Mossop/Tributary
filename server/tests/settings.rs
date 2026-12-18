@@ -433,42 +433,35 @@ async fn deleting_source_stops_it_and_removes_items() {
 }
 
 #[tokio::test]
-async fn secrets_are_write_only() {
+async fn source_configs_are_stored_as_sent() {
     let app = start().await;
     let (status, body) = app
         .request(
             Method::POST,
             "/api/sources",
-            Some(json!({
-                "type": "test",
-                "name": "Secret",
-                "context": "default",
-                "config": { "key": "s", "password": "s3cret" },
-            })),
+            Some(source_body(json!({ "config": { "key": "s", "extra": 1 } }))),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let id = body["id"].as_str().unwrap().to_string();
-    assert_eq!(body["config"], json!({ "key": "s" }));
-    assert_eq!(body["secrets_set"], json!(["password"]));
+    assert_eq!(body["config"], json!({ "key": "s", "extra": 1 }));
+    assert_eq!(
+        app.get("/api/sources").await[0]["config"],
+        json!({ "key": "s", "extra": 1 })
+    );
 
-    // Updating without the secret keeps it.
+    // An update replaces the whole config.
     let (status, body) = app
         .request(
             Method::PUT,
             &format!("/api/sources/{id}"),
-            Some(json!({
-                "name": "Renamed",
-                "context": "default",
-                "config": { "key": "s", "password": "" },
-            })),
+            Some(source_body(json!({ "config": { "key": "s" } }))),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["secrets_set"], json!(["password"]));
+    assert_eq!(body["config"], json!({ "key": "s" }));
     let stored = settings::get_source(&app.pool, &id).await.unwrap().unwrap();
-    assert_eq!(stored.config["password"], "s3cret");
-    assert_eq!(stored.name, "Renamed");
+    assert_eq!(stored.config, json!({ "key": "s" }));
 }
 
 #[tokio::test]

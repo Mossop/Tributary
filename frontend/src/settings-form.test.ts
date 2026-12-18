@@ -39,7 +39,7 @@ let github: SourceType = {
     {
       key: "token",
       label: "Access token",
-      kind: "secret",
+      kind: "text",
       required: true,
       placeholder: null,
       help: null,
@@ -140,7 +140,7 @@ describe("sourceSettings", () => {
     });
   });
 
-  it("omits the type and empty secrets when updating", () => {
+  it("omits the type when updating", () => {
     let settings = sourceSettings(
       github,
       { ...values, fields: { ...values.fields, token: "new" } },

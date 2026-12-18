@@ -38,10 +38,8 @@ export interface Source {
   icon: string;
   /** The id of the context it's shown in. */
   context: string;
-  /** Type specific settings, excluding secrets. */
+  /** Type specific settings. */
   config: Record<string, unknown>;
-  /** Keys of secret settings that have a value. */
-  secrets_set: string[];
   default_due: DefaultDue | null;
   status: SourceStatus;
   /** What the source can do: `edit_due` if items' due dates are
@@ -59,7 +57,7 @@ export interface Field {
   /** `account` holds the id of an account with `provider`; `select` holds
    * one of the options from `getFieldOptions`; `checkbox` holds a
    * boolean, false when missing. */
-  kind: "text" | "url" | "secret" | "account" | "select" | "checkbox";
+  kind: "text" | "url" | "account" | "select" | "checkbox";
   required: boolean;
   placeholder: string | null;
   help: string | null;
@@ -579,7 +577,7 @@ export function createSource(settings: SourceSettings) {
   return request<Source>("POST", "/api/sources", settings);
 }
 
-/** Updates a source. Secrets left empty keep their saved value. */
+/** Updates a source, replacing all its settings. */
 export function updateSource(id: string, settings: SourceSettings) {
   return request<Source>("PUT", sourcePath(id), settings);
 }

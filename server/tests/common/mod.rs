@@ -273,35 +273,22 @@ type TestSources = Arc<Mutex<HashMap<String, Arc<TestSource>>>>;
 
 /// A source type (`test`, `test-events` for an unlisted events-only one, or
 /// `test-dates` for an unlisted one that can edit due and scheduled dates) whose
-/// config is `{ "key": "<name>" }`, plus an optional, unused `password`
-/// secret. Each key gets its own [`TestSource`], shared between builds (and
-/// both types) so tests can control it.
+/// config is `{ "key": "<name>" }`. Each key gets its own [`TestSource`],
+/// shared between builds (and both types) so tests can control it.
 fn test_source_type(id: &str, name: &str, sources: TestSources) -> SourceType {
     SourceType::new(
         id,
         name,
-        vec![
-            Field {
-                key: "key",
-                label: "Key",
-                kind: FieldKind::Text,
-                required: true,
-                placeholder: None,
-                help: None,
-                provider: None,
-                shown_when: None,
-            },
-            Field {
-                key: "password",
-                label: "Password",
-                kind: FieldKind::Secret,
-                required: false,
-                placeholder: None,
-                help: None,
-                provider: None,
-                shown_when: None,
-            },
-        ],
+        vec![Field {
+            key: "key",
+            label: "Key",
+            kind: FieldKind::Text,
+            required: true,
+            placeholder: None,
+            help: None,
+            provider: None,
+            shown_when: None,
+        }],
         move |config, _| {
             let key = config["key"].as_str().unwrap().to_string();
             let source = sources

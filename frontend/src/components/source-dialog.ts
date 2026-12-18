@@ -26,7 +26,6 @@ import {
   initialValues,
   isShown,
   sourceSettings,
-  withoutSecrets,
 } from "../settings-form.ts";
 
 /** The options of a select field, as loaded from the server. */
@@ -47,8 +46,8 @@ export type AddAccount = (
   form: KeptForm,
 ) => void;
 
-/** The form's values, without secrets, as an account is added for the
- * account field `field`. */
+/** The form's values as an account is added for the account field
+ * `field`. */
 export interface KeptForm {
   values: SourceFormValues;
   field: string;
@@ -222,7 +221,7 @@ export class SourceDialog extends LitElement {
   /** Adds a `field.provider` account, then chooses it for `field`. */
   private startAddingAccount(field: Field) {
     let provider = field.provider;
-    if (!this.addAccount || !this.type || !provider) {
+    if (!this.addAccount || !provider) {
       return;
     }
     this.addAccount(
@@ -234,7 +233,7 @@ export class SourceDialog extends LitElement {
         ];
         this.setAccount(field.key, account.id);
       },
-      { values: withoutSecrets(this.type, this.values), field: field.key },
+      { values: this.values, field: field.key },
     );
   }
 
@@ -377,24 +376,12 @@ export class SourceDialog extends LitElement {
         >${field.label}</wa-checkbox
       >`;
     }
-    let secretSet =
-      field.kind == "secret" && this.source?.secrets_set.includes(field.key);
-    let placeholder = secretSet
-      ? "Saved. Leave blank to keep it."
-      : (field.placeholder ?? "");
     return html`<wa-input
       label=${field.label}
       hint=${field.help ?? ""}
-      type=${
-        field.kind == "secret"
-          ? "password"
-          : field.kind == "url"
-            ? "url"
-            : "text"
-      }
-      ?password-toggle=${field.kind == "secret"}
-      ?required=${field.required && !secretSet}
-      placeholder=${placeholder}
+      type=${field.kind == "url" ? "url" : "text"}
+      ?required=${field.required}
+      placeholder=${field.placeholder ?? ""}
       autocomplete="off"
       .value=${String(this.values.fields[field.key] ?? "")}
       @input=${(e: Event) =>

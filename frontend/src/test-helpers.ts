@@ -104,7 +104,6 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     icon: "https://github.com/favicon.ico",
     context: "work",
     config: {},
-    secrets_set: [],
     default_due: null,
     status: {
       last_attempt: null,

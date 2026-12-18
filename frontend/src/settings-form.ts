@@ -74,9 +74,8 @@ export function isShown(field: Field, values: SourceFormValues): boolean {
 
 /**
  * Builds the settings to send to the server. Empty optional fields and
- * fields that aren't shown are omitted, and so are empty secrets so that
- * the saved value is kept. Checkboxes are sent as booleans. Types whose
- * sources only give events get no default due date.
+ * fields that aren't shown are omitted. Checkboxes are sent as booleans.
+ * Types whose sources only give events get no default due date.
  */
 export function sourceSettings(
   type: SourceType,
@@ -244,21 +243,6 @@ export function missingAccount(
     }
   }
   return null;
-}
-
-/** `values` without what's entered in `type`'s secret fields, for keeping
- * somewhere secrets shouldn't go. */
-export function withoutSecrets(
-  type: SourceType,
-  values: SourceFormValues,
-): SourceFormValues {
-  let fields = { ...values.fields };
-  for (let field of type.fields) {
-    if (field.kind == "secret") {
-      delete fields[field.key];
-    }
-  }
-  return { ...values, fields };
 }
 
 /** Chooses the account for empty required account fields when there is

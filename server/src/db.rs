@@ -15,9 +15,9 @@ use crate::sources::references::{Described, Reference};
 use crate::sources::{ItemKind, QuickAction, SourceItem, SummarizableString};
 
 /// Opens the database at `path`, creating it if needed. It holds account
-/// tokens and secret settings in plain text, so on Unix the file and its
-/// `-wal` and `-shm` files are made owner-only on every start, and any
-/// directories created for it are too.
+/// tokens in plain text, so on Unix the file and its `-wal` and `-shm` files
+/// are made owner-only on every start, and any directories created for it
+/// are too.
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
     #[cfg(unix)]
     {

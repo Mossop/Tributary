@@ -52,9 +52,8 @@ act on them through your accounts. By default it only listens on loopback
 (`127.0.0.1:8080`); listening anywhere else (`listen = "0.0.0.0:8080"`, or
 publishing the Docker port on every interface) is your choice to expose it,
 so only do that on a network you trust, or put it behind a reverse proxy
-that authenticates. Account tokens and secret source settings are stored in
-the database in plain text. They are never sent back to the browser; leave
-a secret field blank when editing to keep the saved value.
+that authenticates. Account tokens are stored in the database in plain
+text. They are never sent back to the browser.
 
 > [!WARNING]
 > Tributary doesn't yet check the `Host` or `Origin` of requests, so even
@@ -105,11 +104,10 @@ url = "http://localhost:11434/v1"  # the base URL of an OpenAI-compatible API
 model = "llama3.2:3b"
 ```
 
-The database holds account tokens and secret source settings unencrypted,
-so the server makes the file (and SQLite's `-wal` and `-shm` files beside
-it) readable by its own user only, every time it starts, and creates any
-missing directories for it the same way. It leaves the mode of existing
-directories alone.
+The database holds account tokens unencrypted, so the server makes the
+file (and SQLite's `-wal` and `-shm` files beside it) readable by its own
+user only, every time it starts, and creates any missing directories for it
+the same way. It leaves the mode of existing directories alone.
 
 Set `timezone` to your own time zone: it decides which day an item's
 [default due date](#default-due-dates) counts from, and how the times Slack
@@ -345,10 +343,9 @@ and move it to another context by dragging its handle onto that context's
 tab, or by editing it. A source's account field can add an account too;
 when that means going to Google and back, the source's form is reopened as
 it was, with the new account chosen (or unchanged, with the reason, if
-connecting failed), except for secrets typed into it, which must be entered
-again. Changing a source's account clears a choice the new account doesn't
-have, such as a calendar or task list, so another must be chosen before
-saving. Every source
+connecting failed). Changing a source's account clears a choice the new
+account doesn't have, such as a calendar or task list, so another must be
+chosen before saving. Every source
 has a name, the context it belongs to and, optionally, a
 [default due date](#default-due-dates). Sources could once be shown in
 several contexts; upgrading keeps such a source in the first of them, in

@@ -332,7 +332,7 @@ pub trait Source: Send + Sync {
    builds its form from the fields, so no frontend changes are needed.
    Required fields are checked before the build function is called. See
    `github::source_type()`. Field kinds are:
-   - `text`, `url` and `secret` (write-only) inputs.
+   - `text` and `url` inputs.
    - `account`: a connected account of the field's `provider`. Optional ones
      offer "No account". At fetch time use the `SourceContext`'s
      `accounts`. Send Google requests with `send_google` (or `call_google`

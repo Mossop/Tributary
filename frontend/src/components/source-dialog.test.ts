@@ -164,38 +164,20 @@ describe("source-dialog", () => {
     ).toEqual(["me@example.com", "Add an account…"]);
   });
 
-  it("gives what was entered, without secrets, when adding an account", async () => {
+  it("gives what was entered when adding an account", async () => {
     mockFetch({
       "POST /api/source-types/google-tasks/fields/list/options": [],
     });
-    let withSecret: SourceType = {
-      ...tasks,
-      fields: [
-        ...tasks.fields,
-        {
-          key: "password",
-          label: "Password",
-          kind: "secret",
-          required: false,
-          placeholder: null,
-          help: null,
-          provider: null,
-          shown_when: null,
-        },
-      ],
-    };
     let dialog = document.createElement("source-dialog") as SourceDialog;
     document.body.append(dialog);
     let addAccount = vi.fn();
-    dialog.show(withSecret, null, [], [], null, async () => {}, addAccount);
+    dialog.show(tasks, null, [], [], null, async () => {}, addAccount);
     await dialog.updateComplete;
     let root = dialog.shadowRoot!;
     let input = (label: string) =>
       root.querySelector<HTMLInputElement>(`wa-input[label='${label}']`)!;
     input("Name").value = "My tasks";
     input("Name").dispatchEvent(new Event("input"));
-    input("Password").value = "hunter2";
-    input("Password").dispatchEvent(new Event("input"));
     let select = root.querySelector<HTMLSelectElement>(
       "wa-select[label='Google account']",
     )!;

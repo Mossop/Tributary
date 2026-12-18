@@ -60,8 +60,8 @@ function hostOf(url: string): string {
 
 /** A source dialog to reopen after connecting an account takes the browser
  * away (e.g. to Google): adding a source of `type` to `context`, or editing
- * `source`. When the dialog was open, `values` are what was entered (without
- * secrets) and `field` the account field the account was added for. */
+ * `source`. When the dialog was open, `values` are what was entered and
+ * `field` the account field the account was added for. */
 type Resume = ({ type: string; context?: string } | { source: string }) & {
   values?: SourceFormValues;
   field?: string;
