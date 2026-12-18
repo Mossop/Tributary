@@ -164,6 +164,37 @@ pub struct PhabricatorSource {
     /// Landing jobs' details by job id and the Lando status they were asked
     /// for with, so they're asked for once per status.
     landing_jobs: Mutex<HashMap<(u64, String), LandingJob>>,
+    histories: Histories,
+}
+
+/// Revisions' transactions by revision id, with the `dateModified` they were
+/// asked for at: adding a transaction moves it, so they're asked for again
+/// only then.
+type Histories = Mutex<HashMap<u64, (i64, Vec<Transaction>)>>;
+
+/// A revision's transactions, from `histories` while its `dateModified`
+/// hasn't moved.
+async fn history(
+    conduit: &Conduit,
+    histories: &Histories,
+    revision: &Revision,
+) -> Result<Vec<Transaction>, ConduitError> {
+    let modified = revision.fields.date_modified;
+    let known = histories
+        .lock()
+        .unwrap()
+        .get(&revision.id)
+        .filter(|(at, _)| *at == modified)
+        .map(|(_, transactions)| transactions.clone());
+    if let Some(transactions) = known {
+        return Ok(transactions);
+    }
+    let transactions = conduit.transactions(revision.id).await?;
+    histories
+        .lock()
+        .unwrap()
+        .insert(revision.id, (modified, transactions.clone()));
+    Ok(transactions)
 }
 
 /// One of a revision's landing jobs, from Lando's `revision_landings`.
@@ -230,6 +261,7 @@ impl PhabricatorSource {
                 .lando_url
                 .map(|url| url.trim_end_matches('/').to_string()),
             landing_jobs: Mutex::new(HashMap::new()),
+            histories: Mutex::new(HashMap::new()),
         })
     }
 
@@ -248,16 +280,17 @@ impl PhabricatorSource {
         let conduit = Conduit::new(self.http.clone(), &api_url, &token);
         let result = async {
             let me = conduit.whoami().await?.phid;
+            let histories = self.due_from.then_some(&self.histories);
             match self.list {
-                List::Review => reviews(&conduit, &me, self.due_from).await,
+                List::Review => reviews(&conduit, &me, histories).await,
                 List::Work => {
                     let statuses = ["draft", "needs-revision", "changes-planned"];
-                    authored(&conduit, &me, List::Work, &statuses, None, false).await
+                    authored(&conduit, &me, List::Work, &statuses, None, None).await
                 }
                 List::Land => {
                     let statuses = ["accepted"];
                     let lando = lando.as_deref();
-                    authored(&conduit, &me, List::Land, &statuses, lando, self.due_from).await
+                    authored(&conduit, &me, List::Land, &statuses, lando, histories).await
                 }
             }
         }
@@ -272,6 +305,15 @@ impl PhabricatorSource {
             }
             result => result?,
         };
+        // Only the listed revisions' histories are kept.
+        let listed: HashSet<u64> = items
+            .iter()
+            .filter_map(|item| item.id.strip_prefix('D')?.parse().ok())
+            .collect();
+        self.histories
+            .lock()
+            .unwrap()
+            .retain(|id, _| listed.contains(id));
         let jobs = match (self.list, lando) {
             (List::Land, Some(lando)) => self.landings(&lando, &items).await?,
             _ => Vec::new(),
@@ -513,11 +555,12 @@ pub fn accepted_at(transactions: &[Transaction], fallback: i64) -> i64 {
         .unwrap_or(fallback)
 }
 
-/// Revisions waiting for my review.
+/// Revisions waiting for my review, with when review was requested if
+/// given `histories` to read their transactions through.
 async fn reviews(
     conduit: &Conduit,
     me: &str,
-    due_from: bool,
+    histories: Option<&Histories>,
 ) -> Result<Vec<SourceItem>, ConduitError> {
     let projects: Vec<Project> = conduit
         .search(
@@ -590,7 +633,7 @@ async fn reviews(
             item.description = Some(description.into());
             item.context = Some(context);
             item.kind = ItemKind::Review;
-            if due_from {
+            if let Some(histories) = histories {
                 let (reviewer, older) = match reason {
                     ReviewReason::Direct => {
                         let mine = revision.attachments.reviewers.reviewers.iter();
@@ -599,7 +642,7 @@ async fn reviews(
                     }
                     ReviewReason::Group(group) => (group.as_str(), false),
                 };
-                let transactions = conduit.transactions(revision.id).await?;
+                let transactions = history(conduit, histories, revision).await?;
                 let asked = review_requested_at(
                     &transactions,
                     reviewer,
@@ -617,14 +660,14 @@ async fn reviews(
 
 /// My revisions in `list`, those with one of `statuses`, with a quick action
 /// to open them in Lando if given its URL, and with when they were accepted
-/// if `due_from`.
+/// if given `histories` to read their transactions through.
 async fn authored(
     conduit: &Conduit,
     me: &str,
     list: List,
     statuses: &[&str],
     lando: Option<&str>,
-    due_from: bool,
+    histories: Option<&Histories>,
 ) -> Result<Vec<SourceItem>, ConduitError> {
     let revisions: Vec<Revision> = conduit
         .search(
@@ -639,8 +682,8 @@ async fn authored(
     stream::iter(revisions)
         .map(|revision| async move {
             let mut item = authored_item(&revision, list, lando);
-            if due_from {
-                let transactions = conduit.transactions(revision.id).await?;
+            if let Some(histories) = histories {
+                let transactions = history(conduit, histories, &revision).await?;
                 let accepted = accepted_at(&transactions, revision.fields.date_modified);
                 item.due_from = Some(timestamp(accepted));
             }

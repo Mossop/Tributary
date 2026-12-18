@@ -556,6 +556,62 @@ async fn pushes_of_only_a_try_commit_are_named_by_it() {
 }
 
 #[tokio::test]
+async fn finished_pushes_are_asked_about_again() {
+    let mocks = Mocks::start().await;
+    mocks
+        .pushes(vec![push(1, vec![commit("a", "Bug 1 - A")])])
+        .await;
+    mocks.status_expecting(1, complete(), Some(2)).await;
+    mocks.no_failed_jobs().await;
+    mocks.landed(&[]).await;
+
+    let source = mocks.source();
+    assert_eq!(only_job(&*source).await.status, JobStatus::Complete);
+    assert_eq!(only_job(&*source).await.status, JobStatus::Complete);
+
+    // A complete push can still change, e.g. a retriggered job failing.
+    let mut counts = complete();
+    counts["testfailed"] = json!(1);
+    Mock::given(method("GET"))
+        .and(path(format!("{PUSHES}1/status/")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(counts))
+        .with_priority(1)
+        .mount(&mocks.treeherder)
+        .await;
+    assert_eq!(only_job(&*source).await.status, JobStatus::Failed);
+    // Lando is still only asked once.
+    assert_eq!(mocks.lando_asked().await, [revision("a")]);
+}
+
+#[tokio::test]
+async fn pushes_no_longer_listed_are_forgotten() {
+    let mocks = Mocks::start().await;
+    mocks
+        .pushes(vec![push(1, vec![commit("a", "Bug 1 - A")])])
+        .await;
+    mocks.status(1, complete()).await;
+    mocks.no_failed_jobs().await;
+    mocks.landed(&[]).await;
+
+    let source = mocks.source();
+    only_job(&*source).await;
+    // Listed once without it, then with it again.
+    Mock::given(method("GET"))
+        .and(path(PUSHES))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "meta": { "count": 0, "repository": "firefox-dev" },
+            "results": [],
+        })))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&mocks.treeherder)
+        .await;
+    assert!(fetch(&*source).await.unwrap().is_empty());
+    only_job(&*source).await;
+    assert_eq!(mocks.lando_asked().await, [revision("a"), revision("a")]);
+}
+
+#[tokio::test]
 async fn treeherder_failures_fail_fetches() {
     let mocks = Mocks::start().await;
     Mock::given(method("GET"))

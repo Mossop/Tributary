@@ -11,7 +11,7 @@ use chrono_tz::Tz;
 use reqwest::Url;
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
-use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
+use wiremock::{Match, Mock, MockGuard, MockServer, Request, ResponseTemplate};
 
 use common::{TestApp, start};
 use tributary::accounts::Accounts;
@@ -795,6 +795,54 @@ async fn landing_is_due_after_acceptance() {
     app.refresh("default").await;
     let items = app.items("default").await;
     assert_eq!(items[0]["due"], "2026-02-03");
+}
+
+/// Mocks my accepted revision D10, last modified at `modified`, as accepted
+/// at `accepted`, until the guards are dropped.
+async fn mock_accepted_at(conduit: &MockServer, modified: i64, accepted: i64) -> [MockGuard; 2] {
+    let mut accepted_revision = revision(10, ME, ("accepted", "Accepted"), &[]);
+    accepted_revision["fields"]["dateModified"] = json!(modified);
+    let search = Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(json!([accepted_revision]), None))
+        .mount_as_scoped(conduit)
+        .await;
+    let history = Mock::given(path("/api/transaction.search"))
+        .respond_with(page(
+            json!([transaction(
+                "status",
+                accepted,
+                json!({ "old": "needs-review", "new": "accepted" })
+            )]),
+            None,
+        ))
+        .mount_as_scoped(conduit)
+        .await;
+    [search, history]
+}
+
+#[tokio::test]
+async fn histories_are_only_read_again_when_revisions_change() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    let guards = mock_accepted_at(&conduit, MONDAY, MONDAY).await;
+    add_source_with(
+        &app,
+        &conduit,
+        "land",
+        json!({ "days": 1, "business_days": true, "from": "requested" }),
+    )
+    .await;
+    app.refresh("default").await;
+    app.refresh("default").await;
+    assert_eq!(history_calls(&conduit).await, 1);
+    assert_eq!(app.items("default").await[0]["due"], "2026-02-03");
+    drop(guards);
+
+    // Accepted again a day later, which moves its `dateModified`.
+    let _guards = mock_accepted_at(&conduit, MONDAY + 24 * HOUR, MONDAY + 24 * HOUR).await;
+    app.refresh("default").await;
+    assert_eq!(history_calls(&conduit).await, 2);
+    assert_eq!(app.items("default").await[0]["due"], "2026-02-04");
 }
 
 #[tokio::test]

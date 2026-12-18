@@ -10,7 +10,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{
     body_json, body_partial_json, body_string_contains, header, method, path, query_param,
 };
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockGuard, MockServer, ResponseTemplate};
 
 use common::{TestApp, start, start_with};
 use tributary::{accounts, db};
@@ -1831,6 +1831,142 @@ async fn marks_conversations_read_archives_and_unstars_them() {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{action}: {body}");
     }
+}
+
+/// Mocks a Gmail search listing only `t1`, with `history_id` unless it's
+/// `None`, and `t1` as one message in the inbox with `labels` and `subject`,
+/// until the guards are dropped.
+async fn mock_thread(
+    google: &MockServer,
+    history_id: Option<&str>,
+    labels: Value,
+    subject: &str,
+) -> [MockGuard; 2] {
+    let mut listed = json!({ "id": "t1" });
+    if let Some(history_id) = history_id {
+        listed["historyId"] = json!(history_id);
+    }
+    let list = Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "threads": [listed] })))
+        .mount_as_scoped(google)
+        .await;
+    let thread = Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/threads/t1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "t1",
+            "historyId": history_id,
+            "messages": [{
+                "labelIds": labels,
+                "snippet": "Hello",
+                "internalDate": "1795694773000",
+                "payload": { "headers": [{ "name": "Subject", "value": subject }] },
+            }],
+        })))
+        .mount_as_scoped(google)
+        .await;
+    [list, thread]
+}
+
+/// How many times `t1` was read.
+async fn thread_reads(google: &MockServer) -> usize {
+    google
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/gmail/v1/users/me/threads/t1")
+        .count()
+}
+
+/// The items' titles and quick actions.
+async fn titles_and_actions(app: &TestApp) -> Vec<(String, Vec<String>)> {
+    app.items("default")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let actions = i["actions"].as_array().unwrap().iter();
+            (
+                i["title"].as_str().unwrap().to_string(),
+                actions
+                    .map(|a| a["id"].as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn conversations_are_only_read_again_when_they_change() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+
+    // Listed without a `historyId`, it's read on every fetch.
+    let guards = mock_thread(&google, None, json!(["INBOX"]), "Please review").await;
+    add_gmail_source(&app, &id).await;
+    app.refresh("default").await;
+    assert_eq!(thread_reads(&google).await, 2);
+    drop(guards);
+
+    // With one, it's read once while that stays the same.
+    let guards = mock_thread(&google, Some("100"), json!(["INBOX"]), "Please review").await;
+    app.refresh("default").await;
+    app.refresh("default").await;
+    assert_eq!(thread_reads(&google).await, 3);
+    assert_eq!(
+        titles_and_actions(&app).await,
+        [("Please review".to_string(), vec!["archive".to_string()])]
+    );
+    drop(guards);
+
+    // And read again when it moves.
+    let _guards = mock_thread(&google, Some("101"), json!(["INBOX"]), "Changed").await;
+    app.refresh("default").await;
+    assert_eq!(thread_reads(&google).await, 4);
+    assert_eq!(
+        titles_and_actions(&app).await,
+        [("Changed".to_string(), vec!["archive".to_string()])]
+    );
+}
+
+#[tokio::test]
+async fn quick_actions_read_the_conversation_again() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let id = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    Mock::given(method("POST"))
+        .and(path("/gmail/v1/users/me/threads/t1/modify"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "t1" })))
+        .expect(1)
+        .mount(&google)
+        .await;
+    let guards = mock_thread(&google, Some("100"), json!(["INBOX", "UNREAD"]), "Hi").await;
+    let source = add_gmail_source(&app, &id).await;
+    app.refresh("default").await;
+    assert_eq!(thread_reads(&google).await, 1);
+    drop(guards);
+
+    // Read again after the action even though its `historyId` is the same.
+    let _guards = mock_thread(&google, Some("100"), json!(["INBOX"]), "Hi").await;
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/items/{source}/t1/actions/mark-read"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(thread_reads(&google).await, 2);
+    assert_eq!(
+        titles_and_actions(&app).await,
+        [("Hi".to_string(), vec!["archive".to_string()])]
+    );
 }
 
 const DOC: &str = "1DocIdAbCdEfGhIjKlMnOpQr";

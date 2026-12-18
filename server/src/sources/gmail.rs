@@ -1,7 +1,8 @@
 //! Lists Gmail conversations matching a search, with quick actions to mark
 //! them read, to archive them and to unstar them.
 
-use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
@@ -82,8 +83,20 @@ struct ThreadList {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ThreadRef {
     id: String,
+    /// The last change to the conversation, including to its messages'
+    /// labels.
+    history_id: Option<String>,
+}
+
+/// A conversation's item (`None` if it had no messages) as last read, for
+/// the account's address, while it was listed with `history_id`.
+struct Read {
+    history_id: String,
+    email: String,
+    item: Option<SourceItem>,
 }
 
 /// A conversation, with its messages oldest first.
@@ -370,6 +383,9 @@ pub struct GmailSource {
     query: String,
     http: reqwest::Client,
     api_url: String,
+    /// The conversations last listed with a `historyId`, by thread id, so
+    /// they're only read again once it changes.
+    read: Mutex<HashMap<String, Read>>,
 }
 
 impl GmailSource {
@@ -391,6 +407,7 @@ impl GmailSource {
                 .gmail_api_url
                 .trim_end_matches('/')
                 .to_string(),
+            read: Mutex::new(HashMap::new()),
         })
     }
 
@@ -424,22 +441,46 @@ impl GmailSource {
                 &[("q", self.query.as_str()), ("maxResults", MAX_THREADS)],
             )
             .await?;
-        let threads: Vec<Thread> = stream::iter(list.threads)
+        let email = &account.name;
+        let items: Vec<(ThreadRef, Option<SourceItem>)> = stream::iter(list.threads)
             .map(|thread| async move {
-                self.get(
-                    &format!("/threads/{}", thread.id),
-                    // With the messages' bodies, for links in them.
-                    &[("format", "full")],
-                )
-                .await
+                let known = self
+                    .read
+                    .lock()
+                    .unwrap()
+                    .get(&thread.id)
+                    .filter(|read| {
+                        thread.history_id.as_ref() == Some(&read.history_id) && read.email == *email
+                    })
+                    .map(|read| read.item.clone());
+                if let Some(item) = known {
+                    return Ok((thread, item));
+                }
+                let full: Thread = self
+                    .get(
+                        &format!("/threads/{}", thread.id),
+                        // With the messages' bodies, for links in them.
+                        &[("format", "full")],
+                    )
+                    .await?;
+                Ok::<_, anyhow::Error>((thread, full.into_item(email)))
             })
             .buffered(ITEM_REQUESTS)
             .try_collect()
             .await?;
-        Ok(threads
-            .into_iter()
-            .filter_map(|t| t.into_item(&account.name))
-            .collect())
+        // Only what's listed now is kept.
+        *self.read.lock().unwrap() = items
+            .iter()
+            .filter_map(|(thread, item)| {
+                let read = Read {
+                    history_id: thread.history_id.clone()?,
+                    email: email.clone(),
+                    item: item.clone(),
+                };
+                Some((thread.id.clone(), read))
+            })
+            .collect();
+        Ok(items.into_iter().filter_map(|(_, item)| item).collect())
     }
 
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
@@ -459,8 +500,10 @@ impl GmailSource {
                     ))
                     .json(&json!({ "removeLabelIds": [label] }))
             })
-            .await?;
-        check(response).await?;
+            .await;
+        // Read again next time, whether or not its `historyId` moves.
+        self.read.lock().unwrap().remove(item_id);
+        check(response?).await?;
         Ok(())
     }
 }

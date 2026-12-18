@@ -262,6 +262,16 @@ impl TreeherderSource {
             )
             .await
             .context("couldn't list pushes")?;
+        // Only the listed pushes are remembered.
+        let listed: HashSet<u64> = pushes.results.iter().map(|push| push.id).collect();
+        self.cancelled
+            .lock()
+            .unwrap()
+            .retain(|push| listed.contains(push));
+        self.tested
+            .lock()
+            .unwrap()
+            .retain(|push, _| listed.contains(push));
         stream::iter(pushes.results)
             .map(|push| self.job(push))
             .buffered(ITEM_REQUESTS)
@@ -293,6 +303,9 @@ impl TreeherderSource {
         })
     }
 
+    /// A push's status. Only a cancelled one is remembered: a finished push
+    /// can still change, with retriggered, backfilled or added jobs or with
+    /// failures classified, and nothing in the push list says when it has.
     async fn status(&self, push: u64) -> anyhow::Result<JobStatus> {
         if self.cancelled.lock().unwrap().contains(&push) {
             return Ok(JobStatus::Cancelled);

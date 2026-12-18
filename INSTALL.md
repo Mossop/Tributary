@@ -455,6 +455,9 @@ A conversation's drafts (a reply you've started), deleted messages and
 spam don't count: they aren't its first or latest message and don't decide
 its quick actions, unless it has no other messages.
 
+A conversation is only read again when Gmail says it has changed, or after
+one of its quick actions.
+
 ### Phabricator
 
 A Phabricator account and which patches to show:
@@ -614,8 +617,9 @@ on the same day:
 
 Items without the chosen time (e.g. GitHub issues when counting from
 review requests) get no default due date. Working out the requested time
-costs Phabricator a request per item and makes GitHub's search slower, so
-it's only done when counting from it. A due date you set on the dashboard
+costs Phabricator a request per item, made again only once the patch has
+changed, and makes GitHub's search slower, so it's only done when counting
+from it. A due date you set on the dashboard
 replaces a default one as it does a source's (see
 [Dates](#dates)).
 
