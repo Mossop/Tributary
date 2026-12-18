@@ -15,9 +15,11 @@
 //! override, unless that's [`NO_DATE`]) and its members' that aren't marked
 //! overridden; likewise its scheduled date. Setting an override marks every
 //! member then in the group (see [`crate::db::set_due_override`]), so only
-//! members joining later, or whose dates change, count alongside it. Marks
-//! stay with members as they move between groups, and only exist while their
-//! group has that override.
+//! members joining later, or whose dates change, count alongside it. A due
+//! date changing to the source's default isn't a change for this: a default
+//! counted from a time that moves moves on its own, and is only a fallback.
+//! Marks stay with members as they move between groups, and only exist while
+//! their group has that override.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

@@ -624,7 +624,8 @@ sources that can store it (Google Tasks, and Slack to-dos for due dates).
 If any of its items can't, the group gets your date instead, and the dates
 its items had then are ignored: it's due (or scheduled) on your date, or on
 the date of an item that is earlier and has joined the group or changed
-since. After clearing a date, only items joining the group bring one back.
+since. A source's default due date moving, or an item falling back to it,
+doesn't count as a change. After clearing a date, only items joining the group bring one back.
 
 Items that are related but don't refer to each other can be grouped by
 hand, by dragging one row's handle onto another row; the group keeps a

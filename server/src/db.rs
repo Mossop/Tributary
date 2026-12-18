@@ -773,7 +773,8 @@ pub async fn replace_items(
     }
     groups::regroup(&mut tx, now).await?;
     // An item whose date changed counts towards its group's again, except
-    // in a group the user said has no date.
+    // in a group the user said has no date, or when its new due date is the
+    // source's default: that moves on its own, and is only a fallback.
     for item in items {
         let Some(stored) = stored.get(&item.id) else {
             if item.due.is_some() || item.scheduled.is_some() {
@@ -785,6 +786,8 @@ pub async fn replace_items(
         if stored.due != item.due {
             info!(source = source_id, item = %item.url, from = ?stored.due,
                 to = ?item.due, "item's due date changed");
+        }
+        if stored.due != item.due && !defaulted.contains(&item.id) {
             sqlx::query(
                 "UPDATE group_members SET due_overridden = 0
                  WHERE url = ?1
@@ -2397,6 +2400,53 @@ mod tests {
         );
         // Later than the group: the group's date stays.
         fetch_group(&pool, &[("x", Some(30)), ("y", Some(4))]).await;
+        assert_eq!(group_of(&pool, "x").await.due, Some(date(25)));
+    }
+
+    #[tokio::test]
+    async fn only_items_own_due_dates_changing_count_again() {
+        let pool = pool().await;
+        // Stores items `x` and `y` as `fetch_group` does, `x` due on `due`,
+        // the source's default if `default`.
+        let fetch = async |due: Option<u32>, default: bool| {
+            let items = [
+                referring("x", 1, due, &[1]),
+                referring("y", 1, Some(4), &[1]),
+            ];
+            let defaulted: HashSet<String> = if default {
+                HashSet::from(["x".into()])
+            } else {
+                HashSet::new()
+            };
+            replace_items(&pool, "a", &items, &defaulted, time(1))
+                .await
+                .unwrap();
+        };
+        let marked = async || marks(&pool).await[0].1;
+        fetch(Some(3), true).await;
+        let id = group(&pool, "x").await;
+        set_due_override(&pool, id, Some(date(25))).await.unwrap();
+
+        // A default that moves doesn't count.
+        fetch(Some(8), true).await;
+        assert!(marked().await);
+        assert_eq!(group_of(&pool, "x").await.due, Some(date(25)));
+
+        // A date of its own replacing the default does.
+        fetch(Some(9), false).await;
+        assert!(!marked().await);
+        assert_eq!(group_of(&pool, "x").await.due, Some(date(9)));
+
+        // As does its own date changing.
+        set_due_override(&pool, id, Some(date(25))).await.unwrap();
+        fetch(Some(10), false).await;
+        assert!(!marked().await);
+        assert_eq!(group_of(&pool, "x").await.due, Some(date(10)));
+
+        // Falling back to the default doesn't.
+        set_due_override(&pool, id, Some(date(25))).await.unwrap();
+        fetch(Some(11), true).await;
+        assert!(marked().await);
         assert_eq!(group_of(&pool, "x").await.due, Some(date(25)));
     }
 
