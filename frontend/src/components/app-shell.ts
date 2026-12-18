@@ -11,7 +11,7 @@ import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/spinner/spinner.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
-import type { Group, Job, Section, Source } from "../api.ts";
+import type { Group, Job, JobStatus, Section, Source } from "../api.ts";
 import {
   type Route,
   contextSettings,
@@ -38,8 +38,12 @@ import "./decline-dialog.ts";
 import type { TitleDialog } from "./title-dialog.ts";
 import "./title-dialog.ts";
 import "./group-drawer.ts";
-import type { JobActionEvent } from "./jobs-card.ts";
-import "./jobs-card.ts";
+import {
+  type JobActionEvent,
+  STATUS_LABELS,
+  statusStyles,
+} from "./jobs-drawer.ts";
+import "./jobs-drawer.ts";
 import {
   type ItemActionEvent,
   SCHEDULED_ICON,
@@ -55,6 +59,8 @@ export class AppShell extends LitElement {
   /** The group whose items the drawer shows, by id, so it's found again
    * when the items are reloaded. */
   @state() private openGroup: number | null = null;
+  /** The jobs drawer is open. */
+  @state() private jobsOpen = false;
   /** The section whose title a row is dragged over, to move it there. */
   @state() private dropTarget: Section | null = null;
   @query("date-dialog") private dateDialog!: DateDialog;
@@ -63,306 +69,324 @@ export class AppShell extends LitElement {
   @query("create-item-dialog") private createDialog!: CreateItemDialog;
   @query("settings-page") private settingsPage!: SettingsPage;
 
-  static styles = css`
-    :host {
-      display: block;
-      max-width: 960px;
-      margin: 0 auto;
-      padding: var(--wa-space-m);
-    }
+  static styles = [
+    statusStyles,
+    css`
+      :host {
+        display: block;
+        max-width: 960px;
+        margin: 0 auto;
+        padding: var(--wa-space-m);
+      }
 
-    /* Wide enough for the agenda (19rem) beside lists as wide as without
+      /* Wide enough for the agenda (19rem) beside lists as wide as without
        it. */
-    :host([agenda]) {
-      max-width: calc(960px + 19rem + var(--wa-space-m));
-    }
+      :host([agenda]) {
+        max-width: calc(960px + 19rem + var(--wa-space-m));
+      }
 
-    /* The agenda above the lists, or on wide windows beside them, staying
+      /* The agenda above the lists, or on wide windows beside them, staying
        in view as they scroll and scrolling itself if it's taller than the
        window. */
-    .layout {
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-m);
-    }
-
-    @media (min-width: 64rem) {
       .layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) 19rem;
-        align-items: start;
+        display: flex;
+        flex-direction: column;
+        gap: var(--wa-space-m);
       }
 
-      .layout > .cards {
-        grid-row: 1;
-        grid-column: 1;
+      @media (min-width: 64rem) {
+        .layout {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) 19rem;
+          align-items: start;
+        }
+
+        .layout > .cards {
+          grid-row: 1;
+          grid-column: 1;
+        }
+
+        .layout > agenda-panel {
+          grid-row: 1;
+          grid-column: 2;
+          position: sticky;
+          top: var(--wa-space-m);
+          max-height: calc(100vh - 2 * var(--wa-space-m));
+          overflow-y: auto;
+        }
       }
 
-      .layout > agenda-panel {
-        grid-row: 1;
-        grid-column: 2;
-        position: sticky;
-        top: var(--wa-space-m);
-        max-height: calc(100vh - 2 * var(--wa-space-m));
-        overflow-y: auto;
-      }
-    }
-
-    /* The header and the filter bar, together in a card. Not a .card, whose
+      /* The header and the filter bar, together in a card. Not a .card, whose
        overflow: hidden could clip the context menu. */
-    .top {
-      background: var(--wa-color-surface-default);
-      border-radius: var(--wa-border-radius-l);
-      box-shadow: var(--wa-shadow-s);
-      margin-bottom: var(--wa-space-m);
-    }
+      .top {
+        background: var(--wa-color-surface-default);
+        border-radius: var(--wa-border-radius-l);
+        box-shadow: var(--wa-shadow-s);
+        margin-bottom: var(--wa-space-m);
+      }
 
-    header {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-s);
-      padding: var(--wa-space-s);
-    }
+      header {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-s);
+        padding: var(--wa-space-s);
+      }
 
-    .top > .kinds {
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-    }
+      .top > .kinds {
+        border-top: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
 
-    .logo {
-      width: 32px;
-      height: 32px;
-    }
+      .logo {
+        width: 32px;
+        height: 32px;
+      }
 
-    header h1 {
-      font-size: var(--wa-font-size-xl);
-      margin: 0;
-    }
+      header h1 {
+        font-size: var(--wa-font-size-xl);
+        margin: 0;
+      }
 
-    header h1.context {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-xs);
-    }
+      header h1.context {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-xs);
+      }
 
-    .spacer {
-      flex: 1;
-    }
+      .spacer {
+        flex: 1;
+      }
 
-    /* Header buttons are filled, and hovering one clearly darkens it, towards
+      /* Header buttons are filled, and hovering one clearly darkens it, towards
        the text colour so it works in both themes (Web Awesome's own hover is
        very subtle). */
-    /* Tighter than Web Awesome's default padding. */
-    header wa-button {
-      --wa-form-control-padding-inline: var(--wa-space-s);
-      --wa-form-control-height: 2.25em;
-    }
+      /* Tighter than Web Awesome's default padding. */
+      header wa-button {
+        --wa-form-control-padding-inline: var(--wa-space-s);
+        --wa-form-control-height: 2.25em;
+      }
 
-    header wa-button::part(base):hover {
-      background-color: color-mix(
-        in oklab,
-        var(--wa-color-neutral-fill-normal),
-        var(--wa-color-neutral-on-normal) 12%
-      );
-    }
+      header wa-button::part(base):hover {
+        background-color: color-mix(
+          in oklab,
+          var(--wa-color-neutral-fill-normal),
+          var(--wa-color-neutral-on-normal) 12%
+        );
+      }
 
-    /* Web Awesome pins a button's badge to its corner, positioned by a
+      /* Web Awesome pins a button's badge to its corner, positioned by a
        :has(wa-badge) rule that isn't re-evaluated when the badge is added
        later, so it can end up at the page's corner instead. Show it inline
        after the label. A list title's count is drawn the same way. */
-    .snoozed-count,
-    .card > h3 .count {
-      position: static;
-      translate: none;
-      font-size: var(--wa-font-size-2xs);
-      box-sizing: border-box;
-      height: 1.6em;
-      min-width: 1.6em;
-      padding: 0 0.4em;
-      justify-content: center;
-    }
+      .snoozed-count,
+      .card > h3 .count {
+        position: static;
+        translate: none;
+        font-size: var(--wa-font-size-2xs);
+        box-sizing: border-box;
+        height: 1.6em;
+        min-width: 1.6em;
+        padding: 0 0.4em;
+        justify-content: center;
+      }
 
-    /* Centred on the label's capitals a count looks high, as most of the
+      /* Centred on the label's capitals a count looks high, as most of the
        label is lower case: this centres it nearer the lower case
        letters. */
-    .snoozed-count,
-    .card > h3 .count {
-      translate: 0 1px;
-    }
+      .snoozed-count,
+      .card > h3 .count {
+        translate: 0 1px;
+      }
 
-    /* Trimmed to the digits' height, so they're centred in the circle
+      /* Trimmed to the digits' height, so they're centred in the circle
        rather than sitting high, as digits have no descenders. */
-    .snoozed-count span,
-    .card > h3 .count span {
-      display: block;
-      text-box: trim-both cap alphabetic;
-    }
+      .snoozed-count span,
+      .card > h3 .count span {
+        display: block;
+        text-box: trim-both cap alphabetic;
+      }
 
-    .settings {
-      position: relative;
-    }
+      .settings {
+        position: relative;
+      }
 
-    /* Shown on the settings button when something there needs a look. */
-    .dot {
-      position: absolute;
-      top: 6px;
-      right: 6px;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--wa-color-danger-fill-loud);
-      pointer-events: none;
-    }
+      /* Shown on the settings button when something there needs a look. */
+      .dot {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--wa-color-danger-fill-loud);
+        pointer-events: none;
+      }
 
-    /* The lists, each a card of its own. */
-    .cards {
-      display: flex;
-      flex-direction: column;
-      gap: var(--wa-space-m);
-    }
+      /* The lists, each a card of its own. */
+      .cards {
+        display: flex;
+        flex-direction: column;
+        gap: var(--wa-space-m);
+      }
 
-    .card {
-      background: var(--wa-color-surface-default);
-      border-radius: var(--wa-border-radius-l);
-      box-shadow: var(--wa-shadow-s);
-      overflow: hidden;
-    }
+      .card {
+        background: var(--wa-color-surface-default);
+        border-radius: var(--wa-border-radius-l);
+        box-shadow: var(--wa-shadow-s);
+        overflow: hidden;
+      }
 
-    .card > .group + .group,
-    .card > h3 + .group {
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-    }
+      .card > .group + .group,
+      .card > h3 + .group {
+        border-top: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
 
-    /* A list's title. Clicking it collapses or expands the list, unless
+      /* A list's title. Clicking it collapses or expands the list, unless
        it's the only one with items. */
-    .card > h3 {
-      margin: 0;
-      font-size: var(--wa-font-size-m);
-      font-weight: var(--wa-font-weight-semibold);
-    }
+      .card > h3 {
+        margin: 0;
+        font-size: var(--wa-font-size-m);
+        font-weight: var(--wa-font-weight-semibold);
+      }
 
-    /* A list's title while a row that can move there is dragged over it. */
-    /* Drop targets are rounded where they meet the card's corners, so the
+      /* A list's title while a row that can move there is dragged over it. */
+      /* Drop targets are rounded where they meet the card's corners, so the
        card doesn't cut their outline off: a title at the top, and at the
        bottom too when its list is empty or collapsed; the last row at the
        bottom. */
-    .card > h3.drop-target {
-      outline: var(--wa-border-width-m) dashed var(--wa-color-brand-border-loud);
-      outline-offset: calc(-1 * var(--wa-border-width-m));
-      border-radius: var(--wa-border-radius-l) var(--wa-border-radius-l) 0 0;
-      background: var(--wa-color-brand-fill-quiet);
-    }
-
-    .card > h3.drop-target:last-child,
-    .card > h3.drop-target:has(+ .items.collapsed) {
-      border-radius: var(--wa-border-radius-l);
-    }
-
-    .group:last-child > item-row[drop-target] {
-      border-radius: 0 0 var(--wa-border-radius-l) var(--wa-border-radius-l);
-    }
-
-    .card > h3 > .title {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-xs);
-      padding: var(--wa-space-s) var(--wa-space-m);
-    }
-
-    .card > h3 > button.title {
-      width: 100%;
-      border: none;
-      background: none;
-      color: inherit;
-      font: inherit;
-      text-align: start;
-      cursor: pointer;
-    }
-
-    /* The chevron points right when collapsed and turns to point down
-       when expanded. */
-    .card > h3 > button.title .chevron {
-      transition: transform var(--wa-transition-normal)
-        var(--wa-transition-easing);
-    }
-
-    .card > h3 > button.title[aria-expanded="true"] .chevron {
-      transform: rotate(90deg);
-    }
-
-    /* A collapsible list's items, animating between their full height and
-       none. */
-    .items {
-      display: grid;
-      grid-template-rows: 1fr;
-      transition: grid-template-rows var(--wa-transition-normal)
-        var(--wa-transition-easing);
-    }
-
-    .items.collapsed {
-      grid-template-rows: 0fr;
-    }
-
-    .items > div {
-      min-height: 0;
-      overflow: hidden;
-    }
-
-    /* On the groups rather than the list, so it's hidden with them. */
-    .items > div > .group {
-      border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      .items,
-      .card > h3 > button.title .chevron {
-        transition: none;
+      .card > h3.drop-target {
+        outline: var(--wa-border-width-m) dashed
+          var(--wa-color-brand-border-loud);
+        outline-offset: calc(-1 * var(--wa-border-width-m));
+        border-radius: var(--wa-border-radius-l) var(--wa-border-radius-l) 0 0;
+        background: var(--wa-color-brand-fill-quiet);
       }
-    }
 
-    .kinds {
-      display: flex;
-      gap: var(--wa-space-2xs);
-      padding: var(--wa-space-2xs) var(--wa-space-s);
-    }
+      .card > h3.drop-target:last-child,
+      .card > h3.drop-target:has(+ .items.collapsed) {
+        border-radius: var(--wa-border-radius-l);
+      }
 
-    /* A source's icon in the new item menu. */
-    .source-icon {
-      width: 1em;
-      height: 1em;
-    }
+      .group:last-child > item-row[drop-target] {
+        border-radius: 0 0 var(--wa-border-radius-l) var(--wa-border-radius-l);
+      }
 
-    /* A hidden kind's button is dimmed. */
-    .kinds wa-button[aria-pressed="false"] {
-      opacity: 0.4;
-    }
+      .card > h3 > .title {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-xs);
+        padding: var(--wa-space-s) var(--wa-space-m);
+      }
 
-    .empty {
-      padding: var(--wa-space-2xl);
-      text-align: center;
-      color: var(--wa-color-text-quiet);
-    }
+      .card > h3 > button.title {
+        width: 100%;
+        border: none;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
 
-    wa-callout,
-    jobs-card {
-      margin-bottom: var(--wa-space-m);
-    }
+      /* The chevron points right when collapsed and turns to point down
+       when expanded. */
+      .card > h3 > button.title .chevron {
+        transition: transform var(--wa-transition-normal)
+          var(--wa-transition-easing);
+      }
 
-    /* The error's close button at the end of the line, as in settings. */
-    .callout-message {
-      display: flex;
-      align-items: center;
-      gap: var(--wa-space-s);
-    }
+      .card > h3 > button.title[aria-expanded="true"] .chevron {
+        transform: rotate(90deg);
+      }
 
-    .callout-message span {
-      flex: 1;
-    }
+      /* A collapsible list's items, animating between their full height and
+       none. */
+      .items {
+        display: grid;
+        grid-template-rows: 1fr;
+        transition: grid-template-rows var(--wa-transition-normal)
+          var(--wa-transition-easing);
+      }
 
-    h2 {
-      font-size: var(--wa-font-size-l);
-      margin: 0 0 var(--wa-space-s);
-    }
-  `;
+      .items.collapsed {
+        grid-template-rows: 0fr;
+      }
+
+      .items > div {
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      /* On the groups rather than the list, so it's hidden with them. */
+      .items > div > .group {
+        border-top: var(--wa-border-width-s) solid
+          var(--wa-color-surface-border);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .items,
+        .card > h3 > button.title .chevron {
+          transition: none;
+        }
+      }
+
+      .kinds {
+        display: flex;
+        gap: var(--wa-space-2xs);
+        padding: var(--wa-space-2xs) var(--wa-space-s);
+      }
+
+      /* A source's icon in the new item menu. */
+      .source-icon {
+        width: 1em;
+        height: 1em;
+      }
+
+      /* A hidden kind's button is dimmed. */
+      .kinds wa-button[aria-pressed="false"] {
+        opacity: 0.4;
+      }
+
+      .empty {
+        padding: var(--wa-space-2xl);
+        text-align: center;
+        color: var(--wa-color-text-quiet);
+      }
+
+      wa-callout {
+        margin-bottom: var(--wa-space-m);
+      }
+
+      /* The error's close button at the end of the line, as in settings. */
+      .callout-message {
+        display: flex;
+        align-items: center;
+        gap: var(--wa-space-s);
+      }
+
+      .callout-message span {
+        flex: 1;
+      }
+
+      h2 {
+        font-size: var(--wa-font-size-l);
+        margin: 0 0 var(--wa-space-s);
+      }
+
+      /* A dot for each status the jobs have, after the button's icon. */
+      .jobs .dots {
+        display: flex;
+        gap: var(--wa-space-3xs);
+        margin-inline-start: var(--wa-space-2xs);
+      }
+
+      .jobs .status {
+        width: 0.5rem;
+        height: 0.5rem;
+      }
+    `,
+  ];
 
   /** `?switcher=hide` was in the URL the page loaded with. */
   private hideSwitcher = hidesSwitcher(location.search);
@@ -686,6 +710,7 @@ export class AppShell extends LitElement {
       <img class="logo" src="/tributary.svg" alt="" />
       ${this.hideSwitcher ? this.renderContextName() : this.renderContextSwitcher()}
       <span class="spacer"></span>
+      ${this.renderJobsButton()}
       ${
         route.view == "snoozed"
           ? html`<wa-button
@@ -833,6 +858,40 @@ export class AppShell extends LitElement {
     </div>`;
   }
 
+  /** Opens the jobs drawer, when there are jobs to show, with a dot for
+   * each status they have. */
+  private renderJobsButton() {
+    let jobs = this.shownJobs();
+    if (jobs.length == 0) {
+      return nothing;
+    }
+    let statuses = (Object.keys(STATUS_LABELS) as JobStatus[]).filter(
+      (status) => jobs.some((job) => job.status == status),
+    );
+    let counts = statuses.map(
+      (status) =>
+        `${jobs.filter((job) => job.status == status).length} ${STATUS_LABELS[status].toLowerCase()}`,
+    );
+    let label = `Waiting on: ${counts.join(", ")}`;
+    return html`<wa-button
+        id="jobs"
+        class="jobs"
+        appearance="filled"
+        variant="neutral"
+        @click=${() => (this.jobsOpen = true)}
+      >
+        <wa-icon name="hourglass" label=${label}></wa-icon>
+        <span class="dots">
+          ${statuses.map(
+            (status) => html`<span class="status ${status}"></span>`,
+          )}
+        </span>
+      </wa-button>
+      <wa-tooltip trigger="hover" for="jobs" show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${label}</wa-tooltip
+      >`;
+  }
+
   /** Creates an item in one of the context's sources that can, choosing
    * which from a menu when there are several. */
   private renderCreate() {
@@ -922,9 +981,9 @@ export class AppShell extends LitElement {
       </div>`;
     }
     if (items.length == 0) {
-      // The snoozed jobs are shown above instead.
+      // The snoozed jobs are behind the header's jobs button.
       if (snoozed && this.shownJobs().length > 0) {
-        return nothing;
+        return html`<div class="card empty">No items are snoozed.</div>`;
       }
       if (!snoozed && this.store.contextSources().length == 0) {
         return html`<div class="card empty">
@@ -1106,19 +1165,20 @@ export class AppShell extends LitElement {
     return this.state.jobs.filter((job) => job.snoozed == snoozed);
   }
 
-  /** The "Waiting on" card, when there are jobs to show. */
-  private renderJobs() {
-    let jobs = this.shownJobs();
-    if (this.state.route.view == "settings" || jobs.length == 0) {
-      return nothing;
-    }
-    return html`<jobs-card
+  /** The drawer listing the jobs, open from the header's jobs button. It
+   * closes when there are none left to show, or in settings. */
+  private renderJobsDrawer() {
+    let { route } = this.state;
+    let jobs = route.view == "settings" ? [] : this.shownJobs();
+    return html`<jobs-drawer
+      ?open=${this.jobsOpen && jobs.length > 0}
       .jobs=${jobs}
       .sources=${this.sourcesById()}
       .now=${new Date()}
-      ?snoozed=${this.state.route.view == "snoozed"}
+      ?snoozed=${route.view == "snoozed"}
       @job-action=${this.onJobAction}
-    ></jobs-card>`;
+      @jobs-drawer-close=${() => (this.jobsOpen = false)}
+    ></jobs-drawer>`;
   }
 
   /** Whether to show the agenda: in the items view, once loaded, when the
@@ -1168,19 +1228,17 @@ export class AppShell extends LitElement {
       ${this.renderItems()}
     </div>`;
     if (this.showsAgenda()) {
-      return html`${this.renderJobs()}
-        <div class="layout">
-          <agenda-panel
-            .events=${this.state.agenda}
-            .busy=${this.state.busyEvents}
-            @agenda-action=${this.onAgendaAction}
-          ></agenda-panel>
-          ${cards}
-        </div>`;
+      return html`<div class="layout">
+        <agenda-panel
+          .events=${this.state.agenda}
+          .busy=${this.state.busyEvents}
+          @agenda-action=${this.onAgendaAction}
+        ></agenda-panel>
+        ${cards}
+      </div>`;
     }
     return html`
-      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing}
-      ${this.renderJobs()} ${cards}
+      ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing} ${cards}
     `;
   }
 
@@ -1191,6 +1249,7 @@ export class AppShell extends LitElement {
         ${this.renderHeader()} ${settings ? nothing : this.renderKinds()}
       </div>
       ${this.renderErrors()} ${this.renderBody()} ${this.renderDrawer()}
+      ${this.renderJobsDrawer()}
       <date-dialog></date-dialog>
       <title-dialog></title-dialog>
       <decline-dialog></decline-dialog>

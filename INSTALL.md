@@ -624,7 +624,7 @@ Your pushes to Mozilla's Try server, from Treeherder, shown as
 [jobs](#jobs). The only setting is **Author**, the email address your
 pushes are made with. No account is needed, as Treeherder can be read
 without one. Only pushes to `firefox-dev` from the last 48 hours are
-followed, so a push drops off the "Waiting on" card 48 hours after it was
+followed, so a push drops off the jobs 48 hours after it was
 made (Try tasks have a 24 hour deadline, so it has finished by then). Only your 20 most recent pushes are looked at, so with more
 in that time the older ones aren't shown, even while in progress.
 
@@ -798,16 +798,17 @@ refers to. A job can also be hidden for good: it's never listed again and
 hides nothing. Snoozes and hiding last as long as the source keeps
 returning the job.
 
-The jobs are shown in a "Waiting on" card across the top of the page,
-above the lists and the agenda, only when there are any. Each is a line:
+When there are jobs, a button in the header, before the Snoozed button,
+shows an hourglass and a dot for each status the jobs have (as below),
+with how many have each in its tooltip. Clicking it opens the jobs in a
+"Waiting on" side drawer. Each is a line:
 its source's icon, its name linking to it, links to what it's about (as
 item rows show them), then a Snooze menu (with "Until status changes"
 where items have "Forever"), a Hide button, which doesn't ask first, and a
 dot showing its status: pulsing while in progress, green when complete,
-red when failed and grey when cancelled. In the Snoozed view the snoozed
-jobs are in a card of their own above the snoozed items, each with when
-it's snoozed until and an Unsnooze button. Jobs aren't affected by the
-kind filter.
+red when failed and grey when cancelled. In the Snoozed view the button
+opens the snoozed jobs instead, each with when it's snoozed until and an
+Unsnooze button. Jobs aren't affected by the kind filter.
 
 ### Groups
 

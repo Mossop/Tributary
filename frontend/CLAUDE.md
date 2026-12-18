@@ -8,7 +8,7 @@ the tests are set up.
 - Style: `let` everywhere except module-level constants (ESLint
   `prefer-const` is off for this reason); `==` unless coercion matters.
   Import with `.ts` extensions.
-- Rows, the drawer, the agenda and the jobs card don't call the API: they
+- Rows, the drawers and the agenda don't call the API: they
   fire composed events (`item-action`, `agenda-action`, `job-action`) that
   `app-shell` handles.
 - Controls for the same thing in rows and the drawer should match in

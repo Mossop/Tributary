@@ -1,4 +1,4 @@
-# Jobs for the demo's "Try" stub source, for the "Waiting on" card: try
+# Jobs for the demo's "Try" stub source, for the jobs drawer: try
 # pushes, Phabricator reviews and a landing merging to mozilla-central.
 # Times are relative to now, so they read the same whenever it's run. The
 # push in progress tests D4242 and bug 263547, and the review in progress

@@ -73,13 +73,14 @@ import {
   makeJob,
   makeSource,
   mockFetch,
+  tooltipText,
   withTooltip,
 } from "../test-helpers.ts";
 import { type AgendaPanel, AgendaActionEvent } from "./agenda-panel.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
-import { type JobsCard, JobActionEvent } from "./jobs-card.ts";
+import { type JobsDrawer, JobActionEvent } from "./jobs-drawer.ts";
 import { type ItemRow, ItemActionEvent } from "./item-row.ts";
 import type { SettingsPage } from "./settings-page.ts";
 
@@ -590,45 +591,83 @@ describe("app-shell jobs", () => {
     return shell;
   }
 
-  function card(shell: AppShell): JobsCard | null {
-    return shell.shadowRoot!.querySelector("jobs-card");
+  function card(shell: AppShell): JobsDrawer {
+    return shell.shadowRoot!.querySelector("jobs-drawer")!;
   }
 
-  it("shows the jobs not snoozed above the lists", async () => {
+  function button(shell: AppShell): HTMLElement | null {
+    return shell.shadowRoot!.querySelector<HTMLElement>("header #jobs");
+  }
+
+  function dots(shell: AppShell): string[] {
+    return [...button(shell)!.querySelectorAll(".status")].map(
+      (dot) => dot.className,
+    );
+  }
+
+  it("opens the jobs not snoozed in a drawer from the header", async () => {
     let shell = await show("/c/work", [running, snoozedJob]);
-    let jobs = card(shell)!;
+    let jobs = card(shell);
     expect(jobs.jobs).toEqual([running]);
     expect(jobs.snoozed).toBe(false);
-    expect(jobs.nextElementSibling!.classList.contains("cards")).toBe(true);
+    expect(jobs.open).toBe(false);
     expect(jobs.sources.get("gh")).toBeDefined();
+    // In the header, before the Snoozed button.
+    expect(button(shell)!.nextElementSibling!.localName).toBe("wa-tooltip");
+    expect(
+      button(shell)!.nextElementSibling!.nextElementSibling!.textContent,
+    ).toContain("Snoozed");
+    button(shell)!.click();
+    await shell.updateComplete;
+    expect(card(shell).open).toBe(true);
+    card(shell).dispatchEvent(
+      new Event("jobs-drawer-close", { bubbles: true, composed: true }),
+    );
+    await shell.updateComplete;
+    expect(card(shell).open).toBe(false);
   });
 
-  it("shows the jobs above the agenda too, across the page", async () => {
-    let event = makeEvent(new Date(2026, 0, 14, 16), new Date(2026, 0, 14, 17));
-    let shell = await show("/c/work", [running], [rest], [], [event]);
-    let jobs = card(shell)!;
-    expect(jobs.parentElement).toBeNull();
-    expect(jobs.nextElementSibling!.classList.contains("layout")).toBe(true);
+  it("shows a dot for each status the jobs have", async () => {
+    let shell = await show("/c/work", [
+      makeJob({ id: "a", status: "failed" }),
+      makeJob({ id: "b", status: "in_progress" }),
+      makeJob({ id: "c", status: "failed" }),
+    ]);
+    expect(dots(shell)).toEqual(["status in_progress", "status failed"]);
+    expect(tooltipText(button(shell)!)).toBe(
+      "Waiting on: 1 in progress, 2 failed",
+    );
   });
 
-  it("has no card without jobs to show", async () => {
+  it("has no button without jobs to show", async () => {
     let shell = await show("/c/work", []);
-    expect(card(shell)).toBeNull();
+    expect(button(shell)).toBeNull();
     document.body.replaceChildren();
     // Snoozed ones are in the Snoozed view.
     shell = await show("/c/work", [snoozedJob]);
-    expect(card(shell)).toBeNull();
+    expect(button(shell)).toBeNull();
+  });
+
+  it("closes the drawer when there are no jobs left to show", async () => {
+    let shell = await show("/c/work", [running]);
+    button(shell)!.click();
+    await shell.updateComplete;
+    expect(card(shell).open).toBe(true);
+    await shell.store.navigate({ view: "snoozed", context: "work" });
+    await shell.updateComplete;
+    expect(card(shell).open).toBe(false);
+    expect(card(shell).jobs).toEqual([]);
   });
 
   it("still says there's nothing to do beside jobs", async () => {
     let shell = await show("/c/work", [running], []);
-    expect(card(shell)).not.toBeNull();
+    expect(button(shell)).not.toBeNull();
     expect(
       shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
     ).toBe("Nothing to do.");
   });
 
-  it("shows the snoozed jobs in the Snoozed view", async () => {
+  it("opens the snoozed jobs in the Snoozed view", async () => {
     let snoozedGroup = group(5, { snoozed_forever: true });
     let shell = await show(
       "/c/work/snoozed",
@@ -636,21 +675,21 @@ describe("app-shell jobs", () => {
       [],
       [snoozedGroup],
     );
-    let jobs = card(shell)!;
+    expect(button(shell)).not.toBeNull();
+    let jobs = card(shell);
     expect(jobs.jobs).toEqual([snoozedJob]);
     expect(jobs.snoozed).toBe(true);
-    expect(jobs.previousElementSibling!.localName).toBe("h2");
-    expect(jobs.nextElementSibling!.classList.contains("cards")).toBe(true);
     expect(rows(shell)).toHaveLength(1);
   });
 
-  it("doesn't say nothing is snoozed when jobs are", async () => {
+  it("says no items are snoozed when only jobs are", async () => {
     let shell = await show("/c/work/snoozed", [snoozedJob], [], []);
-    expect(card(shell)).not.toBeNull();
-    expect(shell.shadowRoot!.querySelector(".card.empty")).toBeNull();
+    expect(
+      shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
+    ).toBe("No items are snoozed.");
     document.body.replaceChildren();
     shell = await show("/c/work/snoozed", [running], [], []);
-    expect(card(shell)).toBeNull();
+    expect(button(shell)).toBeNull();
     expect(
       shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
     ).toBe("Nothing is snoozed.");
@@ -666,7 +705,7 @@ describe("app-shell jobs", () => {
     });
     let until = new Date(2026, 0, 15, 9);
     let fire = async (event: JobActionEvent, count: number) => {
-      card(shell)!.dispatchEvent(event);
+      card(shell).dispatchEvent(event);
       await vi.waitFor(() => expect(changes(calls)).toHaveLength(count));
     };
     await fire(
@@ -711,7 +750,7 @@ describe("app-shell jobs", () => {
     });
 
     pick.mockResolvedValueOnce(null);
-    card(shell)!.dispatchEvent(
+    card(shell).dispatchEvent(
       new JobActionEvent({ action: "snooze-custom", job: running }),
     );
     await vi.waitFor(() =>
@@ -719,7 +758,7 @@ describe("app-shell jobs", () => {
     );
     let until = new Date(2026, 0, 20, 9);
     pick.mockResolvedValueOnce(until);
-    card(shell)!.dispatchEvent(
+    card(shell).dispatchEvent(
       new JobActionEvent({ action: "snooze-custom", job: running }),
     );
     await vi.waitFor(() => expect(changes(calls)).toHaveLength(1));

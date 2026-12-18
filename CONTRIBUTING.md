@@ -69,7 +69,7 @@ demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
 server restarts), and a "Try" stub source of the try pushes, two Phabricator reviews and a landing merging to mozilla-central in
-`dev/demo-jobs.jq`, for the "Waiting on" card. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
+`dev/demo-jobs.jq`, for the jobs drawer. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 `dev/demo.sh` won't seed a server that already has sources or a "demo"
 context, such as `mise run dev` holding `:8081`.
 
@@ -300,8 +300,8 @@ A single page app of Lit components with no framework beyond that.
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the
-  `agenda-panel`, the `jobs-card` of jobs above them, the `group-drawer`,
-  and the dialogs. Rows, the drawer, the agenda and the jobs card don't
+  `agenda-panel`, the `group-drawer`, the `jobs-drawer` opened from the
+  header, and the dialogs. Rows, the drawers and the agenda don't
   call the API; they fire events (`item-action`, `agenda-action`,
   `job-action`) that `app-shell` handles.
 - `components/settings-page.ts` manages contexts and their sources, a tab

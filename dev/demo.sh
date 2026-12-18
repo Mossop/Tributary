@@ -41,7 +41,7 @@ for calendar in work team; do
 done
 
 # A stub source of the try pushes, reviews and landing in demo-jobs.jq, for the
-# "Waiting on" card.
+# jobs drawer.
 jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   '{type: "stub", name: "Try", context: "demo", config: {jobs: $jobs[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null

@@ -5,6 +5,7 @@ import "@awesome.me/webawesome/dist/components/button/button.js";
 import "@awesome.me/webawesome/dist/components/dropdown/dropdown.js";
 import "@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js";
 import "@awesome.me/webawesome/dist/components/divider/divider.js";
+import "@awesome.me/webawesome/dist/components/drawer/drawer.js";
 import "@awesome.me/webawesome/dist/components/icon/icon.js";
 import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
@@ -38,7 +39,15 @@ export class JobActionEvent extends Event {
   }
 }
 
-/** What each status's dot says. */
+/** Fired when the drawer has closed. */
+export class JobsDrawerCloseEvent extends Event {
+  constructor() {
+    super("jobs-drawer-close", { bubbles: true, composed: true });
+  }
+}
+
+/** What each status's dot says, in the order the header's dots are
+ * shown. */
 export const STATUS_LABELS: Record<JobStatus, string> = {
   in_progress: "In progress",
   complete: "Complete",
@@ -46,12 +55,60 @@ export const STATUS_LABELS: Record<JobStatus, string> = {
   cancelled: "Cancelled",
 };
 
-/** The jobs the user is waiting on, as a card titled "Waiting on": a row
- * each with its source's icon, its name linking to it, its references,
- * buttons to snooze or hide it (or, in the Snoozed view, when it comes back
- * and a button to unsnooze it) and a dot showing its status. */
-@customElement("jobs-card")
-export class JobsCard extends LitElement {
+/** A job's status as a dot, with the class `status` and the status's
+ * name. Also used by the header's button that opens the drawer. */
+export const statusStyles = css`
+  /* The job's status: brand while in progress, pulsing like the agenda's
+         dot for an event that has started, green when complete, red when
+         failed and grey when cancelled. */
+  .status {
+    flex: none;
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+  }
+
+  .status.in_progress {
+    background: var(--wa-color-brand-fill-loud);
+    animation: throb 1s ease-in-out infinite alternate;
+  }
+
+  .status.complete {
+    background: var(--wa-color-success-fill-loud);
+  }
+
+  .status.failed {
+    background: var(--wa-color-danger-fill-loud);
+  }
+
+  .status.cancelled {
+    background: var(--wa-color-neutral-fill-loud);
+  }
+
+  @keyframes throb {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0.4;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .status.in_progress {
+      animation: none;
+    }
+  }
+`;
+
+/** A side drawer titled "Waiting on" listing the jobs the user is waiting
+ * on: a row each with its source's icon, its name linking to it, its
+ * references, buttons to snooze or hide it (or, in the Snoozed view, when
+ * it comes back and a button to unsnooze it) and a dot showing its
+ * status. */
+@customElement("jobs-drawer")
+export class JobsDrawer extends LitElement {
+  @property({ type: Boolean }) open = false;
   @property({ attribute: false }) jobs: Job[] = [];
   /** Every source, by id. */
   @property({ attribute: false }) sources = new Map<string, Source>();
@@ -61,29 +118,26 @@ export class JobsCard extends LitElement {
 
   static styles = [
     referenceStyles,
+    statusStyles,
     css`
-      :host {
-        display: block;
-        background: var(--wa-color-surface-default);
-        border-radius: var(--wa-border-radius-l);
-        box-shadow: var(--wa-shadow-s);
-      }
-
-      /* Like the list cards' titles. */
-      h3 {
-        margin: 0;
-        padding: var(--wa-space-s) var(--wa-space-m);
-        font-size: var(--wa-font-size-m);
-        font-weight: var(--wa-font-weight-semibold);
+      wa-drawer {
+        --size: 56rem;
       }
 
       .job {
         display: flex;
         align-items: center;
         gap: var(--wa-space-s);
-        padding: var(--wa-space-xs) var(--wa-space-s);
+        padding: var(--wa-space-xs) 0;
+      }
+
+      .job + .job {
         border-top: var(--wa-border-width-s) solid
           var(--wa-color-surface-border);
+      }
+
+      .job .status {
+        margin-inline: var(--wa-space-2xs);
       }
 
       /* Symbols (wa-icon) and images take the same room, so names line up:
@@ -144,51 +198,15 @@ export class JobsCard extends LitElement {
         font-size: var(--wa-font-size-s);
         white-space: nowrap;
       }
-
-      /* The job's status: brand while in progress, pulsing like the agenda's
-         dot for an event that has started, green when complete, red when
-         failed and grey when cancelled. */
-      .status {
-        flex: none;
-        width: 0.6rem;
-        height: 0.6rem;
-        margin-inline: var(--wa-space-2xs);
-        border-radius: 50%;
-      }
-
-      .status.in_progress {
-        background: var(--wa-color-brand-fill-loud);
-        animation: throb 1s ease-in-out infinite alternate;
-      }
-
-      .status.complete {
-        background: var(--wa-color-success-fill-loud);
-      }
-
-      .status.failed {
-        background: var(--wa-color-danger-fill-loud);
-      }
-
-      .status.cancelled {
-        background: var(--wa-color-neutral-fill-loud);
-      }
-
-      @keyframes throb {
-        from {
-          opacity: 1;
-        }
-        to {
-          opacity: 0.4;
-        }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .status.in_progress {
-          animation: none;
-        }
-      }
     `,
   ];
+
+  private onAfterHide(event: Event) {
+    // Not one bubbling from inside.
+    if (event.target == event.currentTarget) {
+      this.dispatchEvent(new JobsDrawerCloseEvent());
+    }
+  }
 
   private fire(action: JobAction) {
     this.dispatchEvent(new JobActionEvent(action));
@@ -328,20 +346,27 @@ export class JobsCard extends LitElement {
   }
 
   render() {
-    return html`<h3>Waiting on</h3>
+    return html`<wa-drawer
+      label="Waiting on"
+      ?open=${this.open}
+      light-dismiss
+      @wa-after-hide=${this.onAfterHide}
+    >
       ${repeat(
         this.jobs,
         (job) => `${job.source_id}/${job.id}`,
         (job, index) => this.renderJob(job, `job-${index}`),
-      )}`;
+      )}
+    </wa-drawer>`;
   }
 }
 
 declare global {
   interface HTMLElementTagNameMap {
-    "jobs-card": JobsCard;
+    "jobs-drawer": JobsDrawer;
   }
   interface HTMLElementEventMap {
     "job-action": JobActionEvent;
+    "jobs-drawer-close": JobsDrawerCloseEvent;
   }
 }

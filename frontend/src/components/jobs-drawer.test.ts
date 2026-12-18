@@ -15,6 +15,7 @@ vi.mock(
   "@awesome.me/webawesome/dist/components/divider/divider.js",
   () => ({}),
 );
+vi.mock("@awesome.me/webawesome/dist/components/drawer/drawer.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/icon/icon.js", () => ({}));
 vi.mock("@awesome.me/webawesome/dist/components/tag/tag.js", () => ({}));
 vi.mock(
@@ -30,11 +31,11 @@ import {
   tooltipText,
   withTooltip,
 } from "../test-helpers.ts";
-import type { JobAction, JobsCard } from "./jobs-card.ts";
-import "./jobs-card.ts";
+import type { JobAction, JobsDrawer } from "./jobs-drawer.ts";
+import "./jobs-drawer.ts";
 
 async function render(jobs: Job[], snoozed = false) {
-  let card = document.createElement("jobs-card") as JobsCard;
+  let card = document.createElement("jobs-drawer") as JobsDrawer;
   card.jobs = jobs;
   card.sources = new Map([
     ["try", makeSource({ id: "try", icon: "symbol:rocket_launch" })],
@@ -47,13 +48,13 @@ async function render(jobs: Job[], snoozed = false) {
   return card;
 }
 
-function listen(card: JobsCard): JobAction[] {
+function listen(card: JobsDrawer): JobAction[] {
   let actions: JobAction[] = [];
   card.addEventListener("job-action", (event) => actions.push(event.detail));
   return actions;
 }
 
-function rows(card: JobsCard): HTMLElement[] {
+function rows(card: JobsDrawer): HTMLElement[] {
   return [...card.shadowRoot!.querySelectorAll<HTMLElement>(".job")];
 }
 
@@ -78,14 +79,38 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe("jobs-card", () => {
+describe("jobs-drawer", () => {
+  it("is open while open is set", async () => {
+    let card = await render([makeJob()]);
+    let drawer = card.shadowRoot!.querySelector("wa-drawer")!;
+    expect(drawer.hasAttribute("open")).toBe(false);
+    card.open = true;
+    await card.updateComplete;
+    expect(drawer.hasAttribute("open")).toBe(true);
+  });
+
+  it("says when it has closed", async () => {
+    let card = await render([makeJob()]);
+    let closed = 0;
+    card.addEventListener("jobs-drawer-close", () => closed++);
+    let drawer = card.shadowRoot!.querySelector("wa-drawer")!;
+    // Not for one closing inside it.
+    drawer.firstElementChild!.dispatchEvent(
+      new Event("wa-after-hide", { bubbles: true }),
+    );
+    drawer.dispatchEvent(new Event("wa-after-hide"));
+    expect(closed).toBe(1);
+  });
+
   it("shows a row for each job under its title", async () => {
     let card = await render([
       makeJob({ id: "a", name: "Bug 1 - First" }),
       makeJob({ id: "b", name: "Bug 2 - Second" }),
     ]);
     let root = card.shadowRoot!;
-    expect(root.querySelector("h3")!.textContent).toBe("Waiting on");
+    expect(root.querySelector("wa-drawer")!.getAttribute("label")).toBe(
+      "Waiting on",
+    );
     expect(
       rows(card).map((r) => r.querySelector(".name")!.textContent),
     ).toEqual(["Bug 1 - First", "Bug 2 - Second"]);
