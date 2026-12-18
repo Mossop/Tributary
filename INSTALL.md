@@ -337,7 +337,8 @@ Sources are managed on the settings page, which has a tab for each context
 the tab of the context last viewed on the dashboard, and the back arrow
 always returns to that context, whichever tab is shown. A context's tab
 lists its sources, by type and then name, with each source's type and account, and a warning when
-that account needs reconnecting. Add a source with its "Add source" (a type
+an account it uses (a Bugzilla source can use a Phabricator one as well)
+needs reconnecting. Add a source with its "Add source" (a type
 needing an account offers to connect one first if there isn't any, and is
 disabled if that kind of account isn't set up in the server configuration),
 and move it to another context by dragging its handle onto that context's

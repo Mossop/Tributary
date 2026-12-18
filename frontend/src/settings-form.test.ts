@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Account, SourceType } from "./api.ts";
+import type { Account, Field, SourceType } from "./api.ts";
 import {
   accountsFor,
   connectError,
@@ -11,6 +11,7 @@ import {
   slugify,
   sortSources,
   sourceAccount,
+  sourceAccounts,
   sourceSettings,
   sourcesNeedFixing,
   sourcesNeedReconnecting,
@@ -349,6 +350,47 @@ describe("accounts", () => {
     let missing = { ...account("a"), missing_scopes: true };
     expect(sourcesNeedReconnecting([uses], types, [missing])).toBe(true);
     expect(sourcesNeedReconnecting([github], types, [revoked])).toBe(false);
+  });
+
+  it("counts every account a source uses", () => {
+    let field = (key: string, shown_when: Field["shown_when"]): Field => ({
+      ...tasks.fields[0],
+      key,
+      required: false,
+      shown_when,
+    });
+    let type: SourceType = {
+      ...tasks,
+      id: "two",
+      fields: [
+        field("account", null),
+        field("other", { field: "account", value: "a" }),
+      ],
+    };
+    let source = makeSource({
+      type: "two",
+      config: { account: "a", other: "b" },
+    });
+    let revoked = { ...account("b"), revoked: true };
+    expect(sourceAccounts(source, [type], [account("a"), revoked])).toEqual([
+      account("a"),
+      revoked,
+    ]);
+    expect(
+      sourcesNeedReconnecting([source], [type], [account("a"), revoked]),
+    ).toBe(true);
+    // The account it's listed with is still its first.
+    expect(sourceAccount(source, [type], [account("a"), revoked])).toEqual(
+      account("a"),
+    );
+    // A field that isn't shown doesn't count, whatever was saved for it.
+    let hidden = makeSource({
+      type: "two",
+      config: { account: "c", other: "b" },
+    });
+    expect(
+      sourcesNeedReconnecting([hidden], [type], [account("c"), revoked]),
+    ).toBe(false);
   });
 
   it("finds sources to fix on their context's tab", () => {

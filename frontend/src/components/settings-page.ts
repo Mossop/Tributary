@@ -31,6 +31,7 @@ import {
   sortSources,
   sourcesLeftOutResults,
   sourcesNeedFixing,
+  sourcesNeedReconnecting,
   sourcesUsing,
 } from "../settings-form.ts";
 import type { ConfirmDialog } from "./confirm-dialog.ts";
@@ -864,7 +865,7 @@ export class SettingsPage extends LitElement {
               : nothing
         }
         ${
-          account && needsReconnecting(account)
+          sourcesNeedReconnecting([source], this.sourceTypes, this.accounts)
             ? html`<div class="meta warning">
                 Its account needs reconnecting, on the Accounts tab.
               </div>`

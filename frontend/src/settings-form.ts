@@ -148,7 +148,8 @@ export function sortSources(sources: Source[], types: SourceType[]): Source[] {
   );
 }
 
-/** The account a source is configured to use, if any. */
+/** The account a source is configured to use, if any: its first, which is
+ * the one it's listed with. */
 export function sourceAccount(
   source: Source,
   types: SourceType[],
@@ -162,6 +163,23 @@ export function sourceAccount(
   return accounts.find((a) => a.id == source.config[field.key]) ?? null;
 }
 
+/** Every account a source is configured to use: a type can have more than
+ * one account field (Bugzilla's has a Phabricator account too). */
+export function sourceAccounts(
+  source: Source,
+  types: SourceType[],
+  accounts: Account[],
+): Account[] {
+  let type = types.find((t) => t.id == source.type);
+  let values = initialValues(source, null);
+  let fields = (type?.fields ?? []).filter(
+    (f) => f.kind == "account" && isShown(f, values),
+  );
+  return accounts.filter((a) =>
+    fields.some((f) => source.config[f.key] == a.id),
+  );
+}
+
 /** Whether an account must be connected again. */
 export function needsReconnecting(account: Account): boolean {
   return account.revoked || account.missing_scopes;
@@ -173,10 +191,9 @@ export function sourcesNeedReconnecting(
   types: SourceType[],
   accounts: Account[],
 ): boolean {
-  return sources.some((source) => {
-    let account = sourceAccount(source, types, accounts);
-    return account != null && needsReconnecting(account);
-  });
+  return sources.some((source) =>
+    sourceAccounts(source, types, accounts).some(needsReconnecting),
+  );
 }
 
 /** Whether one of `sources` couldn't update for a reason fixed on its
