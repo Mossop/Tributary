@@ -107,6 +107,34 @@ async fn last_error(app: &TestApp) -> Value {
     app.get("/api/sources").await[0]["status"]["last_error"].clone()
 }
 
+/// Mocks the empty page that ends a search whose `f1` is `field`, after
+/// `offset` bugs.
+async fn mock_end(bugzilla: &MockServer, field: &str, offset: usize) {
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", field))
+        .and(query_param("offset", offset.to_string()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [] })))
+        .mount(bugzilla)
+        .await;
+}
+
+/// The searches' offsets, in order.
+async fn offsets(bugzilla: &MockServer) -> Vec<String> {
+    bugzilla
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/rest/bug")
+        .filter_map(|r| {
+            r.url
+                .query_pairs()
+                .find(|(k, _)| k == "offset")
+                .map(|(_, v)| v.into_owned())
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn adds_accounts_from_api_keys() {
     let bugzilla = MockServer::start().await;
@@ -162,6 +190,7 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
         )
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "assigned_to", 501).await;
 
     add_source(&app, &bugzilla, "assigned").await;
     app.refresh("default").await;
@@ -205,6 +234,79 @@ async fn lists_open_bugs_assigned_to_me_across_pages() {
     );
 }
 
+#[tokio::test]
+async fn follows_pages_shorter_than_asked_for() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    // The instance gives fewer than the 500 asked for, with more to come.
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", "assigned_to"))
+        .and(query_param("offset", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
+            bug(1, json!([])),
+            bug(2, json!([])),
+        ]})))
+        .mount(&bugzilla)
+        .await;
+    Mock::given(path("/rest/bug"))
+        .and(query_param("f1", "assigned_to"))
+        .and(query_param("offset", "2"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "bugs": [bug(3, json!([]))] })),
+        )
+        .mount(&bugzilla)
+        .await;
+    mock_end(&bugzilla, "assigned_to", 3).await;
+
+    add_source(&app, &bugzilla, "assigned").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(assigned_ids(&app).await, ["1", "2", "3"]);
+    // The empty page ends each fetch's search.
+    let offsets = offsets(&bugzilla).await;
+    assert!(!offsets.is_empty());
+    for search in offsets.chunks(3) {
+        assert_eq!(search, ["0", "2", "3"]);
+    }
+}
+
+#[tokio::test]
+async fn fails_when_a_search_matches_more_than_2500_bugs() {
+    let bugzilla = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/rest/bug"))
+        .and(query_param("offset", "0"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "bugs": [bug(1, json!([]))] })),
+        )
+        .mount(&bugzilla)
+        .await;
+    mock_end(&bugzilla, "assigned_to", 1).await;
+    add_source(&app, &bugzilla, "assigned").await;
+    app.refresh("default").await;
+    assert_eq!(assigned_ids(&app).await, ["1"]);
+
+    // Every page is full.
+    bugzilla.reset().await;
+    mock_whoami(&bugzilla).await;
+    let full: Vec<Value> = (1..=500).map(|id| bug(id, json!([]))).collect();
+    Mock::given(path("/rest/bug"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": full })))
+        .mount(&bugzilla)
+        .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        "the Bugzilla search matches more than 2500 bugs"
+    );
+    assert_eq!(
+        offsets(&bugzilla).await,
+        ["0", "500", "1000", "1500", "2000", "2500"]
+    );
+    // What was stored is kept.
+    assert_eq!(assigned_ids(&app).await, ["1"]);
+}
+
 /// Mocks assigned bugs with Phabricator revisions: 1 has D11; 2 has D21,
 /// abandoned; 3 has D31; 4 has a plain attachment; 5 has none; 6 has D60,
 /// abandoned, and D61.
@@ -234,9 +336,11 @@ async fn mock_bugs_with_revisions(bugzilla: &MockServer) {
     ]);
     Mock::given(path("/rest/bug"))
         .and(query_param("f1", "assigned_to"))
+        .and(query_param("offset", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": bugs })))
         .mount(bugzilla)
         .await;
+    mock_end(bugzilla, "assigned_to", 6).await;
 }
 
 async fn assigned_ids(app: &TestApp) -> Vec<String> {
@@ -368,6 +472,7 @@ async fn lists_bugs_with_a_flag_requested_of_me() {
         .and(query_param("v1", ME))
         .and(query_param("f2", "flagtypes.name"))
         .and(query_param("v2", "needinfo?"))
+        .and(query_param("offset", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
             // Needinfo of me.
             bug(1, json!([flag("needinfo", "?", ME, "alice@example.com", "2026-02-03T00:00:00Z")])),
@@ -383,6 +488,7 @@ async fn lists_bugs_with_a_flag_requested_of_me() {
         ]})))
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "requestees.login_name", 4).await;
     let attachments = |bug: u64, obsolete: bool| {
         let flags = json!([flag(
             "needinfo",
@@ -440,6 +546,7 @@ async fn lists_bugs_with_any_flag_requested_of_me() {
     Mock::given(path("/rest/bug"))
         .and(query_param("f1", "requestees.login_name"))
         .and(query_param_is_missing("f2"))
+        .and(query_param("offset", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
             bug(5, json!([
                 flag("needinfo", "?", ME, "alice@example.com", "2026-02-03T00:00:00Z"),
@@ -449,6 +556,7 @@ async fn lists_bugs_with_any_flag_requested_of_me() {
         ]})))
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "requestees.login_name", 1).await;
 
     add_source(&app, &bugzilla, "request:*").await;
     app.refresh("default").await;
@@ -474,11 +582,13 @@ async fn requests_for_review_ask_for_a_review() {
     let app = start().await;
     Mock::given(path("/rest/bug"))
         .and(query_param("f1", "requestees.login_name"))
+        .and(query_param("offset", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [
             bug(6, json!([flag("review", "?", ME, "bob@example.com", "2026-02-04T00:00:00Z")])),
         ]})))
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "requestees.login_name", 1).await;
 
     add_source(&app, &bugzilla, "request:*").await;
     app.refresh("default").await;
@@ -622,11 +732,13 @@ async fn requests_are_due_after_they_were_made() {
     asked["modification_date"] = json!("2026-02-10T09:00:00Z");
     Mock::given(path("/rest/bug"))
         .and(query_param("f1", "requestees.login_name"))
+        .and(query_param("offset", "0"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({ "bugs": [bug(1, json!([asked]))] })),
         )
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "requestees.login_name", 1).await;
     mock_whoami(&bugzilla).await;
     let (_, account) = add_account(&app, &bugzilla, KEY).await;
     let (status, body) = app
@@ -662,9 +774,11 @@ async fn bugs_can_be_due_after_they_were_created() {
             "id,summary,status,product,component,creation_time,last_change_time,\
              attachments.content_type,attachments.file_name,attachments.is_obsolete",
         ))
+        .and(query_param("offset", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "bugs": [created] })))
         .mount(&bugzilla)
         .await;
+    mock_end(&bugzilla, "assigned_to", 1).await;
     mock_whoami(&bugzilla).await;
     let (_, account) = add_account(&app, &bugzilla, KEY).await;
     let (status, body) = app

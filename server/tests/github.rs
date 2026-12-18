@@ -346,7 +346,7 @@ async fn contexts_say_who_reviews_and_who_is_assigned() {
 }
 
 #[tokio::test]
-async fn fetches_a_second_page_at_most() {
+async fn fetches_a_second_page() {
     let github = MockServer::start().await;
     let app = start().await;
     Mock::given(method("POST"))
@@ -360,26 +360,41 @@ async fn fetches_a_second_page_at_most() {
         .and(body_partial_json(
             json!({ "variables": { "after": "one" } }),
         ))
-        .respond_with(page(json!([pr(2, "2026-03-03T00:00:00Z")]), Some("two")))
+        .respond_with(page(json!([pr(2, "2026-03-03T00:00:00Z")]), None))
         .mount(&github)
         .await;
 
     add_source(&app, &github, "is:open").await;
     app.refresh("default").await;
     assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(item_ids(&app).await, ["owner/repo#1", "owner/repo#2"]);
+}
+
+#[tokio::test]
+async fn fails_when_the_search_matches_more_than_two_pages() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    mock_search(&github, page(json!([pr(1, "2026-03-04T00:00:00Z")]), None)).await;
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    assert_eq!(item_ids(&app).await, ["owner/repo#1"]);
+
+    // Every page has another after it.
+    github.reset().await;
+    mock_search(
+        &github,
+        page(json!([pr(2, "2026-03-03T00:00:00Z")]), Some("more")),
+    )
+    .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        "the search matches more than 100 results; narrow the query"
+    );
     // The third page isn't asked for.
-    let third = github
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/graphql")
-        .filter(|r| r.body_json::<Value>().unwrap()["variables"]["after"] == "two")
-        .count();
-    assert_eq!(third, 0);
-    let items = app.items("default").await;
-    let ids: Vec<_> = items.as_array().unwrap().iter().map(|i| &i["id"]).collect();
-    assert_eq!(ids, ["owner/repo#1", "owner/repo#2"]);
+    assert_eq!(searches(&github).await, 2);
+    // What was stored is kept.
+    assert_eq!(item_ids(&app).await, ["owner/repo#1"]);
 }
 
 #[tokio::test]

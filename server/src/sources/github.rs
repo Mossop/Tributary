@@ -26,7 +26,7 @@ pub const DEFAULT_API_URL: &str = "https://api.github.com";
 /// Search results per page. Pages of 100 with review requests can time out
 /// on GitHub's side (502 Bad Gateway).
 const PAGE_SIZE: u32 = 50;
-/// Pages of results to fetch at most.
+/// Pages of results to fetch at most. A search matching more fails.
 const SEARCH_PAGES: usize = 2;
 
 /// The search, with review requests of pull requests when `$requested`.
@@ -267,7 +267,7 @@ impl GithubSource {
         let mut items = Vec::new();
         let mut withheld = Vec::new();
         let mut after: Option<String> = None;
-        for _ in 0..SEARCH_PAGES {
+        for page in 1..=SEARCH_PAGES {
             let response = self
                 .client
                 .post(&url)
@@ -335,6 +335,12 @@ impl GithubSource {
 
             if !search.page_info.has_next_page {
                 break;
+            }
+            if page == SEARCH_PAGES {
+                bail!(
+                    "the search matches more than {} results; narrow the query",
+                    SEARCH_PAGES * PAGE_SIZE as usize
+                );
             }
             after = search.page_info.end_cursor;
         }

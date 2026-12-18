@@ -13,8 +13,8 @@ pub const DEFAULT_URL: &str = "https://bugzilla.mozilla.org";
 
 /// Results per page of a search.
 const PAGE_SIZE: usize = 500;
-/// Stops runaway paging.
-const MAX_PAGES: usize = 5;
+/// The most bugs a search may match; one matching more fails.
+const MAX_BUGS: usize = 2500;
 /// The error code for an invalid or revoked API key.
 const INVALID_KEY: i64 = 306;
 
@@ -27,6 +27,9 @@ pub enum BugzillaError {
     Api(String),
     #[error("unexpected response from Bugzilla: {0}")]
     Unexpected(String),
+    /// A search matched more than [`MAX_BUGS`] bugs.
+    #[error("the Bugzilla search matches more than {MAX_BUGS} bugs")]
+    TooManyBugs,
     #[error(transparent)]
     Http(#[from] reqwest::Error),
 }
@@ -94,22 +97,26 @@ impl Bugzilla {
         self.get("whoami", &[]).await
     }
 
-    /// Searches bugs, following pages.
+    /// Searches bugs, following pages until an empty one. A page can be
+    /// shorter than asked for without being the last (an instance may cap
+    /// pages below `limit`), and nothing says how many there are, so the
+    /// offset moves on by the bugs received.
     pub async fn search(&self, query: &[(&str, String)]) -> Result<Vec<Bug>, BugzillaError> {
         let mut bugs = Vec::new();
-        for page in 0..MAX_PAGES {
+        loop {
             let mut query = query.to_vec();
             query.push(("order", "bug_id".to_string()));
             query.push(("limit", PAGE_SIZE.to_string()));
-            query.push(("offset", (page * PAGE_SIZE).to_string()));
+            query.push(("offset", bugs.len().to_string()));
             let result: Bugs = self.get("bug", &query).await?;
-            let done = result.bugs.len() < PAGE_SIZE;
+            if result.bugs.is_empty() {
+                return Ok(bugs);
+            }
             bugs.extend(result.bugs);
-            if done {
-                break;
+            if bugs.len() > MAX_BUGS {
+                return Err(BugzillaError::TooManyBugs);
             }
         }
-        Ok(bugs)
     }
 
     /// The flags on a bug's attachments that aren't obsolete.

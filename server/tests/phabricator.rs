@@ -440,6 +440,48 @@ async fn lists_my_patches_to_work_on_across_pages() {
 }
 
 #[tokio::test]
+async fn fails_when_a_search_matches_more_than_ten_pages() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(
+            json!([revision(8, ME, ("draft", "Draft"), &[])]),
+            None,
+        ))
+        .mount(&conduit)
+        .await;
+    add_source(&app, &conduit, "work").await;
+    app.refresh("default").await;
+    assert_eq!(items(&app).await, [("D8".to_string(), json!("D8 · Draft"))]);
+
+    // Every page has another after it.
+    conduit.reset().await;
+    mock_whoami(&conduit).await;
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(
+            json!([revision(9, ME, ("draft", "Draft"), &[])]),
+            Some("more"),
+        ))
+        .mount(&conduit)
+        .await;
+    app.refresh("default").await;
+    assert_eq!(
+        last_error(&app).await,
+        "Phabricator's differential.revision.search matches more than 1000 results"
+    );
+    let searches = conduit
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/api/differential.revision.search")
+        .count();
+    assert_eq!(searches, 10);
+    // What was stored is kept.
+    assert_eq!(items(&app).await, [("D8".to_string(), json!("D8 · Draft"))]);
+}
+
+#[tokio::test]
 async fn lists_my_patches_ready_to_land() {
     let conduit = MockServer::start().await;
     let app = start().await;

@@ -285,9 +285,11 @@ settings:
 ### GitHub search
 
 A GitHub account and a search query (e.g. `is:open is:pr author:@me`).
-Shows up to 100 results, most recently updated first unless the query has a
+Shows the results most recently updated first unless the query has a
 `sort:` of its own. Issues are issues, your pull requests patches and other
-people's reviews.
+people's reviews. Up to 100 results are read; a search matching more makes
+the source show an error instead (keeping what it last showed), so narrow
+the query.
 
 Results from organisations that enforce SAML single sign-on the account's
 token isn't authorized for are left out, and the source shows a warning
@@ -395,6 +397,9 @@ A Phabricator account and which patches to show:
   reached or gives an answer Tributary doesn't understand, the source fails
   (keeping what it last showed) until it can.
 
+Each list is read up to 1,000 revisions; with more, the source shows an
+error instead, keeping what it last showed.
+
 ### Bugzilla
 
 A Bugzilla account and what to show:
@@ -408,6 +413,9 @@ A Bugzilla account and what to show:
   including closed bugs. Each item says who asked and is dated by when you
   were asked. The flags offered are needinfo plus any requested of you
   recently. **Requests: any flag** lists every request of you.
+
+Up to 2,500 bugs are read; with more, the source shows an error instead,
+keeping what it last showed.
 
 ### Slack
 
@@ -444,7 +452,8 @@ Your pushes to Mozilla's Try server, from Treeherder, shown as
 pushes are made with. No account is needed, as Treeherder can be read
 without one. Only pushes to `firefox-dev` from the last 48 hours are
 followed: Try tasks have a 24 hour deadline, so older pushes finished more
-than a day ago.
+than a day ago. Only your 20 most recent pushes are looked at, so with more
+in that time the older ones aren't shown, even while in progress.
 
 A push's status leaves out tier 3 jobs, and failures classified as fixed by
 commit, expected fail, intermittent or autoclassified intermittent; any

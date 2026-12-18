@@ -14,6 +14,7 @@ pub const DEFAULT_API_URL: &str = "https://phabricator.services.mozilla.com/api"
 /// Search endpoints return at most this many results per page.
 const PAGE_SIZE: u64 = 100;
 /// Stops runaway paging; 1000 results is far more than any list here needs.
+/// A search matching more fails.
 const MAX_PAGES: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
@@ -25,6 +26,9 @@ pub enum ConduitError {
     Api { code: String, info: String },
     #[error("unexpected response from Phabricator: {0}")]
     Unexpected(String),
+    /// A search matched more than [`MAX_PAGES`] pages of results.
+    #[error("Phabricator's {0} matches more than {max} results", max = MAX_PAGES as u64 * PAGE_SIZE)]
+    TooManyResults(String),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
 }
@@ -101,11 +105,25 @@ impl Conduit {
     }
 
     /// Calls a `*.search` method, following pages, and decodes each result.
+    /// One matching more than [`MAX_PAGES`] pages fails.
     pub async fn search<T: DeserializeOwned>(
         &self,
         method: &str,
-        mut params: Value,
+        params: Value,
     ) -> Result<Vec<T>, ConduitError> {
+        match self.pages(method, params).await? {
+            (results, false) => Ok(results),
+            (_, true) => Err(ConduitError::TooManyResults(method.to_string())),
+        }
+    }
+
+    /// The decoded results of up to [`MAX_PAGES`] pages of a `*.search`
+    /// method, and whether there were more.
+    async fn pages<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        mut params: Value,
+    ) -> Result<(Vec<T>, bool), ConduitError> {
         params["limit"] = json!(PAGE_SIZE);
         let mut results = Vec::new();
         for _ in 0..MAX_PAGES {
@@ -121,19 +139,23 @@ impl Conduit {
             }
             match result["cursor"]["after"].as_str() {
                 Some(after) => params["after"] = json!(after),
-                None => break,
+                None => return Ok((results, false)),
             }
         }
-        Ok(results)
+        Ok((results, true))
     }
 
-    /// A revision's transactions (its history).
+    /// A revision's transactions (its history). Only the
+    /// first [`MAX_PAGES`] pages of a longer history are read: it isn't a
+    /// list of items, so a very long one shouldn't fail the source.
     pub async fn transactions(&self, revision_id: u64) -> Result<Vec<Transaction>, ConduitError> {
-        self.search(
-            "transaction.search",
-            json!({ "objectIdentifier": format!("D{revision_id}") }),
-        )
-        .await
+        let (transactions, _) = self
+            .pages(
+                "transaction.search",
+                json!({ "objectIdentifier": format!("D{revision_id}") }),
+            )
+            .await?;
+        Ok(transactions)
     }
 
     pub async fn whoami(&self) -> Result<WhoAmI, ConduitError> {
