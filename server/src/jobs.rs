@@ -276,13 +276,13 @@ pub async fn list_jobs(
         .collect())
 }
 
-/// The references of the given sources' jobs that are in progress and not
-/// hidden (snoozed or not): items referring to any of them are left out of
-/// the dashboard's list.
+/// The keys (see [`Reference::key`]) of the references of the given
+/// sources' jobs that are in progress and not hidden (snoozed or not): items
+/// referring to any of the same things are left out of the dashboard's list.
 pub async fn suppressing_references(
     pool: &SqlitePool,
     source_ids: &[&str],
-) -> sqlx::Result<HashSet<Reference>> {
+) -> sqlx::Result<HashSet<String>> {
     let ids = serde_json::to_string(source_ids).expect("ids serialize");
     let refs: Vec<String> = sqlx::query_scalar(
         "SELECT refs FROM jobs
@@ -295,6 +295,7 @@ pub async fn suppressing_references(
     Ok(refs
         .iter()
         .flat_map(|refs| serde_json::from_str::<Vec<Reference>>(refs).unwrap_or_default())
+        .map(|reference| reference.key())
         .collect())
 }
 

@@ -4,7 +4,11 @@
 //! (first, where the item can be referenced). Each is a `source` and an `id`
 //! within it: a bug is `bugzilla` `<id>`, a Phabricator revision `phab`
 //! `D<id>` and a GitHub issue `github_issue` or pull request `github_pr`
-//! `<owner>/<repo>#<number>`. `bugzilla` refers to Mozilla's Bugzilla. A
+//! `<owner>/<repo>#<number>`, with the owner and repository lowercased as
+//! GitHub ignores their case. An issue and a pull request share their
+//! repository's numbers, and text names either as `owner/repo#N`, so the two
+//! with the same id are the same thing (see [`Reference::key`]). `bugzilla`
+//! refers to Mozilla's Bugzilla, and GitHub's references to github.com. A
 //! Google Drive file (a Doc, Sheet, Slides etc.) is `google_drive` `<file
 //! id>`, whatever form its link took. A Slack message is `slack`
 //! `<channel>/<ts>` and a channel `slack_channel` `<channel>`, whichever
@@ -12,10 +16,10 @@
 //! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
 //! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
 //! links to those, so they only refer to the items themselves. Any other web
-//! link is `web` `<URL without its fragment>`, in the normal form of the URL
-//! parser browsers and the server's HTTP client use, so that its host, as
-//! shown, as checked for shorteners and as requested, is the one it really
-//! leads to. Links to link shorteners (`SHORTENERS`) are resolved after each
+//! link is `web` `<URL>`, without a fragment that's a place on the page (see
+//! [`web`]), in the normal form of the URL parser browsers and the server's
+//! HTTP client use, so that its host, as shown, as checked for shorteners and
+//! as requested, is the one it really leads to. Links to link shorteners (`SHORTENERS`) are resolved after each
 //! fetch (see
 //! [`crate::short_links`]) and replaced with what they lead to;
 //! `known_in_text` finds them as `short_link`s, kept only if they lead to a
@@ -58,7 +62,9 @@ pub const SHORTENERS: [&str; 7] = [
     "ow.ly",
 ];
 /// Punctuation that ends a web link in text more likely belongs to the text.
-const TRAILING: [char; 9] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*'];
+const TRAILING: [char; 10] = ['.', ',', ';', ':', '!', '?', '\'', '"', '*', '`'];
+/// Brackets, which end a web link in text only when it doesn't open them.
+const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
 
 /// Something an item is about.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -87,6 +93,18 @@ impl Reference {
             source: source.to_string(),
             id,
         }
+    }
+
+    /// What identifies the thing it names: references with the same key are
+    /// the same thing, for grouping items, jobs hiding them and not
+    /// repeating one. A GitHub issue and a pull request with the same id are
+    /// one, as only one of them can have that number.
+    pub fn key(&self) -> String {
+        let source = match self.source.as_str() {
+            "github_issue" | "github_pr" => "github",
+            source => source,
+        };
+        format!("{source}:{}", self.id)
     }
 
     /// A human readable name, e.g. "Bug 123".
@@ -213,17 +231,64 @@ impl Reference {
     }
 }
 
-/// Any other web link, as found in text: HTML's `&amp;` becomes `&`, and
-/// the fragment, along with trailing punctuation that's more likely the
-/// text's than the link's, is dropped. The rest is parsed (see
-/// [`parse_web`]) and the id is its normal form, e.g. with the scheme and
-/// host lowercased, a default port dropped and `/` for no path. `None` if
-/// it isn't an http(s) link with a host.
+/// Any other web link, as found in text: HTML's character references (e.g.
+/// `&amp;`) are decoded, the link ends at a `<`, `>` or `"` that was one,
+/// and trailing punctuation that's more likely the text's than the link's
+/// is dropped. A fragment that's a place on the page
+/// (e.g. `#section-2`, `#L10`, a `#:~:text=` directive) is dropped, so links
+/// to one page are one reference, but one that's the page in a web app, with
+/// a `/` or starting with `!` (Gmail's `#inbox/<id>`, `#/projects/42`,
+/// `#!/issue/7`), is kept. The rest is parsed (see [`parse_web`]) and the id
+/// is its normal form, e.g. with the scheme and host lowercased, a default
+/// port dropped and `/` for no path. `None` if it isn't an http(s) link with
+/// a host.
 pub fn web(link: &str) -> Option<Reference> {
-    let link = link.replace("&amp;", "&");
-    let link = link.split('#').next().unwrap_or_default();
+    let link = decode_entities(link);
+    // What ends a link in text ends it when it was escaped too, as in
+    // HTML's `&lt;https://example.com&gt;`.
+    let link = link.split(['<', '>', '"']).next().unwrap_or_default();
     let link = trim_trailing(link);
+    let link = match link.split_once('#') {
+        Some((page, fragment)) if !is_route(fragment) => trim_trailing(page),
+        _ => link,
+    };
     Some(Reference::new(WEB, parse_web(link)?.into()))
+}
+
+/// Whether a link's fragment is the page in a web app, e.g. Gmail's
+/// `inbox/<id>` or `/projects/42`, rather than a place on the page. Text
+/// fragment directives (`:~:text=`) are always places.
+fn is_route(fragment: &str) -> bool {
+    !fragment.contains(":~:") && (fragment.contains('/') || fragment.starts_with('!'))
+}
+
+static ENTITY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);").unwrap());
+
+/// `text` with HTML's character references decoded, once (`&amp;amp;` is
+/// `&amp;`).
+pub(crate) fn decode_entities(text: &str) -> String {
+    ENTITY
+        .replace_all(text, |c: &regex::Captures| {
+            let name = &c[1];
+            let decoded = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => match name.strip_prefix('#') {
+                    Some(hex) if hex.starts_with(['x', 'X']) => u32::from_str_radix(&hex[1..], 16)
+                        .ok()
+                        .and_then(char::from_u32),
+                    Some(decimal) => decimal.parse().ok().and_then(char::from_u32),
+                    None => None,
+                },
+            };
+            decoded.map_or_else(|| c[0].to_string(), String::from)
+        })
+        .into_owned()
 }
 
 /// `link` parsed as browsers and the server's HTTP client parse it, if it's
@@ -246,8 +311,9 @@ fn trim_trailing(link: &str) -> &str {
     let mut link = link.trim_end_matches(TRAILING);
     // A closing bracket ends the link only when it doesn't open one, e.g.
     // Markdown's `[text](https://example.com)`.
-    while let Some(rest) = link.strip_suffix(')')
-        && !rest.contains('(')
+    while let Some(rest) = BRACKETS
+        .iter()
+        .find_map(|&(open, close)| link.strip_suffix(close).filter(|rest| !rest.contains(open)))
     {
         link = rest.trim_end_matches(TRAILING);
     }
@@ -318,20 +384,27 @@ pub fn phab(id: impl std::fmt::Display) -> Reference {
     Reference::new("phab", format!("D{id}"))
 }
 
-/// A GitHub issue in `owner/repo`.
+/// A GitHub issue in `owner/repo`, in any case.
 pub fn github_issue(repo: &str, number: impl std::fmt::Display) -> Reference {
-    Reference::new("github_issue", format!("{repo}#{number}"))
+    Reference::new(
+        "github_issue",
+        format!("{}#{number}", repo.to_ascii_lowercase()),
+    )
 }
 
-/// A GitHub pull request in `owner/repo`.
+/// A GitHub pull request in `owner/repo`, in any case.
 pub fn github_pr(repo: &str, number: impl std::fmt::Display) -> Reference {
-    Reference::new("github_pr", format!("{repo}#{number}"))
+    Reference::new(
+        "github_pr",
+        format!("{}#{number}", repo.to_ascii_lowercase()),
+    )
 }
 
-// Ids are `[0-9]`, not `\d`, which matches any script's digits.
+// Ids are `[0-9]`, not `\d`, which matches any script's digits. The `&`
+// before `id=` may be HTML's `&amp;`.
 static BUGZILLA_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)\bhttps?://(?:bugzilla\.mozilla\.org/(?:show_bug\.cgi\?(?:[^\s#]*&)?id=)?|bugzil\.la/)([0-9]+)\b",
+        r"(?i)\bhttps?://(?:bugzilla\.mozilla\.org/(?:show_bug\.cgi\?(?:[^\s#]*[&;])?id=)?|bugzil\.la/)([0-9]+)\b",
     )
     .unwrap()
 });
@@ -380,10 +453,15 @@ static GITHUB_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// Adds `reference` unless it's already there.
+/// Adds `reference` unless the same thing is already there (see
+/// [`Reference::key`]). Of a GitHub issue and a pull request with the same
+/// id, the pull request is kept, as that's what it must be.
 pub fn push(references: &mut Vec<Reference>, reference: Reference) {
-    if !references.contains(&reference) {
-        references.push(reference);
+    let key = reference.key();
+    match references.iter_mut().find(|r| r.key() == key) {
+        Some(found) if reference.source == "github_pr" => *found = reference,
+        Some(_) => {}
+        None => references.push(reference),
     }
 }
 
@@ -544,6 +622,45 @@ mod tests {
             in_text("https://bugzilla.mozilla.org/show_bug.cgi?format=default&id=5#c3"),
             [bugzilla(5)]
         );
+        // As written in HTML.
+        assert_eq!(
+            in_text(
+                "<a href=\"https://bugzilla.mozilla.org/show_bug.cgi?id=6&amp;foo=1\"> \
+                 <a href=\"https://bugzilla.mozilla.org/show_bug.cgi?foo=1&amp;id=7\">"
+            ),
+            [bugzilla(6), bugzilla(7)]
+        );
+    }
+
+    #[test]
+    fn github_references_are_one_per_number() {
+        // Owners and repositories in any case are the same.
+        assert_eq!(
+            in_text("https://github.com/Mozilla/Gecko-Dev/issues/5"),
+            [github_issue("mozilla/gecko-dev", 5)]
+        );
+        assert_eq!(github_pr("Mozilla/Gecko-Dev", 5).id, "mozilla/gecko-dev#5");
+        assert_eq!(
+            github_closing("Fixes Other/Repo#3, fixes #4", "Owner/Repo"),
+            [github_issue("other/repo", 3), github_issue("owner/repo", 4)]
+        );
+        // An issue and a pull request with the same number are the same
+        // thing, and it's a pull request.
+        assert_eq!(github_issue("o/r", 5).key(), github_pr("O/R", 5).key());
+        assert_ne!(github_issue("o/r", 5).key(), github_issue("o/r", 6).key());
+        assert_ne!(phab(5).key(), bugzilla(5).key());
+        assert_eq!(
+            in_text("https://github.com/o/r/issues/5 https://github.com/o/r/pull/5"),
+            [github_pr("o/r", 5)]
+        );
+        let mut references = vec![github_pr("o/r", 5)];
+        push(&mut references, github_issue("o/r", 5));
+        assert_eq!(references, [github_pr("o/r", 5)]);
+        // Each is still shown as what it is.
+        assert_eq!(
+            github_issue("o/r", 5).url().as_deref(),
+            Some("https://github.com/o/r/issues/5")
+        );
     }
 
     #[test]
@@ -631,10 +748,54 @@ mod tests {
                 web_link("https://en.wikipedia.org/wiki/Rust_(programming_language)")
             ]
         );
-        // Ignoring fragments, these are the same link.
+        // Ignoring fragments that are places on the page, these are the
+        // same link.
         assert_eq!(
-            in_text("https://example.com/a#one https://example.com/a#two"),
+            in_text(
+                "https://example.com/a#one https://example.com/a#two \
+                 https://example.com/a#L10-L20 https://example.com/a#comment-123 \
+                 https://example.com/a# https://example.com/a#:~:text=a/b"
+            ),
             [web_link("https://example.com/a")]
+        );
+        // But a fragment that's a web app's page is kept.
+        for link in [
+            "https://mail.google.com/mail/u/0/#inbox/18c2f3a4b5d6e7f8",
+            "https://mail.google.com/mail/u/0/#all/18c2f3a4b5d6e7f8",
+            "https://app.example.com/#/projects/42",
+            "https://example.com/app#!/issue/7",
+            "https://example.com/app#!issue",
+            "https://app.element.io/#/room/!abc:example.org",
+        ] {
+            assert_eq!(web_link(link).id, link, "{link}");
+            assert_eq!(web_link(&format!("{link}.")).id, link, "{link}");
+        }
+        assert_eq!(
+            in_text(
+                "https://mail.google.com/mail/u/0/#inbox/1 https://mail.google.com/mail/u/0/#inbox/2"
+            )
+            .len(),
+            2
+        );
+        // Brackets and backticks around links aren't theirs.
+        assert_eq!(
+            in_text(
+                "`https://example.com/x` [see https://example.com/x] {https://example.com/x} \
+                 (https://app.example.com/#/x)"
+            ),
+            [
+                web_link("https://example.com/x"),
+                web_link("https://app.example.com/#/x")
+            ]
+        );
+        // Unless they open them too.
+        assert_eq!(
+            web_link("https://example.com/a[1]").id,
+            "https://example.com/a[1]"
+        );
+        assert_eq!(
+            web_link("https://example.com/a{1}.").id,
+            "https://example.com/a%7B1%7D"
         );
         // Known links are only themselves, in the order they appear.
         assert_eq!(
@@ -907,6 +1068,29 @@ mod tests {
             web_link("http://example.com:8080/a?b=1&amp;c").id,
             "http://example.com:8080/a?b=1&c"
         );
+        // Any of HTML's character references, decoded once.
+        for link in [
+            "https://example.com/a?b=1&#38;c",
+            "https://example.com/a?b=1&#x26;c",
+            "https://example.com/a?b=1&c",
+        ] {
+            assert_eq!(web_link(link).id, "https://example.com/a?b=1&c", "{link}");
+        }
+        assert_eq!(
+            web_link("https://example.com/a?b=1&amp;amp;c").id,
+            "https://example.com/a?b=1&amp;c"
+        );
+        assert_eq!(
+            web_link("https://example.com/a&#35;section").id,
+            "https://example.com/a"
+        );
+        for link in [
+            "https://example.com/a&gt;",
+            "https://example.com/a&gt;, and more",
+            "https://example.com/a&quot;&gt;link&lt;/a&gt;",
+        ] {
+            assert_eq!(web_link(link).id, "https://example.com/a", "{link}");
+        }
     }
 
     #[test]
@@ -920,11 +1104,14 @@ mod tests {
             short.clone().resolve(page),
             Some(web_link("https://example.com/page"))
         );
-        assert_eq!(short.clone().resolve(None), Some(short));
+        assert_eq!(short.clone().resolve(None), Some(short.clone()));
         assert_eq!(candidate.clone().resolve(bug), Some(bugzilla(5)));
         assert_eq!(candidate.clone().resolve(page), None);
         assert_eq!(candidate.resolve(None), None);
         assert_eq!(bugzilla(1).resolve(page), Some(bugzilla(1)));
+        // A web app's page in the fragment is kept.
+        let app = "https://mail.google.com/mail/u/0/#inbox/18c2f3a4b5d6e7f8";
+        assert_eq!(short.resolve(Some(app)), Some(web_link(app)));
     }
 
     #[test]

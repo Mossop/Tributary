@@ -56,7 +56,7 @@ use crate::config::SummariesConfig;
 use crate::db;
 use crate::events::{Event, Events};
 use crate::sources::EventAttachment;
-use crate::sources::references::{self, Reference, SHORTENERS};
+use crate::sources::references::{self, Reference, SHORTENERS, decode_entities};
 #[cfg(doc)]
 use crate::sources::{SourceItem, SummarizableString};
 
@@ -869,8 +869,6 @@ static LINKS_TEXT_PART: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]*>").unwrap());
 static ONLY_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^https?://\S*$").unwrap());
-static ENTITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);").unwrap());
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\S\n]+").unwrap());
 static NEWLINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\n\s*").unwrap());
 static SENTENCE_END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?]\s").unwrap());
@@ -979,31 +977,6 @@ fn plain_text(text: &str, links: &[(usize, String, Reference)], position: usize)
     plain.push_str(&decode_entities(&text[last..]));
     let plain = SPACES.replace_all(&plain, " ");
     NEWLINES.replace_all(&plain, "\n").trim().to_string()
-}
-
-/// `text` with HTML's character references decoded.
-fn decode_entities(text: &str) -> String {
-    ENTITY
-        .replace_all(text, |c: &regex::Captures| {
-            let name = &c[1];
-            let decoded = match name {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some(' '),
-                _ => match name.strip_prefix('#') {
-                    Some(hex) if hex.starts_with(['x', 'X']) => u32::from_str_radix(&hex[1..], 16)
-                        .ok()
-                        .and_then(char::from_u32),
-                    Some(decimal) => decimal.parse().ok().and_then(char::from_u32),
-                    None => None,
-                },
-            };
-            decoded.map_or_else(|| c[0].to_string(), String::from)
-        })
-        .into_owned()
 }
 
 /// Describes a group's items to the model, one per line: by their context,

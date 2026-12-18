@@ -242,11 +242,9 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
             keys.push(Vec::new());
         }
         let references: Vec<Reference> = serde_json::from_str(refs).unwrap_or_default();
-        keys.last_mut().expect("pushed above").extend(
-            references
-                .iter()
-                .map(|r| format!("{context}\n{}:{}", r.source, r.id)),
-        );
+        keys.last_mut()
+            .expect("pushed above")
+            .extend(references.iter().map(|r| format!("{context}\n{}", r.key())));
     }
 
     // Items grouped by hand are connected as if they shared a reference.

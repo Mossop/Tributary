@@ -193,7 +193,11 @@ authorize the token for them ("Configure SSO" on the token); results from
 organisations it isn't authorized for are left out, with a warning on the
 source (see [GitHub search](#github-search)). For GitHub Enterprise,
 give its API URL, e.g. `https://github.example.com/api/v3`. The account is
-named after the token's GitHub login.
+named after the token's GitHub login. Issues and pull requests are always
+taken to be on github.com, though: an Enterprise item's links to what it's
+about point at github.com, and it's grouped with github.com items of the
+same repository name and number (and links to github.com's), not only its
+own server's.
 
 GitHub uses tokens rather than an OAuth "connect" flow because OAuth apps
 can't read private repositories without write access to all of them either,
@@ -448,6 +452,12 @@ A Phabricator account and which patches to show:
 Each list is read up to 1,000 revisions; with more, the source shows an
 error instead, keeping what it last showed.
 
+A "Bug N" starting a revision's title is shown as a link to the bug rather
+than in the title, along with the spaces, dashes, or `:`, `,` or `.` and a
+space after it ("Bug 123: Fix it" is "Fix it"). Other punctuation is the
+title's own and stays (".eslintrc", "#include"), and a title that's only
+"Bug N" is shown whole.
+
 ### Bugzilla
 
 A Bugzilla account and what to show:
@@ -697,6 +707,14 @@ shows its lead, a task if the group has one, or else an issue, then a
 patch, then a review, with links to what its items have in common. Its "N
 items" badge opens a side drawer listing each item with its own dates and
 quick actions.
+
+A GitHub issue and a pull request with the same repository and number are
+the same thing, as GitHub numbers both in one sequence, and repository
+names are compared ignoring case. Links to one web page are the same
+whichever section of it they point to (`#section-2`), but a part after `#`
+with a `/` in it, or starting with `!`, is taken to be the page itself, as
+web apps such as Gmail (`#inbox/<id>`) use it, so links to different
+emails or app pages aren't grouped.
 
 Items are only grouped with others in the same context. An item that
 several sources of a context list is one item, but one listed in two

@@ -449,7 +449,7 @@ pub async fn list_groups(
         if !suppressing.is_empty()
             && parse_references(&row.refs)
                 .iter()
-                .any(|reference| suppressing.contains(reference))
+                .any(|reference| suppressing.contains(&reference.key()))
         {
             suppressed.insert(id);
         }
@@ -1960,6 +1960,78 @@ mod tests {
         assert_eq!(groups[0].items.len(), 1);
         // Due on the override, the task having none of its own.
         assert_eq!(groups[0].due, Some(date(18)));
+    }
+
+    /// The listed groups' members' ids.
+    async fn members(pool: &SqlitePool) -> Vec<Vec<String>> {
+        list_groups(pool, &["a", "b"], Filter::Active, time(1))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|g| g.items.into_iter().map(|i| i.id).collect())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn groups_a_github_pull_request_with_its_issue_number() {
+        use crate::sources::references::{github_issue, github_pr};
+        let pool = pool().await;
+        let with = |id: &str, modified: u32, reference| SourceItem {
+            references: vec![reference],
+            ..item(id, modified, None)
+        };
+        replace_items(
+            &pool,
+            "a",
+            &[
+                with("pr", 3, github_pr("Owner/Repo", 5)),
+                with("other", 1, github_issue("owner/repo", 6)),
+            ],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
+        replace_items(
+            &pool,
+            "b",
+            &[with("mention", 2, github_issue("owner/REPO", 5))],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(members(&pool).await, [vec!["pr", "mention"], vec!["other"]]);
+    }
+
+    #[tokio::test]
+    async fn groups_web_app_links_by_their_page() {
+        let pool = pool().await;
+        let linking = |id: &str, modified: u32, link: &str| SourceItem {
+            references: vec![crate::sources::references::web(link).unwrap()],
+            ..item(id, modified, None)
+        };
+        replace_items(
+            &pool,
+            "a",
+            &[
+                linking("mail1", 4, "https://mail.google.com/mail/u/0/#inbox/1"),
+                linking("mail2", 3, "https://mail.google.com/mail/u/0/#inbox/2"),
+                linking("doc1", 2, "https://example.com/doc#intro"),
+                linking("doc2", 1, "https://example.com/doc#usage"),
+            ],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            members(&pool).await,
+            [vec!["mail1"], vec!["mail2"], vec!["doc1", "doc2"]]
+        );
     }
 
     #[tokio::test]

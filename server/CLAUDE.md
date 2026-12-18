@@ -46,7 +46,8 @@ source contract and how the tests are set up.
   reconnecting" until it's connected again.
 - References name things in services, not Tributary sources. Bugzilla and
   Phabricator items' references always name Mozilla's instances, whichever
-  the account is on.
+  the account is on, and GitHub's name github.com, even for an Enterprise
+  account.
 - The jobs API's mutations send `SourceUpdated` for the job's source,
   deliberately with no event of their own.
 - Sources take a configurable API base URL so tests can intercept their

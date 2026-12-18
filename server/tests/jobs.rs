@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use common::{TestApp, item, start};
 use tributary::db::{self, DriveFile};
-use tributary::sources::references::{Reference, bugzilla, google_drive, phab};
+use tributary::sources::references::{
+    Reference, bugzilla, github_issue, github_pr, google_drive, phab,
+};
 use tributary::sources::{JobStatus, SourceItem, SourceJob};
 
 /// A job started `hours` hours ago, referring to bug 1.
@@ -411,6 +413,27 @@ async fn in_progress_jobs_hide_the_items_they_refer_to() {
     }]);
     app.refresh("default").await;
     assert_eq!(app.ids("/api/contexts/default/items").await.len(), 4);
+}
+
+#[tokio::test]
+async fn jobs_hide_items_naming_a_github_issue_or_pull_request_alike() {
+    let app = start().await;
+    app.add_source("a", "default").await;
+    app.add_source("jobs", "default").await;
+    app.source("a").set_items(vec![
+        item_with("issue", vec![github_issue("owner/repo", 5)]),
+        item_with("pr", vec![github_pr("owner/repo", 6)]),
+        item_with("unrelated", vec![github_issue("owner/repo", 7)]),
+    ]);
+    app.source("jobs").set_jobs(vec![SourceJob {
+        references: vec![github_pr("Owner/Repo", 5), github_issue("owner/repo", 6)],
+        ..job("ci", JobStatus::InProgress, 1)
+    }]);
+    app.refresh("default").await;
+    assert_eq!(
+        app.ids("/api/contexts/default/items").await,
+        ["a/unrelated"]
+    );
 }
 
 #[tokio::test]

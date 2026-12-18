@@ -583,7 +583,12 @@ Use the helpers in `server/src/sources/references.rs`:
 
 - `bugzilla` (id `<id>`) and `phab` (id `D<id>`). These always name
   Mozilla's Bugzilla and Phabricator, whichever instance the account is on.
-- `github_issue` and `github_pr` (id `<owner>/<repo>#<number>`).
+- `github_issue` and `github_pr` (id `<owner>/<repo>#<number>`, the owner
+  and repository lowercased). These always name github.com, even for an
+  Enterprise account. An issue and a pull request share a repository's
+  numbers, so the two with the same id are one thing: they're shown with
+  their own icon and link, but group, hide items under jobs and are
+  deduplicated by `Reference::key`, which is the same for both.
 - `google_drive`: a Doc, Sheet, Slides or other Drive file, by its file
   id. Drive files' names and icons are looked up after each fetch
   (`server/src/drive.rs`), with the source's Google account first
@@ -592,8 +597,11 @@ Use the helpers in `server/src/sources/references.rs`:
   `slack_channel` (id the channel's).
 - `gmail_thread`, `google_task` and `slack_todo`: ids the API's, without a
   name, as nothing links to them. They're only for the items themselves.
-- `web`: any other web link, id the URL without its fragment in the normal
-  form of the URL parser browsers and reqwest use (`Url`), so its host is
+- `web`: any other web link, id the URL in the normal form of the URL
+  parser browsers and reqwest use (`Url`), with HTML's character
+  references decoded, and without its fragment unless that's a web app's
+  page (it has a `/` or starts with `!`, and isn't a `:~:` text
+  directive), so its host is
   the one it's requested from; text that doesn't parse as an http(s) link
   with a host isn't a reference. Shown as its hostname with the site's
   `/favicon.ico`, or a generic icon if that fails to load. A published Google Form's is "Google Form" with the Forms icon.
@@ -608,13 +616,18 @@ links to show (emails). Links to link shorteners (bit.ly, mzl.la, forms.gle
 and others, `references::SHORTENERS`) are resolved after each fetch
 (`server/src/short_links.rs`) to where they lead, so they match other links
 there; `known_in_text` keeps them only if they lead to a known place.
+Add references with `references::push`, which leaves out one that's the
+same thing as one already there (by `Reference::key`), keeping a pull
+request rather than an issue with its number.
 
 What the current sources reference:
 
 - Bugzilla bugs reference themselves.
 - Phabricator revisions reference themselves and their bug (Mozilla's bug
-  field, or a title starting "Bug N"). A leading "Bug N", and any
-  punctuation after it ("Bug N:", "Bug N -"), is stripped from their titles.
+  field, or a title starting "Bug N"). A leading "Bug N", and the
+  separator after it (spaces, dashes, or `:`, `,` or `.` before a space:
+  "Bug N:", "Bug N -"), is stripped from their titles, unless that's the
+  whole title.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
 - Google tasks reference themselves and any links (Bugzilla, Phabricator,

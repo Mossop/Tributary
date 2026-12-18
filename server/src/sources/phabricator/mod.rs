@@ -403,12 +403,26 @@ impl PhabricatorSource {
 
 static TITLE_BUG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:wip\b[\s\p{Pd}\p{Po}]*)?bug\s+(\d+)\b").unwrap());
-/// "Bug N" starting a title, after any "WIP:", with any punctuation after it
-/// (e.g. "Bug N:" or "Bug N -"), which is shown as a reference instead. The
-/// "WIP:" is kept. Brackets aren't stripped, so they stay balanced.
+/// "Bug N" starting a title, after any "WIP:", with the separator after it
+/// (e.g. "Bug N:", "Bug N," or "Bug N -"), which is shown as a reference
+/// instead. The "WIP:" is kept. Only spaces, dashes and a `:`, `,` or `.`
+/// before a space are separators, so the title's own text (".eslintrc",
+/// "#include", "'foo'") is kept, and brackets stay balanced.
 static TITLE_BUG_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(\s*wip\b[\s\p{Pd}\p{Po}]*)?bug\s+\d+\b[\s\p{Pd}\p{Po}]*").unwrap()
+    Regex::new(
+        r"(?i)^(\s*wip\b(?:[\s\p{Pd}]|[:,.](?:\s|$))*)?bug\s+[0-9]+\b(?:[\s\p{Pd}]|[:,.](?:\s|$))*",
+    )
+    .unwrap()
 });
+
+/// A revision's title without the "Bug N" starting it (see
+/// [`TITLE_BUG_PREFIX`]), unless that's all there is.
+fn title_without_bug(title: &str) -> String {
+    match TITLE_BUG_PREFIX.find(title) {
+        Some(prefix) if title[prefix.end()..].trim().is_empty() => title.to_string(),
+        _ => TITLE_BUG_PREFIX.replace(title, "$1").into_owned(),
+    }
+}
 
 /// The bug a revision is for: Mozilla's bug field, or else a title starting
 /// "Bug N".
@@ -437,10 +451,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         links_text: None,
         id: format!("D{}", revision.id),
         kind: ItemKind::Patch,
-        title: TITLE_BUG_PREFIX
-            .replace(&revision.fields.title, "$1")
-            .into_owned()
-            .into(),
+        title: title_without_bug(&revision.fields.title).into(),
         url: revision.fields.uri.clone(),
         icon: None,
         modified: DateTime::from_timestamp(revision.fields.date_modified, 0).unwrap_or_default(),
@@ -884,6 +895,18 @@ mod tests {
             ("WIPE: Bug 123: Fix it", "WIPE: Bug 123: Fix it"),
             ("Bug 1234x: Fix it", "Bug 1234x: Fix it"),
             ("Fix bug 123: properly", "Fix bug 123: properly"),
+            // Punctuation that's the title's own is kept.
+            ("Bug 123 - .eslintrc: enable rule", ".eslintrc: enable rule"),
+            ("Bug 123: #include cleanup", "#include cleanup"),
+            ("Bug 123 /dev/null handling", "/dev/null handling"),
+            ("Bug 123 - 'foo' is misnamed", "'foo' is misnamed"),
+            ("Bug 123: @media query fix", "@media query fix"),
+            ("Bug 123. Fix it", "Fix it"),
+            // A title that's only the bug is kept.
+            ("Bug 123", "Bug 123"),
+            ("Bug 123:", "Bug 123:"),
+            ("Bug 123 - ", "Bug 123 - "),
+            ("WIP: Bug 123", "WIP: Bug 123"),
         ] {
             r.fields.title = title.into();
             assert_eq!(
