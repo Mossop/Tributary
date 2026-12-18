@@ -28,6 +28,9 @@ const UNSTAR: &str = "unstar";
 const UNREAD: &str = "UNREAD";
 const INBOX: &str = "INBOX";
 const STARRED: &str = "STARRED";
+/// Messages that aren't part of the conversation as others see it: the
+/// user's unsent replies, and what was deleted or marked as spam.
+const IGNORED: [&str; 3] = ["DRAFT", "TRASH", "SPAM"];
 /// The most conversations a source lists.
 const MAX_THREADS: &str = "100";
 
@@ -223,8 +226,14 @@ impl Message {
 
 impl Thread {
     /// The item for a conversation in `email`'s mailbox, or `None` if it
-    /// has no messages.
-    fn into_item(self, email: &str) -> Option<SourceItem> {
+    /// has no messages. Drafts, deleted messages and spam are left out of
+    /// it, unless it has nothing else (a search may list such
+    /// conversations).
+    fn into_item(mut self, email: &str) -> Option<SourceItem> {
+        let ignored = |m: &Message| IGNORED.iter().any(|label| m.has_label(label));
+        if !self.messages.iter().all(ignored) {
+            self.messages.retain(|m| !ignored(m));
+        }
         let first = self.messages.first()?;
         let last = self.messages.last()?;
         let subject = first
@@ -699,6 +708,55 @@ mod tests {
     #[test]
     fn skips_empty_conversations() {
         assert!(thread(vec![]).into_item("me@example.com").is_none());
+    }
+
+    #[test]
+    fn leaves_out_drafts_deleted_messages_and_spam() {
+        let received = || {
+            message(
+                &["INBOX"],
+                "1795694773000",
+                "Help",
+                "Alice <alice@example.com>",
+                "Can you look?",
+            )
+        };
+        for label in ["DRAFT", "TRASH", "SPAM"] {
+            // Before and after the message: neither names nor describes the
+            // conversation, and its labels offer no actions.
+            let other = |date| {
+                message(
+                    &[label, "UNREAD", "STARRED"],
+                    date,
+                    "Other",
+                    "Me <me@example.com>",
+                    "Unsent",
+                )
+            };
+            let item = thread(vec![
+                other("1795694770000"),
+                received(),
+                other("1795694779000"),
+            ])
+            .into_item("me@example.com")
+            .unwrap();
+            assert_eq!(item.title.original, "Help", "{label}");
+            assert_eq!(
+                item.description.unwrap().summarized,
+                "Alice · Can you look?",
+                "{label}"
+            );
+            assert_eq!(item.created.unwrap().timestamp_millis(), 1795694773000);
+            assert_eq!(item.modified.timestamp_millis(), 1795694773000);
+            let actions: Vec<_> = item.actions.iter().map(|a| a.id.as_str()).collect();
+            assert_eq!(actions, [ARCHIVE], "{label}");
+
+            // With nothing else, the conversation is still shown.
+            let item = thread(vec![other("1795694770000")])
+                .into_item("me@example.com")
+                .unwrap();
+            assert_eq!(item.title.original, "Other", "{label}");
+        }
     }
 
     #[test]

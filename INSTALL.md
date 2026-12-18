@@ -451,6 +451,10 @@ one and starred ones an "Unstar" one, all applying to the whole
 conversation; a conversation that no longer matches the search after one
 (e.g. `is:unread` after marking it read) drops off the list.
 
+A conversation's drafts (a reply you've started), deleted messages and
+spam don't count: they aren't its first or latest message and don't decide
+its quick actions, unless it has no other messages.
+
 ### Phabricator
 
 A Phabricator account and which patches to show:
