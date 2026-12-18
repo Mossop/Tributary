@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use sqlx::SqlitePool;
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 use tracing::warn;
 
 use crate::accounts::Accounts;
@@ -65,6 +66,19 @@ pub struct Workspace {
     running: Mutex<HashMap<String, RunningSource>>,
     /// Set to true when the server is shutting down.
     shutdown: watch::Sender<bool>,
+    /// The task writing summaries, if they're configured.
+    summaries: Option<AbortHandle>,
+}
+
+impl Drop for Workspace {
+    /// Stops writing summaries. A pass under way would otherwise carry on
+    /// writing to the database after the workspace has gone, over what
+    /// another started on the same database has stored since.
+    fn drop(&mut self) {
+        if let Some(summaries) = &self.summaries {
+            summaries.abort();
+        }
+    }
 }
 
 impl Workspace {
@@ -86,13 +100,14 @@ impl Workspace {
             .clone()
             .map(|google| GoogleClient::new(google, config.server.public_url.as_deref()));
         let events = events::channel();
-        if let Some(summaries) = config.summaries.clone() {
-            summaries::spawn(summaries, pool.clone(), &events);
+        let summaries = if let Some(summaries) = config.summaries.clone() {
+            Some(summaries::spawn(summaries, pool.clone(), &events))
         } else {
             // Nothing the model wrote is shown without it, as it would never
             // be brought up to date.
             summaries::forget(&pool).await?;
-        }
+            None
+        };
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let drive = Drive::new(accounts.clone()).map(Arc::new);
         let short_links = Arc::new(ShortLinks::new(pool.clone()));
@@ -107,6 +122,7 @@ impl Workspace {
             short_links,
             running: Mutex::new(HashMap::new()),
             shutdown: watch::Sender::new(false),
+            summaries,
         });
         for source in settings::list_sources(&workspace.pool).await? {
             workspace.run(&source).await;

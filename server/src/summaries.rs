@@ -50,6 +50,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{FromRow, SqlitePool};
 use tokio::sync::broadcast::WeakSender;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 
 use crate::config::SummariesConfig;
@@ -162,8 +163,9 @@ struct SummarizableItem {
 }
 
 /// Starts writing text in the background. It stops when every sender of
-/// `events` has been dropped.
-pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
+/// `events` has been dropped, but only once the pass under way is over;
+/// the handle returned stops it at once.
+pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) -> AbortHandle {
     let mut rx = events.subscribe();
     // A weak sender, so this task doesn't keep the channel open.
     let events = events.downgrade();
@@ -209,7 +211,8 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) {
             // One pass covers everything that happened meanwhile.
             while let Ok(_) | Err(TryRecvError::Lagged(_)) = rx.try_recv() {}
         }
-    });
+    })
+    .abort_handle()
 }
 
 /// Brings every summarizable item's title and description, then every
