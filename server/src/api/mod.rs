@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::Workspace;
@@ -18,6 +19,15 @@ mod items;
 mod settings_api;
 
 type AppState = Arc<Workspace>;
+
+/// The Content Security Policy for every response. Images may come from
+/// anywhere, as item and reference icons are any site's favicon or a
+/// service's icon. Web Awesome fetches its own icons from `data:` URLs.
+/// Styles allow `'unsafe-inline'` for the `style` attributes the frontend
+/// renders. The dashboard has no login, so it mustn't be framed by other
+/// sites (clickjacking).
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' https: http: data:; \
+     connect-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'";
 
 pub fn router(workspace: AppState) -> Router {
     let static_dir = workspace.config.server.static_dir.clone();
@@ -115,6 +125,14 @@ pub fn router(workspace: AppState) -> Router {
         router.fallback_service(static_files)
     };
     router
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(workspace)
 }

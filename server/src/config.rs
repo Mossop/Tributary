@@ -138,7 +138,7 @@ impl Default for PollingConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
-    /// Address to listen on.
+    /// Address to listen on. Loopback by default, as there's no login.
     pub listen: SocketAddr,
     /// Path to the SQLite database file.
     pub database: PathBuf,
@@ -156,7 +156,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            listen: ([0, 0, 0, 0], 8080).into(),
+            listen: ([127, 0, 0, 1], 8080).into(),
             database: PathBuf::from("data/tributary.sqlite"),
             static_dir: PathBuf::from("frontend/dist"),
             public_url: None,
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn defaults_when_empty() {
         let config = Config::from_toml("").unwrap();
-        assert_eq!(config.server.listen, "0.0.0.0:8080".parse().unwrap());
+        assert_eq!(config.server.listen, "127.0.0.1:8080".parse().unwrap());
         assert_eq!(config.server.public_url, None);
         assert_eq!(config.server.timezone, Tz::UTC);
         assert!(config.google.is_none());

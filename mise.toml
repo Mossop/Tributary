@@ -187,4 +187,4 @@ run = [
 [tasks."docker:run"]
 description = "Run the Docker image with ./tributary.toml and a ./data volume"
 depends = ["docker:build"]
-run = "docker run --rm -p 8080:8080 -v \"$PWD/tributary.toml:/config/tributary.toml:ro\" -v \"$PWD/data:/data\" tributary"
+run = "docker run --rm -p 127.0.0.1:8080:8080 -v \"$PWD/tributary.toml:/config/tributary.toml:ro\" -v \"$PWD/data:/data\" tributary"

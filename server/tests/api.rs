@@ -671,6 +671,32 @@ async fn serves_frontend_with_fallback() {
 }
 
 #[tokio::test]
+async fn responses_have_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("index.html"), "<p>index</p>").unwrap();
+    std::fs::write(dir.path().join("app.js"), "// js").unwrap();
+    let config = format!(
+        "[server]\nstatic_dir = {:?}\n",
+        dir.path().to_str().unwrap()
+    );
+    let app = start_with(&config, tributary::db::connect_in_memory().await.unwrap()).await;
+
+    for uri in ["/api/contexts", "/api/nothing", "/app.js", "/c/work"] {
+        let response = app
+            .router
+            .clone()
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let headers = response.headers();
+        assert_eq!(headers["x-content-type-options"], "nosniff", "{uri}");
+        let policy = headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("default-src 'self'"), "{uri}: {policy}");
+        assert!(policy.contains("frame-ancestors 'none'"), "{uri}: {policy}");
+    }
+}
+
+#[tokio::test]
 async fn serves_no_frontend_without_a_static_dir() {
     let config = "[server]\nstatic_dir = \"\"\n";
     let app = start_with(config, tributary::db::connect_in_memory().await.unwrap()).await;

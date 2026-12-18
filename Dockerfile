@@ -35,7 +35,10 @@ RUN apt-get update \
 COPY --from=server /build/server/target/release/tributary /usr/local/bin/tributary
 COPY --from=frontend /build/frontend/dist /app/static
 
-ENV TRIBUTARY_SERVER__STATIC_DIR=/app/static \
+# Listen on every interface in the container, as loopback can't be reached
+# from outside it. Publish the port on the host's loopback (see INSTALL.md).
+ENV TRIBUTARY_SERVER__LISTEN=0.0.0.0:8080 \
+    TRIBUTARY_SERVER__STATIC_DIR=/app/static \
     TRIBUTARY_SERVER__DATABASE=/data/tributary.sqlite
 VOLUME /data
 EXPOSE 8080

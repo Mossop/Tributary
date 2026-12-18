@@ -19,7 +19,7 @@ Every push to `main` that passes CI publishes an image as
 
 ```sh
 docker run -d --name tributary \
-  -p 8080:8080 \
+  -p 127.0.0.1:8080:8080 \
   -v tributary-data:/data \
   -v "$PWD/tributary.toml:/config/tributary.toml:ro" \
   ghcr.io/mossop/tributary:latest
@@ -37,17 +37,37 @@ gear button).
   environment variables instead (see [Configuration](#configuration)). The
   image already sets the database path and the frontend directory, so don't
   set `database` or `static_dir`.
-- The server listens on port 8080 in the container.
+- The server listens on port 8080 on every interface in the container (the
+  image sets `listen` to `0.0.0.0:8080`), and the command above publishes
+  it on the host's loopback only, so only the host itself can reach it.
+  Publishing it on every interface (`-p 8080:8080`) exposes the dashboard,
+  which has no login, to your network; only do that if you mean to (see
+  below).
 
 To build the image yourself, run `docker build -t tributary .` in a
 checkout. To run without Docker, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **Tributary has no login.** Anyone who can reach it can see your items and
-act on them through your accounts, so only expose it on a network you
-trust, or put it behind a reverse proxy that authenticates. Account tokens
-and secret source settings are stored in the database in plain text. They
-are never sent back to the browser; leave a secret field blank when editing
-to keep the saved value.
+act on them through your accounts. By default it only listens on loopback
+(`127.0.0.1:8080`); listening anywhere else (`listen = "0.0.0.0:8080"`, or
+publishing the Docker port on every interface) is your choice to expose it,
+so only do that on a network you trust, or put it behind a reverse proxy
+that authenticates. Account tokens and secret source settings are stored in
+the database in plain text. They are never sent back to the browser; leave
+a secret field blank when editing to keep the saved value.
+
+> [!WARNING]
+> Tributary doesn't yet check the `Host` or `Origin` of requests, so even
+> when it only listens on loopback, a malicious website open in the same
+> browser could reach its API, by DNS rebinding or by sending cross-site
+> requests to it, as well as anyone who can reach its port. This is tracked
+> in [issue #4](https://github.com/Mossop/Tributary/issues/4).
+
+Every response has `X-Content-Type-Options: nosniff` and a
+`Content-Security-Policy` that allows only the dashboard's own scripts,
+styles and connections (images from anywhere, for icons) and stops other
+sites framing it (`frame-ancestors 'none'`). A reverse proxy in front
+should pass them on rather than replace them.
 
 ## Configuration
 
@@ -62,8 +82,8 @@ value can be set or overridden with an environment variable prefixed
 
 ```toml
 [server]                        # all optional
-listen = "0.0.0.0:8080"
-database = "data/tributary.sqlite"
+listen = "127.0.0.1:8080"       # loopback only; see "Tributary has no login"
+database = "data/tributary.sqlite"  # holds account secrets; kept owner-only
 static_dir = "frontend/dist"        # empty to serve only the API
 public_url = "https://dash.example"  # where the dashboard is reached; see Google accounts
 timezone = "Europe/London"      # IANA time zone for dates; UTC when unset
@@ -82,6 +102,12 @@ client_secret = "…"             # or set TRIBUTARY_GOOGLE__CLIENT_SECRET
 url = "http://localhost:11434/v1"  # the base URL of an OpenAI-compatible API
 model = "llama3.2:3b"
 ```
+
+The database holds account tokens and secret source settings unencrypted,
+so the server makes the file (and SQLite's `-wal` and `-shm` files beside
+it) readable by its own user only, every time it starts, and creates any
+missing directories for it the same way. It leaves the mode of existing
+directories alone.
 
 Set `timezone` to your own time zone: it decides which day an item's
 [default due date](#default-due-dates) counts from, and how the times Slack

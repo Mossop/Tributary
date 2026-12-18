@@ -14,7 +14,42 @@ use crate::groups::{self, GroupState};
 use crate::sources::references::{Described, Reference};
 use crate::sources::{ItemKind, QuickAction, SourceItem, SummarizableString};
 
+/// Opens the database at `path`, creating it if needed. It holds account
+/// tokens and secret settings in plain text, so on Unix the file and its
+/// `-wal` and `-shm` files are made owner-only on every start, and any
+/// directories created for it are too.
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+
+        if let Some(parent) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        // Create the file before SQLite does, as SQLite gives the `-wal` and
+        // `-shm` files it creates the database file's mode.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)?;
+        let mut paths = vec![path.to_path_buf()];
+        for suffix in ["-wal", "-shm"] {
+            let mut side = path.as_os_str().to_owned();
+            side.push(suffix);
+            paths.push(side.into());
+        }
+        for path in paths {
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1059,6 +1094,44 @@ mod tests {
 
     fn date(day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 1, day).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn database_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let set_mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        set_mode(dir.path(), 0o755);
+        let path = dir.path().join("new/data/tributary.sqlite");
+        let wal = dir.path().join("new/data/tributary.sqlite-wal");
+        let shm = dir.path().join("new/data/tributary.sqlite-shm");
+
+        let pool = connect(&path).await.unwrap();
+        add_sources(&pool, &["a"]).await;
+        for file in [&path, &wal, &shm] {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        assert_eq!(mode(&dir.path().join("new")), 0o700);
+        assert_eq!(mode(&dir.path().join("new/data")), 0o700);
+        // Not created by the server, so left alone.
+        assert_eq!(mode(dir.path()), 0o755);
+
+        // A database from before files were made owner-only is tightened.
+        for file in [&path, &wal, &shm] {
+            set_mode(file, 0o644);
+        }
+        let reopened = connect(&path).await.unwrap();
+        for file in [&path, &wal, &shm] {
+            assert_eq!(mode(file), 0o600, "{}", file.display());
+        }
+        reopened.close().await;
+        pool.close().await;
     }
 
     fn url(id: &str) -> String {
