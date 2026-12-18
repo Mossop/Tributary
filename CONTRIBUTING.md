@@ -208,11 +208,15 @@ registry of source types and the running sources.
   `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
   deadlines.
 - **Groups.** Items carry references to what they're about
-  (`sources/references.rs`), and `groups.rs` groups items across all
-  sources that share one, or that were joined by hand. The API lists
-  groups, not items, and the user's state (snooze, date overrides, title)
-  belongs to the group. An item's URL identifies it, so items from several
-  sources with the same URL are one item.
+  (`sources/references.rs`), and `groups.rs` groups the items of a
+  context's sources that share one, or that were joined by hand, never
+  items in different contexts. The API lists groups, not items, and the
+  user's state (snooze, date overrides, title) belongs to the group, so to
+  one context. Within a context an item's URL identifies it, so items from
+  several of its sources with the same URL are one item; group membership
+  and manual links are stored by context and URL. Saving a source
+  regroups, so a source moved to another context takes its items, and
+  their groups' state, there.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
   `due_from` and snoozes are instants. A group's date is the earliest of

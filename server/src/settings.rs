@@ -241,9 +241,12 @@ pub async fn context_source_ids(pool: &SqlitePool, context: &str) -> sqlx::Resul
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-/// Inserts or updates a source. Never replace its row (`INSERT OR
-/// REPLACE`): deleting it would delete everything stored for it.
+/// Inserts or updates a source, then groups items again, as moving a source
+/// to another context moves its items into that context's groups. Never
+/// replace its row (`INSERT OR REPLACE`): deleting it would delete everything
+/// stored for it.
 pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         r#"
         INSERT INTO sources
@@ -267,9 +270,10 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     .bind(source.default_due.is_some_and(|d| d.business_days))
     .bind(source.default_due.map(|d| d.from.as_str()))
     .bind(&source.context)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
+    tx.commit().await
 }
 
 /// Deletes a source along with (by the foreign keys' cascade) its items,

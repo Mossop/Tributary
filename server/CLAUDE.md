@@ -17,6 +17,11 @@ source contract and how the tests are set up.
 - Never replace a row in `sources` (`INSERT OR REPLACE`, `REPLACE`, or a
   delete and insert): what's stored for it cascades from it, so its items,
   events, jobs, status and labels would all go. Update it in place.
+- Items are grouped within a context only, by the owner's decision. Join
+  `group_members` and `manual_links` on the context and the URL, never the
+  URL alone, or one context's group state reaches another's. An item's
+  context is its source's `sources.context_id`; `items.context` is
+  unrelated.
 - Due and scheduled dates are plain dates everywhere (`NaiveDate`,
   `YYYY-MM-DD` TEXT in the database and strings in the API). Only
   `created`, `modified`, `due_from` and snoozes are instants, stored as

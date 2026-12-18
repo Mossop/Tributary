@@ -605,6 +605,17 @@ patch, then a review, with links to what its items have in common. Its "N
 items" badge opens a side drawer listing each item with its own dates and
 quick actions.
 
+Items are only grouped with others in the same context. An item that
+several sources of a context list is one item, but one listed in two
+contexts is a separate row in each, with its own snooze, dates and title,
+so changing it in one context leaves the other alone. Moving a source to
+another context moves its items into that context's groups, taking along
+the snooze, dates and title of the groups they were in; joining a group
+there, the group is only snoozed if both were, and takes the earlier of
+their dates. Upgrading splits a group whose
+items were in several contexts into one for each, each keeping its snooze,
+dates and title, and forgets items grouped by hand across contexts.
+
 Snoozing, due dates and scheduled dates apply to the whole group. It's due
 on the earliest of its items' due dates and scheduled for the earliest of
 their scheduled dates. Setting or clearing a group's date changes it in the

@@ -147,7 +147,11 @@ pub async fn join_groups(
     find_group(&ws, group).await?;
     find_group(&ws, body.group).await?;
     info!(group, dropped = body.group, "user joined two groups");
-    db::join_groups(&ws.pool, group, body.group, Utc::now()).await?;
+    if !db::join_groups(&ws.pool, group, body.group, Utc::now()).await? {
+        return Err(ApiError::BadRequest(
+            "groups in different contexts can't be joined".to_string(),
+        ));
+    }
     Ok(state_changed(&ws, group))
 }
 

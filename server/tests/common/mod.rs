@@ -431,7 +431,9 @@ impl TestApp {
     /// The id of the group of a source's item.
     pub async fn group(&self, source_id: &str, item_id: &str) -> i64 {
         sqlx::query_scalar(
-            "SELECT m.group_id FROM group_members m JOIN items i ON i.url = m.url
+            "SELECT m.group_id FROM items i
+             JOIN sources s ON s.id = i.source_id
+             JOIN group_members m ON m.context_id = s.context_id AND m.url = i.url
              WHERE i.source_id = ?1 AND i.item_id = ?2",
         )
         .bind(source_id)

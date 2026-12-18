@@ -387,8 +387,8 @@ pub enum Filter {
 /// recently modified first. A group's items are ordered by their own due
 /// dates, after its lead (see [`groups::lead_rank`]).
 ///
-/// Items are identified by their URL: when several sources yield the same
-/// one, only the copy that would be listed first is.
+/// Items are identified by their URL: when several sources of a context
+/// yield the same one, only the copy that would be listed first is.
 ///
 /// Active groups any of whose items refers to something an in-progress job
 /// of the given sources refers to (see [`crate::jobs`]) are left out.
@@ -409,21 +409,22 @@ pub async fn list_groups(
         SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
                i.modified, i.due, i.due_is_default, i.scheduled, i.actions, i.refs,
                EXISTS (
-                   SELECT 1 FROM manual_links l WHERE l.a = i.url OR l.b = i.url
+                   SELECT 1 FROM manual_links l
+                   WHERE l.context_id = i.context_id AND (l.a = i.url OR l.b = i.url)
                ) AS manually_grouped,
                i.editable_description,
                m.group_id, m.due_overridden, m.scheduled_overridden,
                g.snoozed_until, g.snoozed_forever, g.due_override, g.scheduled_override,
                g.title AS group_title, g.summary
         FROM (
-            SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY url
+            SELECT items.*, s.context_id, ROW_NUMBER() OVER (
+                PARTITION BY s.context_id, url
                 ORDER BY due IS NULL, due, modified DESC, source_id, item_id
             ) AS copy
-            FROM items
+            FROM items JOIN sources s ON s.id = items.source_id
             WHERE source_id IN (SELECT value FROM json_each(?1))
         ) i
-        JOIN group_members m ON m.url = i.url
+        JOIN group_members m ON m.context_id = i.context_id AND m.url = i.url
         JOIN groups g ON g.id = m.group_id
         WHERE i.copy = 1
         ORDER BY i.due IS NULL, i.due, i.modified DESC, i.source_id, i.item_id
@@ -513,15 +514,20 @@ pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> 
 }
 
 /// Groups two groups' items together by hand (see [`groups::join`]).
+/// Returns false, joining nothing, if they're in different contexts.
 pub async fn join_groups(
     pool: &SqlitePool,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if groups::context(&mut tx, group).await? != groups::context(&mut tx, other).await? {
+        return Ok(false);
+    }
     groups::join(&mut tx, group, other, now).await?;
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Takes an item out of the group it was put in by hand (see
@@ -534,20 +540,24 @@ pub async fn remove_from_group(
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<i64>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let url: Option<String> =
-        sqlx::query_scalar("SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2")
-            .bind(source_id)
-            .bind(item_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(url) = url else {
+    let item: Option<(String, String)> = sqlx::query_as(
+        "SELECT s.context_id, i.url FROM items i JOIN sources s ON s.id = i.source_id
+         WHERE i.source_id = ?1 AND i.item_id = ?2",
+    )
+    .bind(source_id)
+    .bind(item_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((context, url)) = item else {
         return Ok(None);
     };
-    groups::ungroup(&mut tx, &url, now).await?;
-    let group = sqlx::query_scalar("SELECT group_id FROM group_members WHERE url = ?1")
-        .bind(&url)
-        .fetch_one(&mut *tx)
-        .await?;
+    groups::ungroup(&mut tx, &context, &url, now).await?;
+    let group =
+        sqlx::query_scalar("SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2")
+            .bind(&context)
+            .bind(&url)
+            .fetch_one(&mut *tx)
+            .await?;
     tx.commit().await?;
     Ok(Some(group))
 }
@@ -560,11 +570,13 @@ pub async fn group_exists(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
         .await
 }
 
-/// The items (`source_id`, `item_id`) in a group, from every source.
+/// The items (`source_id`, `item_id`) in a group, from every source of its
+/// context.
 pub async fn group_items(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as(
         "SELECT i.source_id, i.item_id FROM items i
-         JOIN group_members m ON m.url = i.url
+         JOIN sources s ON s.id = i.source_id
+         JOIN group_members m ON m.context_id = s.context_id AND m.url = i.url
          WHERE m.group_id = ?1
          ORDER BY i.source_id, i.item_id",
     )
@@ -608,7 +620,8 @@ async fn group_dates(conn: &mut SqliteConnection) -> sqlx::Result<HashMap<i64, G
                 MIN(CASE WHEN NOT m.scheduled_overridden THEN i.scheduled END)
          FROM group_members m
          JOIN groups g ON g.id = m.group_id
-         JOIN items i ON i.url = m.url
+         JOIN sources s ON s.context_id = m.context_id
+         JOIN items i ON i.source_id = s.id AND i.url = m.url
          GROUP BY m.group_id",
     )
     .fetch_all(conn)
@@ -671,8 +684,8 @@ fn shown<'a>(text: &'a SummarizableString, stored: Option<(&'a str, bool)>) -> &
     }
 }
 
-/// Replaces all stored items for a source, groups them again with every
-/// other source's and records a successful fetch. `defaulted` holds the ids
+/// Replaces all stored items for a source, groups them again with the
+/// other sources' of its context and records a successful fetch. `defaulted` holds the ids
 /// of items whose due date is the source's default.
 pub async fn replace_items(
     pool: &SqlitePool,
@@ -767,10 +780,12 @@ pub async fn replace_items(
             sqlx::query(
                 "UPDATE group_members SET due_overridden = 0
                  WHERE url = ?1
+                   AND context_id = (SELECT context_id FROM sources WHERE id = ?3)
                    AND group_id NOT IN (SELECT id FROM groups WHERE due_override = ?2)",
             )
             .bind(&item.url)
             .bind(groups::NO_DATE)
+            .bind(source_id)
             .execute(&mut *tx)
             .await?;
         }
@@ -781,10 +796,12 @@ pub async fn replace_items(
             sqlx::query(
                 "UPDATE group_members SET scheduled_overridden = 0
                  WHERE url = ?1
+                   AND context_id = (SELECT context_id FROM sources WHERE id = ?3)
                    AND group_id NOT IN (SELECT id FROM groups WHERE scheduled_override = ?2)",
             )
             .bind(&item.url)
             .bind(groups::NO_DATE)
+            .bind(source_id)
             .execute(&mut *tx)
             .await?;
         }
@@ -2377,6 +2394,324 @@ mod tests {
         assert_eq!(
             marks(&pool).await,
             [("a".into(), false, false), ("b".into(), false, false)]
+        );
+    }
+
+    /// Adds context "d" with source "x".
+    async fn add_other_context(pool: &SqlitePool) {
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('d', 'D', 1)",
+            "INSERT INTO sources (id, type, name, context_id) VALUES ('x', 's', 'x', 'd')",
+        ] {
+            sqlx::query(query).execute(pool).await.unwrap();
+        }
+    }
+
+    /// The id of the group of the item `id` (and its URL) in `context`.
+    async fn group_in(pool: &SqlitePool, context: &str, id: &str) -> i64 {
+        sqlx::query_scalar("SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2")
+            .bind(context)
+            .bind(url(id))
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The state of the only group listed (snoozed or not) for `source`.
+    async fn state_of(pool: &SqlitePool, source: &str) -> GroupState {
+        let mut groups = list_groups(pool, &[source], Filter::Active, time(1))
+            .await
+            .unwrap();
+        groups.extend(
+            list_groups(pool, &[source], Filter::Snoozed, time(1))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(groups.len(), 1);
+        groups.remove(0).state
+    }
+
+    #[tokio::test]
+    async fn an_item_in_two_contexts_is_in_a_group_in_each() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        for source in ["a", "x"] {
+            replace_items(
+                &pool,
+                source,
+                &[item("bug", 1, None)],
+                &HashSet::new(),
+                time(1),
+            )
+            .await
+            .unwrap();
+        }
+        let (c, d) = (
+            group_in(&pool, "c", "bug").await,
+            group_in(&pool, "d", "bug").await,
+        );
+        assert!(c != d);
+        assert_eq!(
+            group_items(&pool, c).await.unwrap(),
+            [("a".into(), "bug".into())]
+        );
+        assert_eq!(
+            group_items(&pool, d).await.unwrap(),
+            [("x".into(), "bug".into())]
+        );
+
+        set_snooze(&pool, c, None).await.unwrap();
+        set_title(&pool, d, Some("D")).await.unwrap();
+        set_due_override(&pool, d, Some(date(5))).await.unwrap();
+        assert_eq!(
+            state_of(&pool, "a").await,
+            GroupState {
+                snoozed_forever: true,
+                ..GroupState::default()
+            }
+        );
+        assert_eq!(
+            state_of(&pool, "x").await,
+            GroupState {
+                title: Some("D".into()),
+                due_override: Some(date(5)),
+                ..GroupState::default()
+            }
+        );
+        assert_eq!(
+            marks(&pool).await,
+            [("bug".into(), false, false), ("bug".into(), true, false)]
+        );
+
+        // Sources of both contexts listed together list both.
+        assert_eq!(ids(&pool, &["a", "x"], Filter::Active, 1).await, ["x/bug"]);
+        assert_eq!(ids(&pool, &["a", "x"], Filter::Snoozed, 1).await, ["a/bug"]);
+    }
+
+    #[tokio::test]
+    async fn items_are_only_grouped_within_a_context() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        replace_items(
+            &pool,
+            "a",
+            &[referring("bug", 1, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        replace_items(
+            &pool,
+            "b",
+            &[referring("patch", 1, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        replace_items(
+            &pool,
+            "x",
+            &[referring("task", 1, None, &[1])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let bug = group_in(&pool, "c", "bug").await;
+        assert_eq!(group_in(&pool, "c", "patch").await, bug);
+        let task = group_in(&pool, "d", "task").await;
+        assert!(task != bug);
+        assert_eq!(
+            group_items(&pool, bug).await.unwrap(),
+            [("a".into(), "bug".into()), ("b".into(), "patch".into())]
+        );
+
+        // Nor are they joined by hand.
+        assert!(!join_groups(&pool, bug, task, time(1)).await.unwrap());
+        assert!(!join_groups(&pool, task, bug, time(1)).await.unwrap());
+        let links: i64 = sqlx::query_scalar("SELECT count(*) FROM manual_links")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(links, 0);
+        assert_eq!(group_in(&pool, "d", "task").await, task);
+    }
+
+    #[tokio::test]
+    async fn moved_items_take_their_groups_state() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        replace_items(
+            &pool,
+            "a",
+            &[
+                referring("one", 1, None, &[1]),
+                referring("two", 1, None, &[2]),
+            ],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        replace_items(
+            &pool,
+            "x",
+            &[referring("three", 1, None, &[2])],
+            &HashSet::new(),
+            time(1),
+        )
+        .await
+        .unwrap();
+        let (one, two) = (
+            group_in(&pool, "c", "one").await,
+            group_in(&pool, "c", "two").await,
+        );
+        set_snooze(&pool, one, Some(time(9))).await.unwrap();
+        set_title(&pool, two, Some("Two")).await.unwrap();
+        set_due_override(&pool, group_in(&pool, "d", "three").await, Some(date(5)))
+            .await
+            .unwrap();
+
+        sqlx::query("UPDATE sources SET context_id = 'd' WHERE id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        regroup(&pool, time(1)).await.unwrap();
+        let left: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM group_members WHERE context_id = 'c'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+        assert!(!group_exists(&pool, one).await.unwrap());
+        assert!(!group_exists(&pool, two).await.unwrap());
+        // "one" alone takes its group's state; "two" joins "three", merging
+        // their states.
+        let groups = list_groups(&pool, &["a", "x"], Filter::Snoozed, time(1))
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].items[0].id, "one");
+        assert_eq!(groups[0].state.snoozed_until, Some(time(9)));
+        let merged = group_in(&pool, "d", "two").await;
+        assert_eq!(group_in(&pool, "d", "three").await, merged);
+        let groups = list_groups(&pool, &["a", "x"], Filter::Active, time(1))
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].id, merged);
+        assert_eq!(groups[0].state.title.as_deref(), Some("Two"));
+        assert_eq!(groups[0].state.due_override, Some(date(5)));
+    }
+
+    #[tokio::test]
+    async fn migration_splits_groups_across_contexts() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(32, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0), ('d', 'D', 1)",
+            "INSERT INTO sources (id, type, name, context_id)
+             VALUES ('a', 's', 'A', 'c'), ('b', 's', 'B', 'c'), ('x', 's', 'X', 'd')",
+            // u1 is in both contexts, twice in c.
+            "INSERT INTO items (source_id, item_id, title, url, modified)
+             VALUES ('a', '1', 'One', 'u1', 0), ('b', '1', 'One', 'u1', 0),
+                    ('x', '1', 'One', 'u1', 0), ('a', '2', 'Two', 'u2', 0),
+                    ('x', '3', 'Three', 'u3', 0), ('a', '5', 'Five', 'u5', 0)",
+            "INSERT INTO groups
+                 (id, snoozed_until, snoozed_forever, title, summary, due_override,
+                  scheduled_override)
+             VALUES (1, 7, 1, 'T', 'S', '2026-01-05', '2026-01-06'),
+                    (2, NULL, 0, NULL, 'Kept', NULL, NULL),
+                    (3, NULL, 0, 'Gone', NULL, NULL, NULL)",
+            // u4 has no items.
+            "INSERT INTO group_members (url, group_id, due_overridden, scheduled_overridden)
+             VALUES ('u1', 1, 1, 0), ('u2', 1, 0, 1), ('u3', 1, 0, 0), ('u5', 2, 0, 0),
+                    ('u4', 3, 0, 0)",
+            "INSERT INTO manual_links (a, b) VALUES ('u1', 'u2'), ('u1', 'u3'), ('u2', 'u3')",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run_to(33, &pool).await.unwrap();
+
+        let members: Vec<(String, String, i64, bool, bool)> = sqlx::query_as(
+            "SELECT context_id, url, group_id, due_overridden, scheduled_overridden
+             FROM group_members ORDER BY context_id, url",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let member = |context: &str, url: &str, group, due, scheduled| {
+            (context.to_string(), url.to_string(), group, due, scheduled)
+        };
+        // c's part keeps group 1; d's gets a new group, 4.
+        assert_eq!(
+            members,
+            [
+                member("c", "u1", 1, true, false),
+                member("c", "u2", 1, false, true),
+                member("c", "u5", 2, false, false),
+                member("d", "u1", 4, true, false),
+                member("d", "u3", 4, false, false),
+            ]
+        );
+        type Row = (
+            i64,
+            Option<i64>,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let groups: Vec<Row> = sqlx::query_as(
+            "SELECT id, snoozed_until, snoozed_forever, title, summary, due_override,
+                    scheduled_override
+             FROM groups ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let split = |id| {
+            (
+                id,
+                Some(7),
+                true,
+                Some("T".to_string()),
+                None,
+                Some("2026-01-05".to_string()),
+                Some("2026-01-06".to_string()),
+            )
+        };
+        assert_eq!(
+            groups,
+            [
+                // The split group's summary is dropped; others' are kept.
+                split(1),
+                (2, None, false, None, Some("Kept".into()), None, None),
+                // Left for the next regroup.
+                (3, None, false, Some("Gone".into()), None, None, None),
+                split(4),
+            ]
+        );
+        // Links within a context are kept, in each context they're in.
+        let links: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT context_id, a, b FROM manual_links ORDER BY context_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            links,
+            [
+                ("c".into(), "u1".into(), "u2".into()),
+                ("d".into(), "u1".into(), "u3".into())
+            ]
         );
     }
 

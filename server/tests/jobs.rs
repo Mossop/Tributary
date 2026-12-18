@@ -473,14 +473,40 @@ async fn jobs_hide_only_their_contexts_items() {
     let app = start().await;
     app.add_context("other").await;
     app.add_source("a", "default").await;
+    app.add_source("b", "other").await;
     app.add_source("jobs", "other").await;
-    app.source("a")
-        .set_items(vec![item_with("bug", vec![bugzilla(1)])]);
+    // The same item in both contexts, and items there that would be grouped
+    // with it if items were grouped across contexts.
+    app.source("a").set_items(vec![
+        item_with("bug", vec![bugzilla(1)]),
+        item_with("patch", vec![phab(2)]),
+    ]);
+    app.source("b").set_items(vec![
+        item_with("bug", vec![bugzilla(1)]),
+        item_with("task", vec![phab(2), bugzilla(1)]),
+    ]);
     app.source("jobs")
         .set_jobs(vec![job("ci", JobStatus::InProgress, 1)]);
     app.refresh("default").await;
     app.refresh("other").await;
-    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/bug"]);
+    assert_eq!(
+        app.ids("/api/contexts/default/items").await,
+        ["a/bug", "a/patch"]
+    );
+    assert!(app.ids("/api/contexts/other/items").await.is_empty());
+
+    // Nor does a job in the first context hide the second's.
+    app.source("jobs").set_jobs(Vec::new());
+    app.source("a")
+        .set_jobs(vec![job("ci", JobStatus::InProgress, 1)]);
+    app.refresh("default").await;
+    app.refresh("other").await;
+    assert_eq!(app.ids("/api/contexts/default/items").await, ["a/patch"]);
+    assert_eq!(
+        app.ids("/api/contexts/other/items").await.len(),
+        2,
+        "both of the other context's items are listed"
+    );
 }
 
 #[tokio::test]

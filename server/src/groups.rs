@@ -4,7 +4,10 @@
 //! the user's state (snooze, due and scheduled overrides) is kept for the
 //! group.
 //!
-//! Groups are stored, with their members by URL, and reassigned by
+//! Items are only grouped within a context, so a group and its state belong
+//! to one context, and an item listed in two contexts is in a group in each.
+//!
+//! Groups are stored, with their members by context and URL, and reassigned by
 //! [`regroup`] whenever the stored items change, keeping existing groups
 //! where they can.
 //!
@@ -200,67 +203,104 @@ impl From<StateRow> for GroupState {
     }
 }
 
-/// Groups every stored item again (items are identified by URL, so the
-/// copies several sources yield are one item) and stores the groups, keeping
-/// existing ones where they can (see `assign`). Groups left with no items
-/// are deleted along with their state.
+/// Groups every stored item again, within each context (an item's context is
+/// its source's), and stores the groups, keeping existing ones where they
+/// can (see `assign`). Items are identified by URL, so the copies several
+/// sources of a context yield are one item, while copies in two contexts
+/// are two, in groups of their own. Groups left with no items are deleted
+/// along with their state.
+///
+/// An item that has left one context for another (its source moved) takes
+/// along the state of the group it was in, as if that group had merged into
+/// its new one.
 pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT url, refs FROM items ORDER BY url")
-        .fetch_all(&mut *conn)
-        .await?;
-    // Every copy's references count.
-    let mut urls: Vec<&str> = Vec::new();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT s.context_id, i.url, i.refs
+         FROM items i JOIN sources s ON s.id = i.source_id
+         ORDER BY s.context_id, i.url",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Each item by context and URL. Every copy's references count, as keys
+    // naming the context so items in different contexts never share one.
+    let mut items: Vec<(&str, &str)> = Vec::new();
     let mut keys: Vec<Vec<String>> = Vec::new();
-    for (url, refs) in &rows {
-        if urls.last() != Some(&url.as_str()) {
-            urls.push(url);
+    for (context, url, refs) in &rows {
+        if items.last() != Some(&(context.as_str(), url.as_str())) {
+            items.push((context, url));
             keys.push(Vec::new());
         }
         let references: Vec<Reference> = serde_json::from_str(refs).unwrap_or_default();
-        keys.last_mut()
-            .expect("pushed above")
-            .extend(references.iter().map(|r| format!("{}:{}", r.source, r.id)));
+        keys.last_mut().expect("pushed above").extend(
+            references
+                .iter()
+                .map(|r| format!("{context}\n{}:{}", r.source, r.id)),
+        );
     }
 
     // Items grouped by hand are connected as if they shared a reference.
     sqlx::query(
         "DELETE FROM manual_links
-         WHERE a NOT IN (SELECT url FROM items) OR b NOT IN (SELECT url FROM items)",
+         WHERE NOT EXISTS (
+                   SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id
+                   WHERE s.context_id = manual_links.context_id AND i.url = manual_links.a)
+            OR NOT EXISTS (
+                   SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id
+                   WHERE s.context_id = manual_links.context_id AND i.url = manual_links.b)",
     )
     .execute(&mut *conn)
     .await?;
-    let links: Vec<(String, String)> = sqlx::query_as("SELECT a, b FROM manual_links")
-        .fetch_all(&mut *conn)
-        .await?;
-    let indexes: HashMap<&str, usize> = urls.iter().enumerate().map(|(i, url)| (*url, i)).collect();
-    for (a, b) in &links {
-        let key = format!("manual:{a} {b}");
+    let links: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT context_id, a, b FROM manual_links")
+            .fetch_all(&mut *conn)
+            .await?;
+    let indexes: HashMap<(&str, &str), usize> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (*item, i))
+        .collect();
+    for (context, a, b) in &links {
+        let key = format!("{context}\nmanual:{a} {b}");
         for url in [a, b] {
-            if let Some(&index) = indexes.get(url.as_str()) {
+            if let Some(&index) = indexes.get(&(context.as_str(), url.as_str())) {
                 keys[index].push(key.clone());
             }
         }
     }
 
-    let groups: Vec<Vec<&str>> = connect(&keys)
-        .into_iter()
-        .map(|group| group.into_iter().map(|index| urls[index]).collect())
-        .collect();
+    // Items are sorted by context, so each context's groups are together.
+    let groups: Vec<Vec<usize>> = connect(&keys);
 
     // Members' marks go with them to their new groups.
-    let rows: Vec<(String, i64, bool, bool)> = sqlx::query_as(
-        "SELECT url, group_id, due_overridden, scheduled_overridden FROM group_members",
+    let rows: Vec<(String, String, i64, bool, bool)> = sqlx::query_as(
+        "SELECT context_id, url, group_id, due_overridden, scheduled_overridden
+         FROM group_members",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let members: HashMap<String, i64> = rows
+    // Which context each stored group is in.
+    let contexts: HashMap<i64, &str> = rows
         .iter()
-        .map(|(url, id, _, _)| (url.clone(), *id))
+        .map(|(context, _, id, _, _)| (*id, context.as_str()))
         .collect();
-    let marks: HashMap<String, (bool, bool)> = rows
-        .into_iter()
-        .map(|(url, _, due, scheduled)| (url, (due, scheduled)))
-        .collect();
+    let mut members: HashMap<(&str, &str), (i64, bool, bool)> = HashMap::new();
+    // Members of items no longer in their context, by URL, which an item
+    // newly in another context takes the group and marks of.
+    let mut left: HashMap<&str, (i64, bool, bool)> = HashMap::new();
+    for (context, url, id, due, scheduled) in &rows {
+        let member = (*id, *due, *scheduled);
+        if indexes.contains_key(&(context.as_str(), url.as_str())) {
+            members.insert((context, url), member);
+        } else {
+            left.entry(url).or_insert(member);
+        }
+    }
+    let member = |(context, url): (&str, &str)| {
+        members
+            .get(&(context, url))
+            .or_else(|| left.get(url))
+            .copied()
+    };
     let states: HashMap<i64, GroupState> = sqlx::query_as::<_, StateRow>(
         "SELECT id, snoozed_until, snoozed_forever, due_override, scheduled_override, title
          FROM groups",
@@ -271,48 +311,70 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     .map(|row| (row.id, row.into()))
     .collect();
 
-    let mut assigned: Vec<(&str, i64, bool, bool)> = Vec::new();
-    for (urls, assignment) in groups.iter().zip(assign(&groups, &members)) {
-        let id = match assignment {
-            Assigned::Kept(id) => id,
-            Assigned::New(previous) => {
-                let from = previous;
-                let previous: Vec<&GroupState> =
-                    from.iter().filter_map(|id| states.get(id)).collect();
-                let state = GroupState::merge(&previous, now);
-                if state.due_override.is_some() || state.scheduled_override.is_some() {
-                    info!(from = ?from, item = urls[0], due_override = ?state.due_override,
-                        scheduled_override = ?state.scheduled_override,
-                        "new group takes dates from the groups its items were in");
+    let mut assigned: Vec<(&str, &str, i64, bool, bool)> = Vec::new();
+    for context_groups in groups.chunk_by(|a, b| items[a[0]].0 == items[b[0]].0) {
+        let context = items[context_groups[0][0]].0;
+        let urls: Vec<Vec<&str>> = context_groups
+            .iter()
+            .map(|group| group.iter().map(|&index| items[index].1).collect())
+            .collect();
+        let previous: HashMap<String, i64> = context_groups
+            .iter()
+            .flatten()
+            .filter_map(|&index| Some((items[index].1.to_string(), member(items[index])?.0)))
+            .collect();
+        for (group, assignment) in context_groups.iter().zip(assign(&urls, &previous)) {
+            let assignment = match assignment {
+                // Only a group in this context can be kept: another's state
+                // is copied.
+                Assigned::Kept(id) if contexts.get(&id) != Some(&context) => {
+                    Assigned::New(vec![id])
                 }
-                let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
-                sqlx::query_scalar(
-                    "INSERT INTO groups
-                         (snoozed_until, snoozed_forever, due_override, scheduled_override,
-                          title)
-                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
-                )
-                .bind(ms(state.snoozed_until))
-                .bind(state.snoozed_forever)
-                .bind(state.due_override)
-                .bind(state.scheduled_override)
-                .bind(state.title)
-                .fetch_one(&mut *conn)
-                .await?
-            }
-        };
-        assigned.extend(urls.iter().map(|url| {
-            let (due, scheduled) = marks.get(*url).copied().unwrap_or_default();
-            (*url, id, due, scheduled)
-        }));
+                assignment => assignment,
+            };
+            let id = match assignment {
+                Assigned::Kept(id) => id,
+                Assigned::New(from) => {
+                    let previous: Vec<&GroupState> =
+                        from.iter().filter_map(|id| states.get(id)).collect();
+                    let state = GroupState::merge(&previous, now);
+                    let item = items[group[0]].1;
+                    if state.due_override.is_some() || state.scheduled_override.is_some() {
+                        info!(from = ?from, item, due_override = ?state.due_override,
+                            scheduled_override = ?state.scheduled_override,
+                            "new group takes dates from the groups its items were in");
+                    }
+                    let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
+                    sqlx::query_scalar(
+                        "INSERT INTO groups
+                             (snoozed_until, snoozed_forever, due_override, scheduled_override,
+                              title)
+                         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                    )
+                    .bind(ms(state.snoozed_until))
+                    .bind(state.snoozed_forever)
+                    .bind(state.due_override)
+                    .bind(state.scheduled_override)
+                    .bind(state.title)
+                    .fetch_one(&mut *conn)
+                    .await?
+                }
+            };
+            assigned.extend(group.iter().map(|&index| {
+                let (_, due, scheduled) = member(items[index]).unwrap_or_default();
+                (context, items[index].1, id, due, scheduled)
+            }));
+        }
     }
 
     sqlx::query("DELETE FROM group_members")
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "INSERT INTO group_members (url, group_id, due_overridden, scheduled_overridden)
-         SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?1)",
+        "INSERT INTO group_members
+             (context_id, url, group_id, due_overridden, scheduled_overridden)
+         SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4
+         FROM json_each(?1)",
     )
     .bind(serde_json::to_string(&assigned).expect("members serialize"))
     .execute(&mut *conn)
@@ -347,26 +409,28 @@ async fn clear_unused_marks(conn: &mut SqliteConnection) -> sqlx::Result<()> {
 /// to every item of the other, then regroups. The merged group is new, with
 /// their state combined, except that it's scheduled as `group` was: an item
 /// dragged onto another joins it where it is, today or not. It keeps
-/// `group`'s title if it has one.
+/// `group`'s title if it has one. Groups in different contexts can't be
+/// joined (see [`context`]): nothing is linked.
 pub async fn join(
     conn: &mut SqliteConnection,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let (url, scheduled, title): (String, Option<NaiveDate>, Option<String>) = sqlx::query_as(
-        "SELECT m.url, g.scheduled_override, g.title
-         FROM group_members m JOIN groups g ON g.id = m.group_id
-         WHERE m.group_id = ?1 LIMIT 1",
-    )
-    .bind(group)
-    .fetch_one(&mut *conn)
-    .await?;
+    let (context, url, scheduled, title): (String, String, Option<NaiveDate>, Option<String>) =
+        sqlx::query_as(
+            "SELECT m.context_id, m.url, g.scheduled_override, g.title
+             FROM group_members m JOIN groups g ON g.id = m.group_id
+             WHERE m.group_id = ?1 LIMIT 1",
+        )
+        .bind(group)
+        .fetch_one(&mut *conn)
+        .await?;
     sqlx::query(
-        "INSERT OR IGNORE INTO manual_links (a, b)
-         SELECT MIN(x.url, y.url), MAX(x.url, y.url)
+        "INSERT OR IGNORE INTO manual_links (context_id, a, b)
+         SELECT x.context_id, MIN(x.url, y.url), MAX(x.url, y.url)
          FROM group_members x, group_members y
-         WHERE x.group_id = ?1 AND y.group_id = ?2",
+         WHERE x.group_id = ?1 AND y.group_id = ?2 AND x.context_id = y.context_id",
     )
     .bind(group)
     .bind(other)
@@ -374,9 +438,10 @@ pub async fn join(
     .await?;
     regroup(conn, now).await?;
     sqlx::query(
-        "UPDATE groups SET scheduled_override = ?2, title = COALESCE(?3, title)
-         WHERE id = (SELECT group_id FROM group_members WHERE url = ?1)",
+        "UPDATE groups SET scheduled_override = ?3, title = COALESCE(?4, title)
+         WHERE id = (SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2)",
     )
+    .bind(context)
     .bind(url)
     .bind(scheduled)
     .bind(title)
@@ -385,14 +450,25 @@ pub async fn join(
     clear_unused_marks(conn).await
 }
 
-/// Removes the links grouping an item by hand, then regroups. It stays in
-/// its group if it shares references with the rest.
+/// The context a group is in, or None if there is no such group or it has
+/// no members.
+pub async fn context(conn: &mut SqliteConnection, group: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT context_id FROM group_members WHERE group_id = ?1 LIMIT 1")
+        .bind(group)
+        .fetch_optional(conn)
+        .await
+}
+
+/// Removes the links grouping an item (by URL, in `context`) by hand, then
+/// regroups. It stays in its group if it shares references with the rest.
 pub async fn ungroup(
     conn: &mut SqliteConnection,
+    context: &str,
     url: &str,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM manual_links WHERE a = ?1 OR b = ?1")
+    sqlx::query("DELETE FROM manual_links WHERE context_id = ?1 AND (a = ?2 OR b = ?2)")
+        .bind(context)
         .bind(url)
         .execute(&mut *conn)
         .await?;

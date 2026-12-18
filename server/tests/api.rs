@@ -204,6 +204,132 @@ async fn items_are_grouped_by_hand() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// `work`'s source `a` and `home`'s source `h` both list the same item.
+async fn same_item_in_two_contexts() -> TestApp {
+    let app = setup().await;
+    app.add_context("home").await;
+    app.add_source("h", "home").await;
+    app.source("a").set_items(vec![item("bug", 1, None)]);
+    app.source("h").set_items(vec![item("bug", 1, None)]);
+    app.refresh("work").await;
+    app.refresh("home").await;
+    app
+}
+
+#[tokio::test]
+async fn an_item_in_two_contexts_has_a_group_in_each() {
+    let app = same_item_in_two_contexts().await;
+    let (work, home) = (
+        app.group(&app.id("a"), "bug").await,
+        app.group(&app.id("h"), "bug").await,
+    );
+    assert!(work != home);
+
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{work}/snooze"),
+            Some(json!({ "until": null })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{home}/title"),
+            Some(json!({ "title": "At home" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{home}/due"),
+            Some(json!({ "due": "2026-01-20" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    assert!(app.ids("/api/contexts/work/items").await.is_empty());
+    assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/bug"]);
+    let snoozed = app.get("/api/contexts/work/snoozed").await;
+    assert!(snoozed[0]["title"].is_null());
+    assert!(snoozed[0]["due"].is_null());
+    assert_eq!(app.due_override(work).await, None);
+
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[0]["id"], home);
+    assert_eq!(groups[0]["title"], "At home");
+    assert_eq!(groups[0]["due"], "2026-01-20");
+    assert_eq!(groups[0]["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn items_in_different_contexts_arent_grouped() {
+    let app = setup().await;
+    app.add_context("home").await;
+    app.add_source("h", "home").await;
+    let bug = |id: &str| tributary::sources::SourceItem {
+        references: vec![references::bugzilla(1)],
+        ..item(id, 1, None)
+    };
+    app.source("a").set_items(vec![bug("patch")]);
+    app.source("b").set_items(vec![bug("review")]);
+    app.source("h").set_items(vec![bug("task")]);
+    app.refresh("work").await;
+    app.refresh("home").await;
+    let (patch, review, task) = (
+        app.group(&app.id("a"), "patch").await,
+        app.group(&app.id("b"), "review").await,
+        app.group(&app.id("h"), "task").await,
+    );
+    assert_eq!(patch, review);
+    assert!(task != patch);
+
+    // Nor can they be grouped by hand.
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{patch}/join"),
+            Some(json!({ "group": task })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "groups in different contexts can't be joined"
+    );
+    assert!(app.group(&app.id("h"), "task").await != app.group(&app.id("a"), "patch").await);
+}
+
+#[tokio::test]
+async fn moved_sources_items_take_their_groups_state() {
+    let app = same_item_in_two_contexts().await;
+    app.source("b").set_items(vec![item("other", 1, None)]);
+    app.refresh("work").await;
+    let other = app.group(&app.id("b"), "other").await;
+    app.request(
+        Method::PUT,
+        &format!("/api/groups/{other}/snooze"),
+        Some(json!({ "until": null })),
+    )
+    .await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/sources/{}", app.id("b")),
+            Some(json!({ "name": "Source b", "context": "home", "config": { "key": "b" } })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["a/bug"]);
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["h/bug"]);
+    // Still snoozed, in a group in its new context.
+    assert_eq!(app.ids("/api/contexts/home/snoozed").await, ["b/other"]);
+}
+
 #[tokio::test]
 async fn unknown_context_and_source_are_not_found() {
     let app = setup().await;
