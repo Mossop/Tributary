@@ -88,8 +88,8 @@ depends = ["watch:demo-server", "watch:frontend", "demo:seed", "dev:ollama"]
 
 [tasks."demo:server"]
 description = "Run the API server on :8081 against the demo database"
-# A config file that doesn't exist, so tributary.toml isn't read.
-run = "cargo run --manifest-path server/Cargo.toml -- --config data/demo/none.toml"
+# An empty config file, so tributary.toml isn't read.
+run = "cargo run --manifest-path server/Cargo.toml -- --config /dev/null"
 # Group summaries come from `dev:ollama`.
 env = { TRIBUTARY_SERVER__DATABASE = "data/demo/tributary.sqlite", TRIBUTARY_SERVER__LISTEN = "127.0.0.1:8081", TRIBUTARY_SERVER__STATIC_DIR = "", TRIBUTARY_SUMMARIES__URL = "http://127.0.0.1:11434/v1", TRIBUTARY_SUMMARIES__MODEL = "llama3.2:3b" }
 # For `mise watch`. A restart keeps the demo database. `outputs = []` stops

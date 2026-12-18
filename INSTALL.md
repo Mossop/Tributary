@@ -32,11 +32,11 @@ gear button).
 - The database is kept in the `/data` volume. It holds everything set up in
   the dashboard (contexts, accounts, sources and the state of your items),
   so keep it.
-- The config file at `/config/tributary.toml` is optional; leave that mount
-  out to run with the defaults, or set values with `-e TRIBUTARY_…`
-  environment variables instead (see [Configuration](#configuration)). The
-  image already sets the database path and the frontend directory, so don't
-  set `database` or `static_dir`.
+- The config file at `/config/tributary.toml` (the image's working
+  directory) is optional; leave that mount out to run with the defaults, or
+  set values with `-e TRIBUTARY_…` environment variables instead (see
+  [Configuration](#configuration)). The image already sets the database
+  path and the frontend directory, so don't set `database` or `static_dir`.
 - The server listens on port 8080 on every interface in the container (the
   image sets `listen` to `0.0.0.0:8080`), and the command above publishes
   it on the host's loopback only, so only the host itself can reach it.
@@ -73,8 +73,10 @@ should pass them on rather than replace them.
 
 Only server settings live in configuration; contexts, accounts and sources
 are stored in the database and managed on the settings page. The config
-file is optional. It's `tributary.toml` in the current directory unless
-`--config` (`-c`) names another, and
+file is `tributary.toml` in the current directory, which is optional, unless
+`--config` (`-c`) names another, which must exist: the server won't start
+without it. Either is read from exactly that path, not looked for in
+parent directories.
 [`tributary.example.toml`](tributary.example.toml) is a starting point. Any
 value can be set or overridden with an environment variable prefixed
 `TRIBUTARY_`, with `__` between nested keys, e.g.
@@ -88,7 +90,7 @@ static_dir = "frontend/dist"        # empty to serve only the API
 public_url = "https://dash.example"  # where the dashboard is reached; see Google accounts
 timezone = "Europe/London"      # IANA time zone for dates; UTC when unset
 
-[polling]                       # all optional
+[polling]                       # all optional; the first three at least "10s"
 active = "5m"                   # while the dashboard is in use
 events_active = "30s"           # the same, for Google Calendar sources
 idle = "30m"                    # while it is idle (Google Calendar too)

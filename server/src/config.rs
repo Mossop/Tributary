@@ -165,15 +165,56 @@ impl Default for ServerConfig {
     }
 }
 
+/// The config file read when none is given, if it exists.
+const DEFAULT_PATH: &str = "tributary.toml";
+
+/// The shortest `active`, `events_active` or `idle` interval allowed, so a
+/// mistake can't make every source fetch in a tight loop.
+const MIN_POLLING_INTERVAL: Duration = Duration::from_secs(10);
+
+impl PollingConfig {
+    fn check(&self) -> anyhow::Result<()> {
+        let format = humantime_serde::re::humantime::format_duration;
+        for (key, value) in [
+            ("active", self.active),
+            ("events_active", self.events_active),
+            ("idle", self.idle),
+        ] {
+            anyhow::ensure!(
+                value >= MIN_POLLING_INTERVAL,
+                "polling.{key} is {}, but must be at least {}",
+                format(value),
+                format(MIN_POLLING_INTERVAL)
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Config {
-    /// Loads configuration from a TOML file, if it exists, plus environment
-    /// overrides.
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
-        Figment::new()
-            .merge(Toml::file(path))
+    /// Loads configuration from the TOML file at `path`, which must exist,
+    /// or else from `tributary.toml` in the current directory if it exists,
+    /// plus environment overrides. Polling intervals are checked here rather
+    /// than in `from_toml`, as tests poll much more often.
+    pub fn load(path: Option<&Path>) -> anyhow::Result<Self> {
+        let path = match path {
+            Some(path) => Some(path),
+            None => Some(Path::new(DEFAULT_PATH)).filter(|path| path.is_file()),
+        };
+        let mut figment = Figment::new();
+        if let Some(path) = path {
+            // `Toml::file` would also look in the parent directories.
+            figment = figment.merge(Toml::file_exact(path));
+        }
+        let config: Self = figment
             .merge(Env::prefixed("TRIBUTARY_").split("__"))
             .extract()
-            .with_context(|| format!("failed to load config from {}", path.display()))
+            .with_context(|| match path {
+                Some(path) => format!("failed to load config from {}", path.display()),
+                None => "failed to load config".to_string(),
+            })?;
+        config.polling.check()?;
+        Ok(config)
     }
 
     /// Parses configuration from a TOML string (no environment overrides).
@@ -250,6 +291,54 @@ mod tests {
         let summaries = config.summaries.unwrap();
         assert_eq!(summaries.url, "http://localhost:11434/v1");
         assert_eq!(summaries.model, "llama3.2:3b");
+    }
+
+    #[test]
+    fn a_given_file_must_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.toml");
+        let error = Config::load(Some(&path)).unwrap_err();
+        assert!(error.to_string().contains(&*path.to_string_lossy()));
+    }
+
+    #[test]
+    fn the_default_file_is_optional() {
+        // Tests run in the crate's directory, which has no tributary.toml.
+        assert!(!Path::new(DEFAULT_PATH).exists());
+        Config::load(None).unwrap();
+    }
+
+    #[test]
+    fn an_empty_file_is_accepted() {
+        Config::load(Some(Path::new("/dev/null"))).unwrap();
+    }
+
+    #[test]
+    fn a_relative_path_is_not_looked_for_in_parent_directories() {
+        // Tests run in the crate's directory, whose parent has a mise.toml.
+        assert!(!Path::new("mise.toml").exists());
+        assert!(Path::new("../mise.toml").is_file());
+        assert!(Config::load(Some(Path::new("mise.toml"))).is_err());
+    }
+
+    #[test]
+    fn polling_intervals_have_a_minimum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tributary.toml");
+        for key in ["active", "events_active", "idle"] {
+            std::fs::write(&path, format!("[polling]\n{key} = \"9s\"\n")).unwrap();
+            let error = Config::load(Some(&path)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("polling.{key} is 9s, but must be at least 10s")
+            );
+
+            std::fs::write(&path, format!("[polling]\n{key} = \"10s\"\n")).unwrap();
+            Config::load(Some(&path)).unwrap();
+        }
+
+        std::fs::write(&path, "[polling]\nactive_timeout = \"0s\"\n").unwrap();
+        Config::load(Some(&path)).unwrap();
     }
 
     #[test]

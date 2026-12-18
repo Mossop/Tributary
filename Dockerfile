@@ -42,4 +42,8 @@ ENV TRIBUTARY_SERVER__LISTEN=0.0.0.0:8080 \
     TRIBUTARY_SERVER__DATABASE=/data/tributary.sqlite
 VOLUME /data
 EXPOSE 8080
-ENTRYPOINT ["tributary", "--config", "/config/tributary.toml"]
+# The config file is optional, and only the default tributary.toml in the
+# working directory may be missing, so it's read from there rather than with
+# --config.
+WORKDIR /config
+ENTRYPOINT ["tributary"]

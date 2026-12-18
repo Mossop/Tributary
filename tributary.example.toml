@@ -15,7 +15,7 @@ static_dir = "frontend/dist"
 # from, and the times Slack prints for to-dos. UTC when unset.
 # timezone = "Europe/London"
 
-# How often every source is checked for new items.
+# How often every source is checked for new items. At least "10s".
 [polling]
 active = "5m"
 idle = "30m"

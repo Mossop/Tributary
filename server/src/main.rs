@@ -12,9 +12,10 @@ use tributary::{Workspace, api, db};
 #[derive(Parser)]
 #[command(about = "Tributary: a unified task dashboard server")]
 struct Args {
-    /// Path to the configuration file.
-    #[arg(long, short, default_value = "tributary.toml")]
-    config: PathBuf,
+    /// Path to the configuration file, which must exist. Without it,
+    /// tributary.toml in the current directory is read if there is one.
+    #[arg(long, short)]
+    config: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -26,7 +27,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    let config = Config::load(&args.config)?;
+    let config = Config::load(args.config.as_deref())?;
     let pool = db::connect(&config.server.database)
         .await
         .with_context(|| format!("failed to open {}", config.server.database.display()))?;
