@@ -168,7 +168,14 @@ tests can replace them.
 CI (`.github/workflows/ci.yml`) runs `mise run lint` and `mise run test` on
 every push and pull request. On pushes to `main` a third job builds the
 Docker image alongside them, and once all three pass the image is pushed as
-`ghcr.io/<owner>/<repo>:latest` and `ghcr.io/<owner>/<repo>:dev`.
+`ghcr.io/<owner>/<repo>:latest` and `ghcr.io/<owner>/<repo>:dev`. Images
+are pushed one run at a time, and only by the run for `main`'s latest
+commit, so an older run that finishes late, or is run again, doesn't
+replace a newer image.
+
+Jobs get a token that can only read the repository, except the one that
+pushes the image, and actions are pinned to a commit with their version in
+a comment: update both together.
 
 The `Dockerfile` builds the frontend, then the server, then copies both
 into a slim Debian image. The server's dependencies are built with
