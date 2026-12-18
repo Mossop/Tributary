@@ -350,6 +350,10 @@ pub struct SourceJob {
     pub name: String,
     /// Where to view the job.
     pub url: String,
+    /// A URL, or `symbol:<name>` for a Material Symbol, for the kind of job.
+    /// When absent the source's icon is used.
+    #[serde(default)]
+    pub icon: Option<String>,
     pub status: JobStatus,
     pub started: DateTime<Utc>,
     /// When it ended, if the source knows. When it doesn't, the dashboard

@@ -263,6 +263,7 @@ async fn builds_jobs_from_recent_pushes() {
             revision("try")
         )
     );
+    assert_eq!(job.icon.as_deref(), Some("symbol:experiment"));
     assert_eq!(job.status, JobStatus::Complete);
     assert_eq!(job.started, pushed());
     assert_eq!(job.finished, None);

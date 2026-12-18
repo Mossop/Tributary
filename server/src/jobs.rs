@@ -54,6 +54,7 @@ struct JobRow {
     job_id: String,
     name: String,
     url: String,
+    icon: Option<String>,
     status: String,
     started: i64,
     finished: Option<i64>,
@@ -131,11 +132,12 @@ pub async fn replace_jobs(
         sqlx::query(
             r#"
             INSERT INTO jobs
-                (source_id, job_id, name, url, status, started, finished, refs, snoozed_status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                (source_id, job_id, name, url, icon, status, started, finished, refs, snoozed_status)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT (source_id, job_id) DO UPDATE SET
                 name = excluded.name,
                 url = excluded.url,
+                icon = excluded.icon,
                 status = excluded.status,
                 started = excluded.started,
                 finished = excluded.finished,
@@ -147,6 +149,7 @@ pub async fn replace_jobs(
         .bind(&job.id)
         .bind(&job.name)
         .bind(&job.url)
+        .bind(&job.icon)
         .bind(job.status.as_str())
         .bind(to_ms(job.started))
         .bind(finished)
@@ -227,7 +230,7 @@ pub async fn list_jobs(
     let ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<JobRow> = sqlx::query_as(
         r#"
-        SELECT source_id, job_id, name, url, status, started, finished, refs, snoozed_until,
+        SELECT source_id, job_id, name, url, icon, status, started, finished, refs, snoozed_until,
                snoozed_status
         FROM jobs
         WHERE source_id IN (SELECT value FROM json_each(?1))
@@ -244,6 +247,7 @@ pub async fn list_jobs(
             id: row.job_id.clone(),
             name: row.name.clone(),
             url: row.url.clone(),
+            icon: row.icon.clone(),
             status: JobStatus::parse(&row.status).unwrap_or(JobStatus::Complete),
             started: from_ms(row.started),
             finished: row.finished.map(from_ms),
@@ -311,6 +315,7 @@ mod tests {
             id: id.to_string(),
             name: format!("Job {id}"),
             url: format!("https://ci.example/{id}"),
+            icon: None,
             status,
             started: time(0),
             finished: finished.map(time),

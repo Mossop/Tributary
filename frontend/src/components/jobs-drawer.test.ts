@@ -129,6 +129,16 @@ describe("jobs-drawer", () => {
     );
   });
 
+  it("shows the job's own icon over its source's", async () => {
+    let card = await render([makeJob({ icon: "symbol:experiment" })]);
+    let [row] = rows(card);
+    expect(row.querySelector("wa-icon.icon")!.getAttribute("name")).toBe(
+      "experiment",
+    );
+    // In its colour.
+    expect(row.getAttribute("style")).toBe("--job-icon: var(--job-experiment)");
+  });
+
   it("shows its references as badges, or a Links menu past three", async () => {
     let card = await render([
       makeJob({ id: "a", references: [reference("1"), reference("2")] }),

@@ -86,6 +86,7 @@ export function makeJob(fields: Partial<Job> = {}): Job {
     id: "j1",
     name: "Bug 1234567 - Fix the thing",
     url: "https://treeherder.example/jobs?revision=abc",
+    icon: null,
     status: "in_progress",
     started: "2026-01-01T10:00:00Z",
     finished: null,

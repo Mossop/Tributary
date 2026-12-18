@@ -11,6 +11,7 @@ import "@awesome.me/webawesome/dist/components/tooltip/tooltip.js";
 
 import type { Job, JobStatus, Source } from "../api.ts";
 import { absoluteTime, snoozePresets } from "../format.ts";
+import { parseIcon } from "../icons.ts";
 import {
   CONTROL_TOOLTIP_DELAY,
   TEXT_TOOLTIP_DELAY,
@@ -102,7 +103,7 @@ export const statusStyles = css`
 `;
 
 /** A side drawer titled "Waiting on" listing the jobs the user is waiting
- * on: a row each with its source's icon, its name linking to it, its
+ * on: a row each with its own icon or its source's, its name linking to it, its
  * references, buttons to snooze or hide it (or, in the Snoozed view, when
  * it comes back and a button to unsnooze it) and a dot showing its
  * status. */
@@ -148,7 +149,7 @@ export class JobsDrawer extends LitElement {
         min-width: 16px;
         height: 16px;
         font-size: 16px;
-        color: var(--wa-color-text-quiet);
+        color: var(--job-icon, var(--wa-color-text-quiet));
       }
 
       .name {
@@ -309,8 +310,12 @@ export class JobsDrawer extends LitElement {
 
   private renderJob(job: Job, id: string) {
     let status = STATUS_LABELS[job.status];
-    return html`<div class="job">
-      ${renderItemIcon({ icon: null }, this.sources.get(job.source_id), "icon")}
+    // A symbol of a kind of job has a colour (in styles.css).
+    let icon = job.icon ? parseIcon(job.icon) : null;
+    let color =
+      icon && "symbol" in icon ? `--job-icon: var(--job-${icon.symbol})` : "";
+    return html`<div class="job" style=${color}>
+      ${renderItemIcon(job, this.sources.get(job.source_id), "icon")}
       <a
         id="${id}-name"
         class="name"

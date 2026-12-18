@@ -43,6 +43,12 @@
   --kind-review: oklch(56% 0.14 150);
   /* Groups' icon: copper, a brighter take on the logo's brown. */
   --group-icon: oklch(60% 0.13 57);
+  /* Jobs' icons, by symbol, cool to warm along a patch's way: purple try
+     pushes, blue landings, teal merges and amber reviews. */
+  --job-experiment: oklch(56% 0.22 305);
+  --job-flight_takeoff: oklch(55% 0.14 250);
+  --job-flight_land: oklch(55% 0.11 200);
+  --job-visibility: oklch(62% 0.14 75);
 }
 
 .wa-dark {
@@ -51,6 +57,10 @@
   --kind-patch: oklch(77% 0.16 305);
   --kind-review: oklch(77% 0.13 150);
   --group-icon: oklch(76% 0.11 57);
+  --job-experiment: oklch(77% 0.16 305);
+  --job-flight_takeoff: oklch(76% 0.12 250);
+  --job-flight_land: oklch(77% 0.1 200);
+  --job-visibility: oklch(80% 0.13 75);
 }
 
 :root {

@@ -516,11 +516,17 @@ impl PhabricatorSource {
                     .any(|revision| open.contains(&revision));
                 // A job of landed revisions is only of interest while it's on
                 // autoland and not yet merged.
-                let (id, name, status, reporting) = if landed.is_empty() || reopened {
+                let (id, name, icon, status, reporting) = if landed.is_empty() || reopened {
                     if accepted.is_empty() {
                         return Ok(None);
                     }
-                    (job.to_string(), "Landing", status, accepted)
+                    (
+                        job.to_string(),
+                        "Landing",
+                        "symbol:flight_takeoff",
+                        status,
+                        accepted,
+                    )
                 } else {
                     let commit = details.commit_id.as_deref().filter(|_| {
                         lando_status == "LANDED" && details.repository.as_deref() == Some(AUTOLAND)
@@ -536,6 +542,7 @@ impl PhabricatorSource {
                     (
                         format!("merge-{job}"),
                         "Merging",
+                        "symbol:flight_land",
                         JobStatus::InProgress,
                         landed,
                     )
@@ -558,6 +565,7 @@ impl PhabricatorSource {
                     id,
                     name: format!("{name}: {}", revisions[&tip].0.title.summarized),
                     url: format!("{lando}/D{tip}/"),
+                    icon: Some(icon.into()),
                     status,
                     started: details.created_at,
                     finished: (status != JobStatus::InProgress).then_some(details.updated_at),
@@ -984,6 +992,7 @@ async fn mine(
                 id: format!("review-D{}-{started}", revision.id),
                 name: format!("Review: {}", item.title.summarized),
                 url: revision.fields.uri.clone(),
+                icon: Some("symbol:visibility".into()),
                 status,
                 started: timestamp(started),
                 finished,

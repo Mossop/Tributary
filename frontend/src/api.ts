@@ -242,6 +242,8 @@ export interface Job {
   id: string;
   name: string;
   url: string;
+  /** For the kind of job: its source's when null. */
+  icon: string | null;
   status: JobStatus;
   started: string;
   finished: string | null;

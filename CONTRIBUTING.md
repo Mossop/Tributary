@@ -500,8 +500,9 @@ Each `SourceJob` is something the user is waiting on rather than doing,
 such as a CI run or an AI task. It has a stable `id`, a `name`, a `url`
 (where its row links), a `status` (`JobStatus::InProgress`, `Complete`,
 `Failed` or `Cancelled`), when it `started`, and optionally when it
-`finished` and its `references`, what it's about (e.g. the bug or patch
-being tested), without a reference to the job itself. Give `finished`
+`finished`, an `icon` for its kind (a URL or `symbol:<name>`, else its
+source's is shown) and its `references`, what it's about (e.g. the bug or
+patch being tested), without a reference to the job itself. Give `finished`
 when the service says; otherwise the dashboard uses the time it first saw
 the job finished, or its start for a job first seen already finished.
 References aren't resolved as short links or looked up in Drive, but the

@@ -265,6 +265,7 @@ fn job(status: JobStatus) -> SourceJob {
         id: "j".to_string(),
         name: "Job".to_string(),
         url: "https://example.com/jobs/j".to_string(),
+        icon: None,
         status,
         started: common::time(1),
         finished: None,

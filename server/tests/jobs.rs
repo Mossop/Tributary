@@ -19,6 +19,7 @@ fn job(id: &str, status: JobStatus, hours: i64) -> SourceJob {
         id: id.to_string(),
         name: format!("Job {id}"),
         url: format!("https://ci.example/{id}"),
+        icon: None,
         status,
         started: ago(hours),
         finished: None,
@@ -99,6 +100,7 @@ async fn lists_a_contexts_jobs_newest_first() {
     app.source("a").set_jobs(vec![
         SourceJob {
             started,
+            icon: Some("symbol:experiment".into()),
             references: vec![bugzilla(1), google_drive("doc")],
             ..job("newer", JobStatus::InProgress, 0)
         },
@@ -129,6 +131,7 @@ async fn lists_a_contexts_jobs_newest_first() {
             "id": "newer",
             "name": "Job newer",
             "url": "https://ci.example/newer",
+            "icon": "symbol:experiment",
             "status": "in_progress",
             "started": json!(started),
             "finished": null,

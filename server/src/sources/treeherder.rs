@@ -296,6 +296,7 @@ impl TreeherderSource {
             id: push.id.to_string(),
             name,
             url: format!("{SITE_URL}/jobs?repo={REPO}&revision={}", push.revision),
+            icon: Some("symbol:experiment".into()),
             status,
             started: DateTime::from_timestamp(push.push_timestamp, 0).unwrap_or_default(),
             finished: None,
