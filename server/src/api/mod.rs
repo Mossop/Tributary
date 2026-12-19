@@ -54,6 +54,10 @@ pub fn router(workspace: AppState) -> Router {
         .route("/contexts/{context}/agenda", get(items::context_agenda))
         .route("/contexts/{context}/jobs", get(items::context_jobs))
         .route("/contexts/{context}/refresh", post(items::refresh_context))
+        .route(
+            "/contexts/{context}/items/{source}/{item}/group",
+            delete(items::remove_from_group),
+        )
         .route("/source-types", get(settings_api::list_source_types))
         .route(
             "/source-types/{type}/fields/{field}/options",
@@ -92,10 +96,6 @@ pub fn router(workspace: AppState) -> Router {
             put(items::set_title).delete(items::clear_title),
         )
         .route("/groups/{group}/join", post(items::join_groups))
-        .route(
-            "/items/{source}/{item}/group",
-            delete(items::remove_from_group),
-        )
         .route("/items/{source}/{item}/title", put(items::rename_item))
         .route(
             "/items/{source}/{item}/actions/{action}",

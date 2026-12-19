@@ -53,7 +53,7 @@ async fn add_source_with(
             Some(json!({
                 "type": "github",
                 "name": "PRs",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account["id"], "query": query },
                 "default_due": default_due,
             })),
@@ -769,7 +769,7 @@ async fn sources_need_a_github_account() {
             Some(json!({
                 "type": "github",
                 "name": "PRs",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": "missing", "query": "is:pr" },
             })),
         )

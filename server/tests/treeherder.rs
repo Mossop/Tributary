@@ -673,7 +673,7 @@ async fn lists_try_pushes_as_jobs() {
             Some(json!({
                 "type": "try",
                 "name": "Try",
-                "context": "default",
+                "contexts": ["default"],
                 "config": mocks.config(),
             })),
         )

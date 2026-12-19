@@ -415,21 +415,27 @@ impl TestApp {
 
     /// Adds a test source in `context`, returning its id.
     pub async fn add_source(&self, key: &str, context: &str) -> String {
-        self.add_source_of_type("test", key, context).await
+        self.add_source_of_type("test", key, &[context]).await
+    }
+
+    /// Adds a test source in each of `contexts`, returning its id.
+    pub async fn add_shared_source(&self, key: &str, contexts: &[&str]) -> String {
+        self.add_source_of_type("test", key, contexts).await
     }
 
     /// Adds an events-only test source in `context`, returning its id.
     pub async fn add_events_source(&self, key: &str, context: &str) -> String {
-        self.add_source_of_type("test-events", key, context).await
+        self.add_source_of_type("test-events", key, &[context])
+            .await
     }
 
     /// Adds a test source in `context` whose type can edit due and scheduled
     /// dates, returning its id.
     pub async fn add_dates_source(&self, key: &str, context: &str) -> String {
-        self.add_source_of_type("test-dates", key, context).await
+        self.add_source_of_type("test-dates", key, &[context]).await
     }
 
-    async fn add_source_of_type(&self, kind: &str, key: &str, context: &str) -> String {
+    async fn add_source_of_type(&self, kind: &str, key: &str, contexts: &[&str]) -> String {
         let (status, body) = self
             .request(
                 Method::POST,
@@ -437,7 +443,7 @@ impl TestApp {
                 Some(json!({
                     "type": kind,
                     "name": format!("Source {key}"),
-                    "context": context,
+                    "contexts": contexts,
                     "config": { "key": key },
                 })),
             )
@@ -513,14 +519,29 @@ impl TestApp {
             .await
     }
 
-    /// The id of the group of a source's item.
+    /// The id of the group of an item of a source in one context.
     pub async fn group(&self, source_id: &str, item_id: &str) -> i64 {
         sqlx::query_scalar(
             "SELECT m.group_id FROM items i
-             JOIN sources s ON s.id = i.source_id
-             JOIN group_members m ON m.context_id = s.context_id AND m.url = i.url
+             JOIN source_contexts sc ON sc.source_id = i.source_id
+             JOIN group_members m ON m.context_id = sc.context_id AND m.url = i.url
              WHERE i.source_id = ?1 AND i.item_id = ?2",
         )
+        .bind(source_id)
+        .bind(item_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The id of the group in `context` of a source's item.
+    pub async fn group_in(&self, context: &str, source_id: &str, item_id: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT m.group_id FROM items i
+             JOIN group_members m ON m.context_id = ?1 AND m.url = i.url
+             WHERE i.source_id = ?2 AND i.item_id = ?3",
+        )
+        .bind(context)
         .bind(source_id)
         .bind(item_id)
         .fetch_one(&self.pool)

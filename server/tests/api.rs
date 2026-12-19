@@ -43,7 +43,7 @@ async fn lists_sources_with_status() {
     assert_eq!(sources[0]["type"], "test");
     assert_eq!(sources[0]["name"], "Source a");
     assert_eq!(sources[0]["icon"], "symbol:science");
-    assert_eq!(sources[0]["context"], "work");
+    assert_eq!(sources[0]["contexts"], json!(["work"]));
     assert_eq!(sources[0]["status"]["last_error"], "boom");
 
     assert_eq!(sources[1]["id"], app.id("b"));
@@ -185,14 +185,24 @@ async fn items_are_grouped_by_hand() {
     assert_eq!(app.group(&app.id("b"), "thread").await, joined);
 
     // Removing an item splits them again.
+    let ungroup = |context: &str, key: &str, item: &str| {
+        format!("/api/contexts/{context}/items/{}/{item}/group", app.id(key))
+    };
     let (status, _) = app
-        .request(
-            Method::DELETE,
-            &item_path(&app, "b", "thread", "group"),
-            None,
-        )
+        .request(Method::DELETE, &ungroup("work", "b", "thread"), None)
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    // Not in a context the source isn't in, nor one that doesn't exist, nor
+    // for an item or source that doesn't.
+    for path in [
+        ungroup("default", "b", "thread"),
+        ungroup("missing", "b", "thread"),
+        ungroup("work", "b", "missing"),
+        "/api/contexts/work/items/missing/thread/group".to_string(),
+    ] {
+        let (status, _) = app.request(Method::DELETE, &path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
     assert!(app.group(&app.id("b"), "thread").await != app.group(&app.id("a"), "task").await);
 
     let (status, _) = app
@@ -328,7 +338,7 @@ async fn moved_sources_items_take_their_groups_state() {
         .request(
             Method::PUT,
             &format!("/api/sources/{}", app.id("b")),
-            Some(json!({ "name": "Source b", "context": "home", "config": { "key": "b" } })),
+            Some(json!({ "name": "Source b", "contexts": ["home"], "config": { "key": "b" } })),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -337,6 +347,178 @@ async fn moved_sources_items_take_their_groups_state() {
     assert_eq!(app.ids("/api/contexts/home/items").await, ["h/bug"]);
     // Still snoozed, in a group in its new context.
     assert_eq!(app.ids("/api/contexts/home/snoozed").await, ["b/other"]);
+}
+
+/// Puts source `key` in `contexts`, and no others.
+async fn set_contexts(app: &TestApp, key: &str, contexts: &[&str]) {
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/sources/{}", app.id(key)),
+            Some(json!({
+                "name": format!("Source {key}"),
+                "contexts": contexts,
+                "config": { "key": key },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+async fn put_group(app: &TestApp, group: i64, action: &str, body: serde_json::Value) {
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/{action}"),
+            Some(body),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn a_source_in_two_contexts_lists_its_items_in_each() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.add_context("home").await;
+    let s = app.add_shared_source("s", &["work", "home"]).await;
+    app.source("s")
+        .set_items(vec![item("bug", 1, None), item("task", 2, None)]);
+    app.refresh("work").await;
+    assert_eq!(
+        app.ids("/api/contexts/work/items").await,
+        ["s/task", "s/bug"]
+    );
+    assert_eq!(
+        app.ids("/api/contexts/home/items").await,
+        ["s/task", "s/bug"]
+    );
+
+    // Each context's groups have their own state.
+    let (work, home) = (
+        app.group_in("work", &s, "bug").await,
+        app.group_in("home", &s, "bug").await,
+    );
+    assert!(work != home);
+    put_group(&app, work, "snooze", json!({ "until": null })).await;
+    put_group(&app, home, "title", json!({ "title": "At home" })).await;
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["s/task"]);
+    assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["s/bug"]);
+    assert_eq!(
+        app.ids("/api/contexts/home/items").await,
+        ["s/task", "s/bug"]
+    );
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups[1]["title"], "At home");
+    assert!(app.get("/api/contexts/work/snoozed").await[0]["title"].is_null());
+
+    // Grouping by hand is per context too.
+    let task = app.group_in("home", &s, "task").await;
+    let (status, _) = app
+        .request(
+            Method::POST,
+            &format!("/api/groups/{home}/join"),
+            Some(json!({ "group": task })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["s/task"]);
+    let (status, _) = app
+        .request(
+            Method::DELETE,
+            &format!("/api/contexts/work/items/{s}/task/group"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        app.group_in("home", &s, "task").await,
+        app.group_in("home", &s, "bug").await
+    );
+    let (status, _) = app
+        .request(
+            Method::DELETE,
+            &format!("/api/contexts/home/items/{s}/task/group"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(app.group_in("home", &s, "task").await != app.group_in("home", &s, "bug").await);
+}
+
+#[tokio::test]
+async fn a_source_added_to_another_context_starts_afresh_there() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.add_context("home").await;
+    let a = app.add_source("a", "work").await;
+    let h = app.add_source("h", "home").await;
+    let referring = |id: &str| tributary::sources::SourceItem {
+        references: vec![references::bugzilla(1)],
+        ..item(id, 1, None)
+    };
+    app.source("a").set_items(vec![referring("patch")]);
+    app.source("h").set_items(vec![referring("task")]);
+    app.refresh("work").await;
+    app.refresh("home").await;
+    let work = app.group(&a, "patch").await;
+    put_group(&app, work, "snooze", json!({ "until": null })).await;
+    put_group(&app, work, "title", json!({ "title": "Patch" })).await;
+    let home = app.group(&h, "task").await;
+    put_group(&app, home, "snooze", json!({ "until": null })).await;
+
+    set_contexts(&app, "a", &["work", "home"]).await;
+    // Untouched where it was.
+    assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/patch"]);
+    assert_eq!(
+        app.get("/api/contexts/work/snoozed").await[0]["title"],
+        "Patch"
+    );
+    // Its item joins the snoozed group there, waking it, and brings no
+    // state of its own.
+    assert!(app.ids("/api/contexts/home/snoozed").await.is_empty());
+    let groups = app.get("/api/contexts/home/items").await;
+    assert_eq!(groups.as_array().unwrap().len(), 1);
+    assert_eq!(groups[0]["id"], home);
+    assert!(groups[0]["title"].is_null());
+    assert_eq!(app.group_in("home", &a, "patch").await, home);
+}
+
+#[tokio::test]
+async fn a_source_leaving_one_of_its_contexts_drops_only_that_ones_state() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.add_context("home").await;
+    let s = app.add_shared_source("s", &["work", "home"]).await;
+    app.source("s").set_items(vec![item("bug", 1, None)]);
+    app.refresh("work").await;
+    let (work, home) = (
+        app.group_in("work", &s, "bug").await,
+        app.group_in("home", &s, "bug").await,
+    );
+    put_group(&app, work, "title", json!({ "title": "At work" })).await;
+    put_group(&app, home, "snooze", json!({ "until": null })).await;
+    put_group(&app, home, "title", json!({ "title": "At home" })).await;
+
+    set_contexts(&app, "s", &["home"]).await;
+    assert!(app.ids("/api/contexts/work/items").await.is_empty());
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
+    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    assert_eq!(snoozed[0]["id"], home);
+    assert_eq!(snoozed[0]["title"], "At home");
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{work}/title"),
+            Some(json!({ "title": "Gone" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Back in work, it starts afresh.
+    set_contexts(&app, "s", &["work", "home"]).await;
+    let groups = app.get("/api/contexts/work/items").await;
+    assert!(groups[0]["title"].is_null());
 }
 
 #[tokio::test]

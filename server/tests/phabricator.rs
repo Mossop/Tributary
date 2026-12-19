@@ -114,7 +114,7 @@ async fn add_source_with(app: &TestApp, conduit: &MockServer, list: &str, defaul
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account["id"], "list": list },
                 "default_due": default_due,
             })),
@@ -336,7 +336,7 @@ async fn sources_refuse_redirects_to_another_site() {
         Some(json!({
             "type": "phabricator",
             "name": "Phabricator",
-            "context": "default",
+            "contexts": ["default"],
             "config": { "account": account["id"], "list": "review" },
         })),
     )
@@ -665,7 +665,7 @@ async fn rejected_tokens_need_reconnecting() {
         Some(json!({
             "type": "phabricator",
             "name": "Phabricator",
-            "context": "default",
+            "contexts": ["default"],
             "config": { "account": account["id"], "list": "mine" },
         })),
     )
@@ -691,7 +691,7 @@ async fn sources_need_a_list() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account["id"], "list": "bogus" },
             })),
         )
@@ -1558,7 +1558,7 @@ async fn landings_in_progress_hide_their_patches() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": t.config("mine"),
             })),
         )
@@ -1933,7 +1933,7 @@ async fn merging_landings_hide_their_bugs() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": t.config("mine"),
             })),
         )
@@ -2054,7 +2054,7 @@ async fn a_stack_partly_backed_out_is_not_merging() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": t.config("mine"),
             })),
         )
@@ -2148,7 +2148,7 @@ async fn hiding_a_landing_leaves_its_merge() {
             Some(json!({
                 "type": "phabricator",
                 "name": "Phabricator",
-                "context": "default",
+                "contexts": ["default"],
                 "config": t.config("mine"),
             })),
         )

@@ -103,7 +103,7 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     type: "github",
     name: "GitHub",
     icon: "https://github.com/favicon.ico",
-    context: "work",
+    contexts: ["work"],
     config: {},
     default_due: null,
     status: {
@@ -149,11 +149,13 @@ export function withTooltip<E extends HTMLElement = HTMLElement>(
 }
 
 /** A drag event of `type` carrying `data`, as happy-dom's lack a
- * DataTransfer. `relatedTarget` is where a `dragleave` goes. */
+ * DataTransfer. `relatedTarget` is where a `dragleave` goes, and
+ * `dropEffect` the operation the browser reports. */
 export function dragEvent(
   type: string,
   data: Map<string, string>,
   relatedTarget: EventTarget | null = null,
+  dropEffect = "none",
 ): Event {
   let event = new Event(type, { bubbles: true, cancelable: true });
   Object.assign(event, {
@@ -164,7 +166,7 @@ export function dragEvent(
       },
       setData: (key: string, value: string) => data.set(key, value),
       effectAllowed: "none",
-      dropEffect: "none",
+      dropEffect,
     },
   });
   return event;

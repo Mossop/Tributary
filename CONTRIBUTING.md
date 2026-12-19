@@ -63,7 +63,8 @@ dev:frontend` watches just one.
 `mise run demo` is for trying out layouts without real accounts. It runs
 the same servers against a database in `data/demo`, which is reset when it
 starts and then seeded through the API by `dev/demo.sh` with a "Demo"
-context holding one stub source of the items in `dev/demo-items.jq` and two
+context holding one stub source of the items in `dev/demo-items.jq` (which
+a second context, "Planning", shares, to show a source in two contexts) and two
 of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, and some unanswered or tentative to try
@@ -135,7 +136,8 @@ tests in `server/tests/` drive the whole server through its API:
 
 - `common::start` starts a server on an in-memory database with a `test`
   source type registered, and an events-only `test-events` one.
-  `add_source(key, context)` (or `add_events_source`) creates a source of
+  `add_source(key, context)` (or `add_events_source`, or
+  `add_shared_source(key, contexts)` for several contexts) creates a source of
   it through the API and `source(key)` returns its controllable
   `TestSource` (`set_items`, `set_events`, `set_jobs`, `set_error`,
   `fetches`, `performed`…).
@@ -225,13 +227,15 @@ registry of source types and the running sources.
 - **Groups.** Items carry references to what they're about
   (`sources/references.rs`), and `groups.rs` groups the items of a
   context's sources that share one, or that were joined by hand, never
-  items in different contexts. The API lists groups, not items, and the
+  items in different contexts. A source can be in several contexts
+  (`source_contexts`), and its items are in each, as separate rows. The API lists groups, not items, and the
   user's state (snooze, date overrides, title) belongs to the group, so to
   one context. Within a context an item's URL identifies it, so items from
   several of its sources with the same URL are one item; group membership
   and manual links are stored by context and URL. Saving a source
   regroups, so a source moved to another context takes its items, and
-  their groups' state, there. Regrouping replaces merged and split groups
+  their groups' state, there; one added to another context starts afresh
+  there, and one taken out of a context loses its state there only. Regrouping replaces merged and split groups
   with new ones, so a group id the browser holds may be gone: ids are never
   reused, and the API answers 404 when a change finds no group. A new
   group takes the merged state of the groups its items were in, but not
@@ -266,7 +270,7 @@ registry of source types and the running sources.
   are marked as such once a pass ends. Without `[summaries]`,
   `summaries::forget` removes what the model wrote as the server starts.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
-  context), stored in SQLite and changed at runtime;
+  or more contexts), stored in SQLite and changed at runtime;
   `Workspace::run`/`stop` start and stop sources as they change, aborting
   the old polling task so a fetch in progress for a source that was
   edited or deleted is never stored. Everything stored for a source

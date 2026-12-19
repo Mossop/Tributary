@@ -198,7 +198,7 @@ describe("source-dialog", () => {
     document.body.append(dialog);
     let values = {
       name: "My tasks",
-      context: "",
+      contexts: [],
       fields: { account: "a" },
       dueFrom: "",
       dueDays: "",
@@ -226,10 +226,7 @@ describe("source-dialog", () => {
     ).toEqual(["me"]);
   });
 
-  it("chooses the source's context", async () => {
-    mockFetch({
-      "POST /api/source-types/google-tasks/fields/list/options": [],
-    });
+  describe("contexts", () => {
     let contexts = ["work", "home"].map((id) => ({
       id,
       name: id.toUpperCase(),
@@ -237,35 +234,64 @@ describe("source-dialog", () => {
       hidden_kinds: [],
       collapsed_sections: [],
     }));
-    let dialog = document.createElement("source-dialog") as SourceDialog;
-    document.body.append(dialog);
-    let save = vi.fn(async () => {});
-    dialog.show(tasks, null, contexts, [], "home", save);
-    await dialog.updateComplete;
-    let root = dialog.shadowRoot!;
-    let select = root.querySelector<HTMLSelectElement>(
-      "wa-select[label='Context']",
-    )!;
-    expect(select.hasAttribute("required")).toBe(true);
-    expect(
-      [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
-    ).toEqual(["WORK", "HOME"]);
-    // The context it's added from is chosen at first.
-    expect(select.value).toBe("home");
 
-    select.value = "work";
-    select.dispatchEvent(new Event("change"));
-    let button = root.querySelector<HTMLElement>("wa-button[variant='brand']")!;
-    // Not while the list's options load.
-    await vi.waitFor(async () => {
+    /** Opens the dialog to add a source from the home tab. */
+    async function add() {
+      mockFetch({
+        "POST /api/source-types/google-tasks/fields/list/options": [],
+      });
+      let dialog = document.createElement("source-dialog") as SourceDialog;
+      document.body.append(dialog);
+      let save = vi.fn<(settings: SourceSettings) => Promise<void>>(
+        async () => {},
+      );
+      dialog.show(tasks, null, contexts, [], "home", save);
       await dialog.updateComplete;
-      expect(button.hasAttribute("disabled")).toBe(false);
+      let root = dialog.shadowRoot!;
+      let select = root.querySelector<HTMLElement & { value: unknown }>(
+        "wa-select[label='Contexts']",
+      )!;
+      let button = root.querySelector<HTMLElement>(
+        "wa-button[variant='brand']",
+      )!;
+      // Not while the list's options load.
+      await vi.waitFor(async () => {
+        await dialog.updateComplete;
+        expect(button.hasAttribute("disabled")).toBe(false);
+      });
+      return { dialog, root, save, select, button };
+    }
+
+    it("chooses several", async () => {
+      let { save, select, button } = await add();
+      expect(select.hasAttribute("required")).toBe(true);
+      expect(select.hasAttribute("multiple")).toBe(true);
+      expect(
+        [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
+      ).toEqual(["WORK", "HOME"]);
+      // The context it's added from is chosen at first.
+      expect(select.value).toEqual(["home"]);
+
+      select.value = ["work", "home"];
+      select.dispatchEvent(new Event("change"));
+      button.click();
+      await vi.waitFor(() => expect(save).toHaveBeenCalled());
+      expect(save.mock.calls[0]).toEqual([
+        expect.objectContaining({ contexts: ["work", "home"] }),
+      ]);
     });
-    button.click();
-    await vi.waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0]).toEqual([
-      expect.objectContaining({ context: "work" }),
-    ]);
+
+    it("needs one", async () => {
+      let { dialog, root, save, select, button } = await add();
+      select.value = [];
+      select.dispatchEvent(new Event("change"));
+      button.click();
+      await dialog.updateComplete;
+      expect(save).not.toHaveBeenCalled();
+      expect(root.querySelector("wa-callout")!.textContent).toContain(
+        "Choose a context.",
+      );
+    });
   });
 
   it("offers a default due date counted from the type's times", async () => {

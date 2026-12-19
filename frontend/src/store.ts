@@ -541,7 +541,7 @@ export class Store extends EventTarget {
   contextSources(): Source[] {
     let context = this.state.route.context;
     return this.state.sources.filter(
-      (s) => context != null && s.context == context,
+      (s) => context != null && s.contexts.includes(context),
     );
   }
 
@@ -730,8 +730,12 @@ export class Store extends EventTarget {
     return this.mutate(api.renameItem(item, title, description));
   }
 
-  removeFromGroup(item: Item) {
-    return this.mutate(api.removeFromGroup(item));
+  async removeFromGroup(item: Item) {
+    let context = this.state.route.context;
+    if (context == null) {
+      return;
+    }
+    return this.mutate(api.removeFromGroup(context, item));
   }
 
   /** Answers an agenda event's invitation (see `api.respondToEvent`),

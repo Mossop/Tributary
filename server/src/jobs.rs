@@ -330,7 +330,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO sources (id, type, name, context_id) VALUES ('s', 's', 's', 'c')")
+        sqlx::query("INSERT INTO sources (id, type, name) VALUES ('s', 's', 's')")
             .execute(&pool)
             .await
             .unwrap();

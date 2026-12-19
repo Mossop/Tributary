@@ -222,7 +222,7 @@ async fn add_tasks_source(app: &TestApp, account: &str, list: &str) -> (StatusCo
         Some(json!({
             "type": "google-tasks",
             "name": "Tasks",
-            "context": "default",
+            "contexts": ["default"],
             "config": { "account": account, "list": list },
         })),
     )
@@ -749,7 +749,7 @@ async fn validates_the_account() {
             Some(json!({
                 "type": "google-tasks",
                 "name": "Tasks",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "list": "inbox" },
             })),
         )
@@ -1743,7 +1743,7 @@ async fn add_gmail_source(app: &TestApp, account: &str) -> Value {
             Some(json!({
                 "type": "gmail",
                 "name": "Mail",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account, "query": "is:unread" },
             })),
         )

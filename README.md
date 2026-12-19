@@ -19,7 +19,7 @@ prioritised list, so you can see everything you need to do in one place.
   Treeherder). Sources are polled in the background, more slowly while nobody
   is looking, and updates are pushed to the browser as they arrive.
 - **Contexts** are separate views (e.g. work and personal), each at its own
-  URL. Each source belongs to one of them.
+  URL. Each source is in one or more of them.
 - Every item is a **task**, an **issue**, a **patch** (a change of your own)
   or a **review** (someone else's change), and each kind can be shown or
   hidden.

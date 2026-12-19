@@ -327,8 +327,8 @@ async fn summarize_groups(
     let groups: Vec<(i64, Option<String>)> = sqlx::query_as(
         "SELECT g.id, g.summary FROM groups g
          JOIN group_members m ON m.group_id = g.id
-         JOIN sources s ON s.context_id = m.context_id
-         JOIN items i ON i.source_id = s.id AND i.url = m.url
+         JOIN source_contexts sc ON sc.context_id = m.context_id
+         JOIN items i ON i.source_id = sc.source_id AND i.url = m.url
          GROUP BY g.id
          HAVING COUNT(DISTINCT m.url) > 1
          ORDER BY g.id",
@@ -341,8 +341,8 @@ async fn summarize_groups(
         let items: Vec<GroupItem> = sqlx::query_as(
             "SELECT DISTINCT i.kind, i.title, i.description, i.context
              FROM group_members m
-             JOIN sources s ON s.context_id = m.context_id
-             JOIN items i ON i.source_id = s.id AND i.url = m.url
+             JOIN source_contexts sc ON sc.context_id = m.context_id
+             JOIN items i ON i.source_id = sc.source_id AND i.url = m.url
              WHERE m.group_id = ?1 ORDER BY m.url, i.context",
         )
         .bind(group)

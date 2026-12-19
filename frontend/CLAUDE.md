@@ -34,6 +34,10 @@ the tests are set up.
   that changes nothing still needs a render to put the tick back.
 - Drag data can't be read before the drop, so the dragged group or source
   is kept in a module variable.
+- Dragging a source copies when the browser reports `dropEffect` "copy",
+  rather than reading the modifier keys, as the browser knows each
+  platform's. If one reports other than "move" with no modifier held, the
+  agreed fallback is to work it out from the event's modifier keys.
 - Links can't nest, so controls beside a link are its siblings, with the
   link's `::after` covering the box where the whole box should open it.
 - Disabled buttons get no mouse events, so a tooltip saying why one is

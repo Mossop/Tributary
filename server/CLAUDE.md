@@ -19,8 +19,9 @@ source contract and how the tests are set up.
   events, jobs, status and labels would all go. Update it in place.
 - Items are grouped within a context only, by the owner's decision. Join
   `group_members` and `manual_links` on the context and the URL, never the
-  URL alone, or one context's group state reaches another's. An item's
-  context is its source's `sources.context_id`; `items.context` is
+  URL alone, or one context's group state reaches another's. An item is
+  in each of its source's contexts (`source_contexts`), so join on the
+  group member's context to get one row per item; `items.context` is
   unrelated.
 - Browsers hold group ids, and any fetch's regroup can delete a group, so
   writes to a group by id report whether it was there (rows affected) and

@@ -36,8 +36,8 @@ export interface Source {
   name: string;
   /** Empty if the source isn't running, e.g. because its settings are invalid. */
   icon: string;
-  /** The id of the context it's shown in. */
-  context: string;
+  /** The ids of the contexts it's shown in, at least one. */
+  contexts: string[];
   /** Type specific settings. */
   config: Record<string, unknown>;
   default_due: DefaultDue | null;
@@ -136,8 +136,8 @@ export interface SourceSettings {
   /** Only used when creating. */
   type?: string;
   name: string;
-  /** The id of the context it's shown in. */
-  context: string;
+  /** The ids of the contexts it's shown in, at least one. */
+  contexts: string[];
   config: Record<string, unknown>;
   default_due?: DefaultDue | null;
 }
@@ -423,9 +423,12 @@ export function renameItem(item: Item, title: string, description?: string) {
   });
 }
 
-/** Takes an item out of the group it was put in by hand. */
-export function removeFromGroup(item: Item) {
-  return request<void>("DELETE", `${itemPath(item)}/group`);
+/** Takes an item out of the group it was put in by hand in a context. */
+export function removeFromGroup(context: string, item: Item) {
+  return request<void>(
+    "DELETE",
+    `${contextPath(context)}/items/${encodeURIComponent(item.source_id)}/${encodeURIComponent(item.id)}/group`,
+  );
 }
 
 /** Performs a quick action, resolving once the item's source has been

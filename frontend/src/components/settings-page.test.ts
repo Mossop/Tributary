@@ -88,6 +88,7 @@ function context(id: string, name: string): Context {
 
 let work = context("work", "Work");
 let home = context("home", "Home");
+let side = context("side", "Side projects");
 
 interface Options {
   tab?: SettingsTab;
@@ -488,6 +489,32 @@ describe("settings-page", () => {
     expect(jobs).toContain("Delete the source “Try”?");
     expect(jobs).not.toContain("will be");
   });
+
+  it("names the other contexts deleting a shared source removes it from", async () => {
+    let calls = mockFetch();
+    let { page, store } = await render(
+      [
+        makeSource({
+          id: "gh",
+          name: "PRs",
+          contexts: ["side", "work", "home"],
+        }),
+      ],
+      { contexts: [work, home, side] },
+    );
+    clickInRow(page, "PRs", "Delete");
+    let dialog = page.shadowRoot!.querySelector("confirm-dialog")!;
+    await dialog.updateComplete;
+    expect(dialog.shadowRoot!.textContent!.replace(/\s+/g, " ")).toContain(
+      "Delete the source “PRs”? It will also be removed from Home, Side projects.",
+    );
+    let { buttons } = await confirmDialog(page);
+    buttons.find((b) => b.textContent!.trim() == "Delete")!.click();
+    await vi.waitFor(() => expect(store.loadSettings).toHaveBeenCalled());
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "DELETE /api/sources/gh",
+    ]);
+  });
   /** The tab group says a tab was shown, as when it's picked or `active`
    * changes. */
   function showTab(page: SettingsPage, name: string) {
@@ -517,8 +544,8 @@ describe("settings-page", () => {
 
   it("shows the tab chosen, and asks for others", async () => {
     let sources = [
-      makeSource({ id: "s1", name: "PRs", context: "work" }),
-      makeSource({ id: "s2", name: "Issues", context: "home" }),
+      makeSource({ id: "s1", name: "PRs", contexts: ["work"] }),
+      makeSource({ id: "s2", name: "Issues", contexts: ["home"] }),
     ];
     let { page } = await render(sources, { contexts: [work, home] });
     let root = page.shadowRoot!;
@@ -606,11 +633,11 @@ describe("settings-page", () => {
     };
     let { page } = await render(
       [
-        makeSource({ id: "s1", context: "home", status }),
+        makeSource({ id: "s1", contexts: ["home"], status }),
         makeSource({
           id: "s2",
           type: "google-tasks",
-          context: "work",
+          contexts: ["work"],
           config: { account: "a1" },
           status,
         }),
@@ -642,15 +669,15 @@ describe("settings-page", () => {
 
   it("lists the context's sources in its card", async () => {
     let sources = [
-      makeSource({ id: "s1", name: "PRs", context: "home" }),
+      makeSource({ id: "s1", name: "PRs", contexts: ["home"] }),
       makeSource({
         id: "s2",
         name: "My tasks",
         type: "google-tasks",
-        context: "work",
+        contexts: ["work"],
         config: { account: "a1" },
       }),
-      makeSource({ id: "s3", name: "Issues", context: "home" }),
+      makeSource({ id: "s3", name: "Issues", contexts: ["home"] }),
     ];
     let { page } = await render(sources, { contexts: [work, home] });
 
@@ -674,6 +701,34 @@ describe("settings-page", () => {
     expect(row(page, "PRs").querySelector(".meta")!.textContent!.trim()).toBe(
       "github",
     );
+  });
+
+  it("lists a shared source on each of its contexts' tabs, saying where else it is", async () => {
+    let { page } = await render(
+      [
+        makeSource({
+          id: "s1",
+          name: "PRs",
+          contexts: ["side", "home", "work"],
+        }),
+        makeSource({ id: "s2", name: "Issues", contexts: ["work"] }),
+      ],
+      { contexts: [work, home, side] },
+    );
+    let meta = (name: string) =>
+      row(page, name).querySelector(".meta")!.textContent!.trim();
+    expect(card(page, "Work").querySelector(".count")!.textContent).toBe("2");
+    expect(meta("PRs")).toBe("github · Also in Home, Side projects");
+    expect(meta("Issues")).toBe("github");
+
+    page.context = "home";
+    await page.updateComplete;
+    expect(
+      [...card(page, "Home").querySelectorAll(".row .title")].map(
+        (t) => t.textContent,
+      ),
+    ).toEqual(["PRs"]);
+    expect(meta("PRs")).toBe("github · Also in Work, Side projects");
   });
 
   it("warns about sources whose account needs reconnecting", async () => {
@@ -723,13 +778,13 @@ describe("settings-page", () => {
 
   it("only deletes contexts without sources, when there are others", async () => {
     let calls = mockFetch();
-    let { page, store } = await render([makeSource({ context: "work" })], {
+    let { page, store } = await render([makeSource({ contexts: ["work"] })], {
       contexts: [work, home],
     });
     expect(
       disabledWithReason(
         card(page, "Work"),
-        "Move or delete its sources first",
+        "Add its sources to another context or delete them first",
       ),
     ).toBe(true);
     page.context = "home";
@@ -741,11 +796,29 @@ describe("settings-page", () => {
     button(empty, "Delete")!.click();
     let { waDialog, buttons } = await confirmDialog(page);
     expect(waDialog.getAttribute("label")).toBe("Delete context");
+    expect(waDialog.textContent!.replace(/\s+/g, " ")).toContain(
+      "Delete the context “Home”?",
+    );
+    expect(waDialog.textContent).not.toContain("will be lost");
     buttons.find((b) => b.textContent!.trim() == "Delete")!.click();
     await vi.waitFor(() => expect(store.loadSettings).toHaveBeenCalled());
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "DELETE /api/contexts/home",
     ]);
+  });
+
+  it("deletes contexts whose sources are all in others too", async () => {
+    let { page } = await render([makeSource({ contexts: ["work", "home"] })], {
+      contexts: [work, home],
+    });
+    expect(button(card(page, "Work"), "Delete")!.hasAttribute("disabled")).toBe(
+      false,
+    );
+    button(card(page, "Work"), "Delete")!.click();
+    let { waDialog } = await confirmDialog(page);
+    expect(waDialog.textContent!.replace(/\s+/g, " ")).toContain(
+      "Delete the context “Work”? Its items' snoozes and due dates there will be lost.",
+    );
   });
 
   it("can't delete the only context", async () => {
@@ -775,10 +848,10 @@ describe("settings-page", () => {
       );
     let dialog = page.shadowRoot!.querySelector("source-dialog")!;
     await dialog.updateComplete;
-    let select = dialog.shadowRoot!.querySelector<HTMLSelectElement>(
-      "wa-select[label='Context']",
-    )!;
-    expect(select.value).toBe("home");
+    let select = dialog.shadowRoot!.querySelector<
+      HTMLElement & { value: unknown }
+    >("wa-select[label='Contexts']")!;
+    expect(select.value).toEqual(["home"]);
   });
 
   it("remembers the card's context when adding a source needs an account first", async () => {
@@ -807,18 +880,24 @@ describe("settings-page", () => {
   });
 
   /** Drags the row of the source named `name` over `target` and drops it
-   * there, returning whether the drag over it was accepted. */
-  async function dragTo(page: SettingsPage, name: string, target: HTMLElement) {
+   * there, with the browser reporting `dropEffect` (e.g. "copy" for the copy
+   * modifier held), returning whether the drag over it was accepted. */
+  async function dragTo(
+    page: SettingsPage,
+    name: string,
+    target: HTMLElement,
+    dropEffect = "move",
+  ) {
     let data = new Map<string, string>();
     let source = row(page, name);
-    source
-      .querySelector(".handle")!
-      .dispatchEvent(dragEvent("dragstart", data));
-    let over = dragEvent("dragover", data);
+    let start = dragEvent("dragstart", data);
+    source.querySelector(".handle")!.dispatchEvent(start);
+    expect((start as DragEvent).dataTransfer!.effectAllowed).toBe("copyMove");
+    let over = dragEvent("dragover", data, null, dropEffect);
     target.dispatchEvent(over);
     await page.updateComplete;
     let highlighted = target.classList.contains("drop-target");
-    target.dispatchEvent(dragEvent("drop", data));
+    target.dispatchEvent(dragEvent("drop", data, null, dropEffect));
     source.dispatchEvent(dragEvent("dragend", data));
     await page.updateComplete;
     expect(target.classList.contains("drop-target")).toBe(false);
@@ -831,7 +910,7 @@ describe("settings-page", () => {
       id: "s1",
       name: "My tasks",
       type: "google-tasks",
-      context: "work",
+      contexts: ["work"],
       config: { account: "a1", list: "*" },
     });
     let { page, store } = await render([source], { contexts: [work, home] });
@@ -850,12 +929,76 @@ describe("settings-page", () => {
         url: "/api/sources/s1",
         body: {
           name: "My tasks",
-          context: "home",
+          contexts: ["home"],
           config: { account: "a1" },
           default_due: null,
         },
       },
     ]);
+  });
+
+  describe("a shared source", () => {
+    /** Settings showing the work tab, with "PRs" in work and home. */
+    async function shared() {
+      let calls = mockFetch();
+      let source = makeSource({ name: "PRs", contexts: ["work", "home"] });
+      let { page, store } = await render([source], {
+        contexts: [work, home, side],
+      });
+      page.sourceTypes = [
+        ...page.sourceTypes,
+        {
+          id: "github",
+          name: "GitHub",
+          due_from: [],
+          events_only: false,
+          jobs_only: false,
+          fields: [],
+        },
+      ];
+      await page.updateComplete;
+      return { calls, page, store };
+    }
+
+    /** Drops "PRs" on the tab `name`, returning the contexts saved. */
+    async function drop(name: string, dropEffect: string) {
+      let { calls, page, store } = await shared();
+      expect(await dragTo(page, "PRs", tab(page, name), dropEffect)).toEqual({
+        accepted: true,
+        highlighted: true,
+      });
+      await vi.waitFor(() => expect(store.loadSettings).toHaveBeenCalled());
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        "PUT /api/sources/gh",
+      ]);
+      return (calls[0].body as { contexts: string[] }).contexts;
+    }
+
+    it("moves out of this context onto another, staying in the rest", async () => {
+      expect(await drop("Side projects", "move")).toEqual(["home", "side"]);
+    });
+
+    it("leaves this context when moved onto one it's already in", async () => {
+      expect(await drop("Home", "move")).toEqual(["home"]);
+    });
+
+    it("is added to another context when copied", async () => {
+      expect(await drop("Side projects", "copy")).toEqual([
+        "work",
+        "home",
+        "side",
+      ]);
+    });
+
+    it("can't be copied onto a context it's already in", async () => {
+      let { calls, page } = await shared();
+      expect(await dragTo(page, "PRs", tab(page, "Home"), "copy")).toEqual({
+        accepted: false,
+        highlighted: false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(calls).toEqual([]);
+    });
   });
 
   it("doesn't move a source dropped on its own tab, the Accounts tab or the card", async () => {
@@ -950,7 +1093,7 @@ describe("settings-page", () => {
     let handle = row(page, "PRs").querySelector(".handle")!;
     expect(handle.getAttribute("draggable")).toBe("true");
     expect(tooltipText(handle)).toBe(
-      "Drag onto another context's tab to move it there",
+      "Drag onto another context's tab to move it there, holding Ctrl (Option on a Mac) to add it there instead",
     );
   });
   /** The source dialog's `wa-dialog`, once the page has rendered it. */
@@ -972,9 +1115,10 @@ describe("settings-page", () => {
     let waDialog = await sourceDialog(page);
     expect(waDialog.hasAttribute("open")).toBe(true);
     expect(
-      waDialog.querySelector<HTMLSelectElement>("wa-select[label='Context']")!
-        .value,
-    ).toBe("home");
+      waDialog.querySelector<HTMLElement & { value: unknown }>(
+        "wa-select[label='Contexts']",
+      )!.value,
+    ).toEqual(["home"]);
   });
 
   it("keeps what was entered in the source dialog while connecting an account", async () => {
@@ -1011,7 +1155,7 @@ describe("settings-page", () => {
       field: "account",
       values: {
         name: "My tasks",
-        context: "work",
+        contexts: ["work"],
         fields: { account: "a1" },
         dueFrom: "",
         dueDays: "",
@@ -1031,7 +1175,7 @@ describe("settings-page", () => {
         field: "account",
         values: {
           name: "My tasks",
-          context: "work",
+          contexts: ["work"],
           fields: { account: "a1" },
           dueFrom: "",
           dueDays: "",

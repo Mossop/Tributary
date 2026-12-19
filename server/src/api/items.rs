@@ -51,7 +51,7 @@ async fn groups(ws: &Workspace, context: &str, filter: Filter) -> ApiResult<Json
     let source_ids = settings::context_source_ids(&ws.pool, context).await?;
     let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
     Ok(Json(
-        db::list_groups(&ws.pool, &source_ids, filter, Utc::now()).await?,
+        db::list_groups(&ws.pool, context, &source_ids, filter, Utc::now()).await?,
     ))
 }
 
@@ -172,14 +172,20 @@ pub async fn join_groups(
     }
 }
 
-/// Takes an item out of the group it was put in by hand.
+/// Takes an item out of the group in a context it was put in by hand.
 pub async fn remove_from_group(
     State(ws): State<AppState>,
-    Path((source, item)): Path<(String, String)>,
+    Path((context, source, item)): Path<(String, String, String)>,
 ) -> ApiResult<StatusCode> {
-    find_source(&ws, &source).await?;
-    info!(source, item, "user took an item out of its group");
-    let group = db::remove_from_group(&ws.pool, &source, &item, Utc::now())
+    find_context(&ws, &context).await?;
+    let record = find_source(&ws, &source).await?;
+    if !record.contexts.contains(&context) {
+        return Err(ApiError::NotFound(format!(
+            "source `{source}` isn't in context `{context}`"
+        )));
+    }
+    info!(context, source, item, "user took an item out of its group");
+    let group = db::remove_from_group(&ws.pool, &context, &source, &item, Utc::now())
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item}`")))?;
     Ok(state_changed(&ws, group))

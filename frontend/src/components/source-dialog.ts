@@ -8,6 +8,7 @@ import "@awesome.me/webawesome/dist/components/divider/divider.js";
 import "@awesome.me/webawesome/dist/components/input/input.js";
 import "@awesome.me/webawesome/dist/components/option/option.js";
 import "@awesome.me/webawesome/dist/components/select/select.js";
+import type WaSelect from "@awesome.me/webawesome/dist/components/select/select.js";
 
 import * as api from "../api.ts";
 import type {
@@ -204,6 +205,12 @@ export class SourceDialog extends LitElement {
     event.preventDefault();
     // While options load, the choice held may be one they won't have.
     if (!this.type || this.saving || this.loadingOptions()) {
+      return;
+    }
+    // Web Awesome's required check passes a multiple select with nothing
+    // chosen, as its value is then an empty array.
+    if (this.values.contexts.length == 0) {
+      this.error = "Choose a context.";
       return;
     }
     this.saving = true;
@@ -418,11 +425,14 @@ export class SourceDialog extends LitElement {
               this.set({ name: (e.target as HTMLInputElement).value })}
           ></wa-input>
           <wa-select
-            label="Context"
+            label="Contexts"
             required
-            .value=${this.values.context}
-            @change=${(e: Event) =>
-              this.set({ context: (e.target as HTMLInputElement).value })}
+            multiple
+            .value=${this.values.contexts}
+            @change=${(e: Event) => {
+              let value = (e.target as WaSelect).value;
+              this.set({ contexts: Array.isArray(value) ? value : [] });
+            }}
           >
             ${this.contexts.map(
               (context) =>

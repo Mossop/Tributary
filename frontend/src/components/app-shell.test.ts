@@ -122,7 +122,7 @@ async function render(
   history.replaceState(null, "", path);
   let calls = mockFetch({
     "GET /api/contexts": [context],
-    "GET /api/sources": [makeSource({ context: "work" })],
+    "GET /api/sources": [makeSource({ contexts: ["work"] })],
     "GET /api/source-types": [],
     "GET /api/accounts": [],
     "GET /api/account-providers": [],
@@ -392,7 +392,7 @@ describe("app-shell agenda", () => {
   let calendarSource = makeSource({
     id: "cal",
     type: "google-calendar",
-    context: "work",
+    contexts: ["work"],
   });
 
   it("shows the agenda when the context has a calendar", async () => {
@@ -565,7 +565,7 @@ describe("app-shell jobs", () => {
     history.replaceState(null, "", path);
     mockFetch({
       "GET /api/contexts": [context],
-      "GET /api/sources": [makeSource({ context: "work" })],
+      "GET /api/sources": [makeSource({ contexts: ["work"] })],
       "GET /api/source-types": [],
       "GET /api/accounts": [],
       "GET /api/account-providers": [],
@@ -812,7 +812,7 @@ describe("app-shell settings", () => {
   async function show(
     path: string,
     accounts: Account[] = [],
-    sources: Source[] = [makeSource({ context: "work" })],
+    sources: Source[] = [makeSource({ contexts: ["work"] })],
   ) {
     history.replaceState(null, "", path);
     mockFetch({
@@ -899,7 +899,7 @@ describe("app-shell settings", () => {
     return makeSource({
       id: `t-${context}`,
       type: "google-tasks",
-      context,
+      contexts: [context],
       config: { account: "a1" },
       status: failed,
     });
@@ -991,8 +991,8 @@ describe("app-shell settings", () => {
       "/c/work",
       [],
       [
-        makeSource({ context: "work" }),
-        makeSource({ id: "other", context: "home", status: failed }),
+        makeSource({ contexts: ["work"] }),
+        makeSource({ id: "other", contexts: ["home"], status: failed }),
       ],
     );
     expect(withTooltip(shell.shadowRoot!, "Settings")).not.toBeNull();
@@ -1003,8 +1003,8 @@ describe("app-shell settings", () => {
       "/c/home",
       [],
       [
-        makeSource({ context: "work" }),
-        makeSource({ id: "other", context: "home", status: failed }),
+        makeSource({ contexts: ["work"] }),
+        makeSource({ id: "other", contexts: ["home"], status: failed }),
       ],
     );
     expect(shell.shadowRoot!.querySelector(".settings .dot")).not.toBeNull();

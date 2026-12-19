@@ -139,14 +139,13 @@ pub async fn delete_context(
             "the last context can't be deleted".to_string(),
         ));
     }
-    let sources = settings::context_source_names(&ws.pool, &id).await?;
+    let sources = settings::delete_context(&ws.pool, &id).await?;
     if !sources.is_empty() {
         return Err(ApiError::Conflict(format!(
-            "these sources are in this context, so move or delete them first: {}",
+            "these sources are only in this context, so add them to another or delete them first: {}",
             sources.join(", ")
         )));
     }
-    settings::delete_context(&ws.pool, &id).await?;
     settings_changed(&ws);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -226,8 +225,8 @@ pub struct SourceInfo {
     name: String,
     /// Empty if the source isn't running (e.g. its config is invalid).
     icon: String,
-    /// The id of the context the source belongs to.
-    context: String,
+    /// The ids of the contexts the source is in, in their order.
+    contexts: Vec<String>,
     /// Type specific settings.
     config: Map<String, Value>,
     default_due: Option<DefaultDue>,
@@ -247,7 +246,7 @@ fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> So
         id: record.id,
         kind: record.kind,
         name: record.name,
-        context: record.context,
+        contexts: record.contexts,
         config,
         default_due: record.default_due,
         status,
@@ -283,7 +282,8 @@ pub struct SourceBody {
     #[serde(rename = "type", default)]
     kind: Option<String>,
     name: String,
-    context: String,
+    /// The ids of the contexts the source is in, at least one.
+    contexts: Vec<String>,
     #[serde(default)]
     config: Map<String, Value>,
     /// Absent or null for none.
@@ -322,12 +322,14 @@ async fn validate_common(ws: &Workspace, body: &SourceBody) -> ApiResult<()> {
     if body.name.trim().is_empty() {
         return Err(ApiError::BadRequest("Name is required".to_string()));
     }
-    if body.context.is_empty() {
+    if body.contexts.is_empty() {
         return Err(ApiError::BadRequest("Choose a context".to_string()));
     }
-    find_context(ws, &body.context)
-        .await
-        .map_err(|_| ApiError::BadRequest(format!("unknown context `{}`", body.context)))?;
+    for context in &body.contexts {
+        find_context(ws, context)
+            .await
+            .map_err(|_| ApiError::BadRequest(format!("unknown context `{context}`")))?;
+    }
     Ok(())
 }
 
@@ -373,11 +375,14 @@ async fn record_from(
             &ws.source_context(due::counts_from_requested(body.default_due)),
         )
         .map_err(|error| ApiError::BadRequest(format!("{error:#}")))?;
+    let mut contexts = body.contexts;
+    contexts.sort();
+    contexts.dedup();
     Ok(SourceRecord {
         id,
         kind: source_type.id.clone(),
         name: body.name.trim().to_string(),
-        context: body.context,
+        contexts,
         config,
         default_due: body.default_due,
     })

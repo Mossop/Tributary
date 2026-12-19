@@ -210,6 +210,25 @@ async fn lists_finished_jobs_until_the_source_stops_returning_them() {
 }
 
 #[tokio::test]
+async fn a_source_in_two_contexts_lists_its_jobs_in_each() {
+    let app = start().await;
+    app.add_context("other").await;
+    let a = app.add_shared_source("a", &["default", "other"]).await;
+    app.source("a").set_jobs(vec![
+        job("shared", JobStatus::InProgress, 1),
+        job("hidden", JobStatus::InProgress, 2),
+    ]);
+    app.refresh("default").await;
+    assert_eq!(job_ids(&app, "default").await, ["shared", "hidden"]);
+    assert_eq!(job_ids(&app, "other").await, ["shared", "hidden"]);
+
+    // Hiding a job hides it in every context its source is in.
+    hide(&app, &a, "hidden").await;
+    assert_eq!(job_ids(&app, "default").await, ["shared"]);
+    assert_eq!(job_ids(&app, "other").await, ["shared"]);
+}
+
+#[tokio::test]
 async fn hidden_jobs_are_never_listed_again() {
     let app = start().await;
     let a = app.add_source("a", "default").await;

@@ -206,8 +206,8 @@ impl From<StateRow> for GroupState {
     }
 }
 
-/// Groups every stored item again, within each context (an item's context is
-/// its source's), and stores the groups, keeping existing ones where they
+/// Groups every stored item again, within each context (an item is in each of
+/// its source's contexts), and stores the groups, keeping existing ones where they
 /// can (see `assign`). Items are identified by URL, so the copies several
 /// sources of a context yield are one item, while copies in two contexts
 /// are two, in groups of their own. Groups left with no items are deleted
@@ -226,9 +226,9 @@ impl From<StateRow> for GroupState {
 /// snoozed, so the user sees that something arrived.
 pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT s.context_id, i.url, i.refs
-         FROM items i JOIN sources s ON s.id = i.source_id
-         ORDER BY s.context_id, i.url",
+        "SELECT sc.context_id, i.url, i.refs
+         FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
+         ORDER BY sc.context_id, i.url",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -251,11 +251,11 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     sqlx::query(
         "DELETE FROM manual_links
          WHERE NOT EXISTS (
-                   SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id
-                   WHERE s.context_id = manual_links.context_id AND i.url = manual_links.a)
+                   SELECT 1 FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
+                   WHERE sc.context_id = manual_links.context_id AND i.url = manual_links.a)
             OR NOT EXISTS (
-                   SELECT 1 FROM items i JOIN sources s ON s.id = i.source_id
-                   WHERE s.context_id = manual_links.context_id AND i.url = manual_links.b)",
+                   SELECT 1 FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
+                   WHERE sc.context_id = manual_links.context_id AND i.url = manual_links.b)",
     )
     .execute(&mut *conn)
     .await?;
@@ -283,7 +283,8 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     // Members' marks go with them to their new groups.
     let rows: Vec<(String, String, i64, bool, bool)> = sqlx::query_as(
         "SELECT context_id, url, group_id, due_overridden, scheduled_overridden
-         FROM group_members",
+         FROM group_members
+         ORDER BY context_id, url",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -294,7 +295,8 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
         .collect();
     let mut members: HashMap<(&str, &str), (i64, bool, bool)> = HashMap::new();
     // Members of items no longer in their context, by URL, which an item
-    // newly in another context takes the group and marks of.
+    // newly in another context takes the group and marks of. If it left
+    // several, the first context by id wins.
     let mut left: HashMap<&str, (i64, bool, bool)> = HashMap::new();
     for (context, url, id, due, scheduled) in &rows {
         let member = (*id, *due, *scheduled);

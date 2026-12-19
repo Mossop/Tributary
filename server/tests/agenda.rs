@@ -68,6 +68,18 @@ async fn agenda_ids(app: &TestApp, context: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_source_in_two_contexts_lists_its_events_in_each() {
+    let app = start().await;
+    app.add_context("other").await;
+    app.add_shared_source("a", &["default", "other"]).await;
+    app.source("a").set_events(vec![event("shared", 9)]);
+    app.refresh("default").await;
+
+    assert_eq!(agenda_ids(&app, "default").await, ["a/shared"]);
+    assert_eq!(agenda_ids(&app, "other").await, ["a/shared"]);
+}
+
+#[tokio::test]
 async fn lists_a_contexts_events_by_start() {
     let app = start().await;
     app.add_context("other").await;

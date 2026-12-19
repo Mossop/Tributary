@@ -109,8 +109,8 @@ function routes(extra: Record<string, unknown> = {}) {
     "GET /api/accounts": accounts,
     "GET /api/account-providers": providers,
     "GET /api/sources": [
-      makeSource({ id: "gh", context: "work" }),
-      makeSource({ id: "other", context: "home" }),
+      makeSource({ id: "gh", contexts: ["work"] }),
+      makeSource({ id: "other", contexts: ["home"] }),
     ],
     "GET /api/contexts/work/items": [makeGroup()],
     "GET /api/contexts/work/snoozed": [
@@ -589,7 +589,7 @@ describe("Store", () => {
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
       "GET /api/contexts/work/jobs",
-      "DELETE /api/items/gh/owner%2Frepo%231/group",
+      "DELETE /api/contexts/work/items/gh/owner%2Frepo%231/group",
       "GET /api/contexts/work/items",
       "GET /api/contexts/work/snoozed",
       "GET /api/contexts/work/agenda",
@@ -996,7 +996,7 @@ describe("Store", () => {
     return makeSource({
       id,
       type: "google-tasks",
-      context,
+      contexts: [context],
       config: { account: "a1" },
       status: {
         last_attempt: null,
@@ -1035,7 +1035,7 @@ describe("Store", () => {
     // Only in another context.
     let failing = makeSource({
       id: "other",
-      context: "home",
+      contexts: ["home"],
       status: {
         last_attempt: null,
         last_success: null,
@@ -1047,7 +1047,9 @@ describe("Store", () => {
     await store.loadSettings();
     expect(store.settingsAttention()).toBeNull();
 
-    routes({ "GET /api/sources": [{ ...failing, context: "work" }] });
+    routes({
+      "GET /api/sources": [{ ...failing, contexts: ["home", "work"] }],
+    });
     await store.loadSettings();
     expect(store.settingsAttention()).toBe("A source couldn't update");
   });

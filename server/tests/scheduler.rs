@@ -467,7 +467,7 @@ async fn editing_a_source_abandons_its_fetch() {
             &format!("/api/sources/{id}"),
             Some(serde_json::json!({
                 "name": "Source a",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "key": "b" },
             })),
         )

@@ -108,6 +108,10 @@ function renderIcon(icon: string, slot?: string) {
 /** The type of the source id a dragged source row carries. */
 const DRAG_TYPE = "application/x-tributary-source";
 
+/** The tooltip of a source row's drag handle. */
+const DRAG_TOOLTIP =
+  "Drag onto another context's tab to move it there, holding Ctrl (Option on a Mac) to add it there instead";
+
 /** The source whose row is being dragged. Drag data can't be read until the
  * drop. */
 let dragging: Source | null = null;
@@ -433,10 +437,15 @@ export class SettingsPage extends LitElement {
 
   private deleteContext(context: Context) {
     this.error = null;
+    let message = `Delete the context “${context.name}”?`;
+    // Its sources are in other contexts too, but its groups' state goes.
+    if (this.sources.some((s) => s.contexts.includes(context.id))) {
+      message += " Its items' snoozes and due dates there will be lost.";
+    }
     this.confirmDialog.ask(
       {
         title: "Delete context",
-        message: `Delete the context “${context.name}”?`,
+        message,
         confirm: "Delete",
         danger: true,
       },
@@ -561,12 +570,24 @@ export class SettingsPage extends LitElement {
     );
   }
 
-  private deleteSource(source: Source) {
+  /** The names of the contexts other than `context` that `source` is in,
+   * in the contexts' order. */
+  private otherContexts(source: Source, context: Context): string[] {
+    return this.contexts
+      .filter((c) => c.id != context.id && source.contexts.includes(c.id))
+      .map((c) => c.name);
+  }
+
+  private deleteSource(source: Source, context: Context) {
     this.error = null;
     // A calendar's events and a source's jobs have no snoozes or dates of
     // the user's worth warning about.
     let type = this.sourceTypes.find((t) => t.id == source.type);
     let message = `Delete the source “${source.name}”?`;
+    let others = this.otherContexts(source, context);
+    if (others.length > 0) {
+      message += ` It will also be removed from ${others.join(", ")}.`;
+    }
     if (!type?.events_only && !type?.jobs_only) {
       message += " Its snoozes and due dates will be lost.";
     }
@@ -581,22 +602,29 @@ export class SettingsPage extends LitElement {
     );
   }
 
-  /** Moves a source to another context, keeping its other settings. */
-  private async moveSource(source: Source, context: Context) {
+  /** Moves a source to another context, or with `copy` adds it there,
+   * keeping its other settings. */
+  private async moveSource(
+    source: Source,
+    contexts: string[],
+    context: Context,
+    copy: boolean,
+  ) {
     this.error = null;
     let type = this.sourceTypes.find((t) => t.id == source.type);
     if (!type) {
       this.error = `Sources of type “${source.type}” can't be moved here.`;
       return;
     }
-    let values = { ...initialValues(source, null), context: context.id };
+    let values = { ...initialValues(source, null), contexts };
     try {
       await this.apply(() =>
         api.updateSource(source.id, sourceSettings(type, values, false)),
       );
     } catch (error) {
       let message = error instanceof Error ? error.message : `${error}`;
-      this.error = `Couldn't move “${source.name}” to ${context.name}: ${message}`;
+      let action = copy ? "add" : "move";
+      this.error = `Couldn't ${action} “${source.name}” to ${context.name}: ${message}`;
     }
   }
 
@@ -607,7 +635,7 @@ export class SettingsPage extends LitElement {
     }
     dragging = source;
     event.dataTransfer.setData(DRAG_TYPE, source.id);
-    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.effectAllowed = "copyMove";
     let handle = event.currentTarget as HTMLElement;
     let row = handle.closest(".row") as HTMLElement;
     let rowAt = row.getBoundingClientRect();
@@ -632,19 +660,39 @@ export class SettingsPage extends LitElement {
     this.dropContext = null;
   };
 
-  /** The source a drag over a context's tab would move to it: one from
-   * another context. */
-  private droppable(event: DragEvent, context: Context): Source | null {
+  /** The source a drag over another context's tab would move there from
+   * the context shown, and the contexts it would then be in. With the copy
+   * modifier held (`dropEffect` "copy") it's added there instead, so not
+   * onto a context it's already in. */
+  private droppable(
+    event: DragEvent,
+    context: Context,
+  ): { source: Source; contexts: string[]; copy: boolean } | null {
     let source = draggedSource(event);
-    return source != null && source.context != context.id ? source : null;
+    let from = this.context;
+    if (source == null || from == null || context.id == from) {
+      return null;
+    }
+    let has = source.contexts.includes(context.id);
+    if (event.dataTransfer!.dropEffect == "copy") {
+      return has
+        ? null
+        : { source, contexts: [...source.contexts, context.id], copy: true };
+    }
+    let rest = source.contexts.filter((c) => c != from);
+    return {
+      source,
+      contexts: has ? rest : [...rest, context.id],
+      copy: false,
+    };
   }
 
   private onDragOver(event: DragEvent, context: Context) {
     if (this.droppable(event, context) == null) {
+      this.dropContext = null;
       return;
     }
     event.preventDefault();
-    event.dataTransfer!.dropEffect = "move";
     this.dropContext = context.id;
   }
 
@@ -660,13 +708,13 @@ export class SettingsPage extends LitElement {
 
   private async onDrop(event: DragEvent, context: Context) {
     this.dropContext = null;
-    let source = this.droppable(event, context);
-    if (source == null) {
+    let drop = this.droppable(event, context);
+    if (drop == null) {
       return;
     }
     event.preventDefault();
     dragging = null;
-    await this.moveSource(source, context);
+    await this.moveSource(drop.source, drop.contexts, context, drop.copy);
   }
 
   /** The tab group's name for the tab shown. Contexts' are prefixed, so a
@@ -781,15 +829,15 @@ export class SettingsPage extends LitElement {
 
   private renderContext(context: Context) {
     let sources = sortSources(
-      this.sources.filter((s) => s.context == context.id),
+      this.sources.filter((s) => s.contexts.includes(context.id)),
       this.sourceTypes,
     );
-    let deleteReason =
-      sources.length > 0
-        ? "Move or delete its sources first"
-        : this.contexts.length == 1
-          ? "The only context can't be deleted"
-          : null;
+    // Sources in other contexts too can stay there.
+    let deleteReason = sources.some((s) => s.contexts.length == 1)
+      ? "Add its sources to another context or delete them first"
+      : this.contexts.length == 1
+        ? "The only context can't be deleted"
+        : null;
     return html`<section>
       <div class="section-header">
         <h2>
@@ -826,13 +874,16 @@ export class SettingsPage extends LitElement {
           ? html`<div class="empty">No sources yet.</div>`
           : nothing
       }
-      ${sources.map((source, row) => this.renderSource(source, `source-${row}`))}
+      ${sources.map((source, row) =>
+        this.renderSource(source, context, `source-${row}`),
+      )}
     </section>`;
   }
 
-  private renderSource(source: Source, id: string) {
+  private renderSource(source: Source, context: Context, id: string) {
     let type = this.sourceTypes.find((t) => t.id == source.type);
     let account = sourceAccount(source, this.sourceTypes, this.accounts);
+    let others = this.otherContexts(source, context);
     return html`<div
       class="row ${this.draggingId == source.id ? "dragging" : ""}"
       @dragend=${this.onDragEnd}
@@ -849,13 +900,15 @@ export class SettingsPage extends LitElement {
         trigger="hover"
         for="${id}-handle"
         show-delay=${CONTROL_TOOLTIP_DELAY}
-        >Drag onto another context's tab to move it there</wa-tooltip
+        >${DRAG_TOOLTIP}</wa-tooltip
       >
       ${renderIcon(source.icon || "symbol:error")}
       <div class="main">
         <div class="title">${source.name}</div>
         <div class="meta">
-          ${type?.name ?? source.type}${account ? ` · ${account.name}` : nothing}
+          ${type?.name ?? source.type}${account ? ` · ${account.name}` : nothing}${
+            others.length > 0 ? ` · Also in ${others.join(", ")}` : nothing
+          }
         </div>
         ${
           source.status.last_error
@@ -888,7 +941,7 @@ export class SettingsPage extends LitElement {
       <wa-button
         id="${id}-delete"
         appearance="plain"
-        @click=${() => this.deleteSource(source)}
+        @click=${() => this.deleteSource(source, context)}
       >
         <wa-icon name="delete" label="Delete"></wa-icon>
       </wa-button>
@@ -1014,10 +1067,10 @@ export class SettingsPage extends LitElement {
     return html`<span class="dot" role="img" aria-label=${label}></span>`;
   }
 
-  /** A context's tab, which a source from another context can be dropped
-   * on to move it there. */
+  /** A context's tab, which a source from the context shown can be dropped
+   * on to move or add it there. */
   private renderContextTab(context: Context) {
-    let sources = this.sources.filter((s) => s.context == context.id);
+    let sources = this.sources.filter((s) => s.contexts.includes(context.id));
     return html`<wa-tab
       slot="nav"
       panel="context:${context.id}"

@@ -94,24 +94,24 @@ describe("initialValues", () => {
   it("defaults a new source", () => {
     expect(initialValues(null, "work")).toEqual({
       name: "",
-      context: "work",
+      contexts: ["work"],
       fields: {},
       dueDays: "",
       businessDays: false,
       dueFrom: "",
     });
-    expect(initialValues(null, null).context).toBe("");
+    expect(initialValues(null, null).contexts).toEqual([]);
   });
 
   it("loads an existing source", () => {
     let source = makeSource({
       name: "PRs",
-      context: "home",
+      contexts: ["home", "work"],
       config: { query: "is:pr", api_url: null },
     });
     expect(initialValues(source, "work")).toEqual({
       name: "PRs",
-      context: "home",
+      contexts: ["home", "work"],
       fields: { query: "is:pr", api_url: "" },
       dueDays: "",
       businessDays: false,
@@ -123,7 +123,7 @@ describe("initialValues", () => {
 describe("sourceSettings", () => {
   let values = {
     name: " PRs ",
-    context: "work",
+    contexts: ["work"],
     fields: { query: " is:pr ", token: "", api_url: "", stray: "x" },
     dueDays: "",
     businessDays: false,
@@ -134,7 +134,7 @@ describe("sourceSettings", () => {
     expect(sourceSettings(github, values, true)).toEqual({
       type: "github",
       name: "PRs",
-      context: "work",
+      contexts: ["work"],
       config: { query: "is:pr" },
       default_due: null,
     });
@@ -295,7 +295,7 @@ describe("accounts", () => {
   it("sends account and list settings", () => {
     let values = {
       name: "Tasks",
-      context: "work",
+      contexts: ["work"],
       fields: { account: "a", list: "*" },
       dueDays: "",
       businessDays: false,

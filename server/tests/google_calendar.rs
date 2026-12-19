@@ -139,7 +139,7 @@ async fn add_calendar_source(app: &TestApp, account: &str, all_day: bool) -> Str
             Some(json!({
                 "type": "google-calendar",
                 "name": "Calendar",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account, "calendar": "work", "all_day": all_day },
             })),
         )
@@ -380,7 +380,7 @@ async fn shows_all_day_events_only_when_asked() {
             &format!("/api/sources/{source}"),
             Some(json!({
                 "name": "Calendar",
-                "context": "default",
+                "contexts": ["default"],
                 "config": { "account": account, "calendar": "work", "all_day": true },
             })),
         )

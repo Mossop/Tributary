@@ -339,30 +339,34 @@ Sources are managed on the settings page, which has a tab for each context
 (`/settings/c/<context>`), then the Accounts tab. A plain `/settings` shows
 the tab of the context last viewed on the dashboard, and the back arrow
 always returns to that context, whichever tab is shown. A context's tab
-lists its sources, by type and then name, with each source's type and account, and a warning when
+lists its sources, by type and then name, with each source's type and account, the other contexts it's in (“Also in Personal”), and a warning when
 an account it uses (a Bugzilla source can use a Phabricator one as well, and
 a Phabricator source a GitHub one)
 needs reconnecting. Add a source with its "Add source" (a type
 needing an account offers to connect one first if there isn't any, and is
-disabled if that kind of account isn't set up in the server configuration),
-and move it to another context by dragging its handle onto that context's
-tab, or by editing it. A source's account field can add an account too;
+disabled if that kind of account isn't set up in the server configuration).
+A source can be in several contexts, and its items show in each of them:
+choose them in its form (a new source starts in the context whose tab it
+was added from). Dragging its handle onto another context's tab moves it
+there from the one shown, keeping any other contexts it's in; holding Ctrl
+(Option on a Mac) while dropping adds it there instead. Moving it onto a
+context it's already in just takes it out of the one shown. Deleting a
+source removes it from every context it's in, and its confirmation names
+the others. A source's account field can add an account too;
 when that means going to Google and back, the source's form is reopened as
 it was, with the new account chosen (or unchanged, with the reason, if
 connecting failed). Changing a source's account clears a choice the new
 account doesn't have, such as a calendar or task list, so another must be
 chosen before saving. Every source
-has a name, the context it belongs to and, optionally, a
-[default due date](#default-due-dates). Sources could once be shown in
-several contexts; upgrading keeps such a source in the first of them, in
-the order the settings page lists contexts. A source that fails to update,
+has a name, one or more contexts and, optionally, a
+[default due date](#default-due-dates). A source that fails to update,
 whether fetching fails, its service doesn't answer in time (a request
 gets a minute, and fetching as a whole five), what it fetched couldn't
-be stored or Tributary hit an internal error, shows its error on its entry and keeps the items it had, trying again at its next poll. Its
-context's tab gets a
+be stored or Tributary hit an internal error, shows its error on its entry and keeps the items it had, trying again at its next poll. Each
+of its contexts' tabs gets a
 dot unless its account needs reconnecting (that's fixed on the Accounts
-tab), and while that context is shown the dashboard's settings button gets
-one too, opening its tab. A source that updated but knowingly left some
+tab), and while one of those contexts is shown the dashboard's settings
+button gets one too, opening its tab. A source that updated but knowingly left some
 results out shows a warning saying why on its entry instead, and gets the
 same dots; its next update without anything left out clears it. When a
 source has both, only its error is shown. Each source type adds its own
@@ -698,9 +702,12 @@ the first. Add `?switcher=hide` to the URL to show the context's
 name instead of the switcher, e.g. for a tab kept on one context; settings
 still shows every context's tab. Contexts are added ("Add context", at the
 top right of the settings page), renamed and removed on the settings page,
-each on its own tab. A context can't be removed while it has
-sources (move them to another context or delete them first), nor when it's
-the only one: its Delete button is disabled, saying why.
+each on its own tab. A context can't be removed while some of its sources
+are in no other context (add them to another context or delete them
+first), nor when it's the only one: its Delete button is disabled, saying
+why. Removing a context takes it out of its other sources' contexts, and
+its groups' snoozes, dates and titles go with it, as its confirmation
+warns.
 
 ### The list
 
@@ -800,7 +807,8 @@ A job can be snoozed until a date and time, or until its status changes
 Snoozed view, saying when it comes back, and still hides the items it
 refers to. A job can also be hidden for good: it's never listed again and
 hides nothing. Snoozes and hiding last as long as the source keeps
-returning the job.
+returning the job. Unlike groups' state, they're the job's own, so a job
+of a source in several contexts is snoozed or hidden in all of them.
 
 When there are jobs, a button in the header, before the Snoozed button,
 shows an hourglass and a dot for each status the jobs have (as below),
@@ -836,12 +844,18 @@ emails or app pages aren't grouped.
 Items are only grouped with others in the same context. An item that
 several sources of a context list is one item, but one listed in two
 contexts is a separate row in each, with its own snooze, dates and title,
-so changing it in one context leaves the other alone. Moving a source to
-another context moves its items into that context's groups, taking along
-the snooze, dates and title of the groups they were in (the title only if
-none of the group stays behind); joining a group
-there, the group is only snoozed if both were, and takes the earlier of
-their dates. Upgrading splits a group whose
+so changing it in one context leaves the other alone. This holds for a
+source in several contexts too: its items are in each context's groups,
+with their own state in each. Adding a source to another context starts
+its items afresh there, with no snooze, dates or title (an item joining a
+snoozed group there unsnoozes it, as a new item does). Moving a source to
+another context (leaving one and joining another) moves its items into
+that context's groups, taking along the snooze, dates and title of the
+groups they were in (the title only if none of the group stays behind);
+joining a group there, the group is only snoozed if both were, and takes
+the earlier of their dates. Taking a source out of one of its contexts
+while it stays in others drops its items' state in that context only.
+Upgrading splits a group whose
 items were in several contexts into one for each, each keeping its snooze,
 dates and title, and forgets items grouped by hand across contexts.
 

@@ -414,7 +414,8 @@ pub enum Filter {
     Snoozed,
 }
 
-/// Lists the groups of items from the given sources, with only those items.
+/// Lists the groups in `context` of items from the given sources (which
+/// should be in it), with only those items.
 ///
 /// Groups with a due or scheduled date (see [`Group`]) come first, by the later of the two (or the
 /// one they have), earliest first: overdue ones, longest overdue first, then
@@ -429,6 +430,7 @@ pub enum Filter {
 /// of the given sources refers to (see [`crate::jobs`]) are left out.
 pub async fn list_groups(
     pool: &SqlitePool,
+    context: &str,
     source_ids: &[&str],
     filter: Filter,
     now: DateTime<Utc>,
@@ -452,12 +454,12 @@ pub async fn list_groups(
                g.snoozed_until, g.snoozed_forever, g.due_override, g.scheduled_override,
                g.title AS group_title, g.summary
         FROM (
-            SELECT items.*, s.context_id, ROW_NUMBER() OVER (
-                PARTITION BY s.context_id, url
-                ORDER BY due IS NULL, due, modified DESC, source_id, item_id
+            SELECT items.*, sc.context_id, ROW_NUMBER() OVER (
+                PARTITION BY url
+                ORDER BY due IS NULL, due, modified DESC, items.source_id, item_id
             ) AS copy
-            FROM items JOIN sources s ON s.id = items.source_id
-            WHERE source_id IN (SELECT value FROM json_each(?1))
+            FROM items JOIN source_contexts sc ON sc.source_id = items.source_id
+            WHERE sc.context_id = ?2 AND items.source_id IN (SELECT value FROM json_each(?1))
         ) i
         JOIN group_members m ON m.context_id = i.context_id AND m.url = i.url
         JOIN groups g ON g.id = m.group_id
@@ -466,6 +468,7 @@ pub async fn list_groups(
         "#,
     )
     .bind(source_ids)
+    .bind(context)
     .fetch_all(pool)
     .await?;
     let references: Vec<Reference> = rows
@@ -573,31 +576,33 @@ pub async fn join_groups(
     Ok(Some(true))
 }
 
-/// Takes an item out of the group it was put in by hand (see
+/// Takes an item out of the group in `context` it was put in by hand (see
 /// [`groups::ungroup`]). Returns its group afterwards, or None if there is
-/// no such item.
+/// no such item in the context.
 pub async fn remove_from_group(
     pool: &SqlitePool,
+    context: &str,
     source_id: &str,
     item_id: &str,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<i64>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let item: Option<(String, String)> = sqlx::query_as(
-        "SELECT s.context_id, i.url FROM items i JOIN sources s ON s.id = i.source_id
-         WHERE i.source_id = ?1 AND i.item_id = ?2",
+    let url: Option<String> = sqlx::query_scalar(
+        "SELECT i.url FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
+         WHERE sc.context_id = ?1 AND i.source_id = ?2 AND i.item_id = ?3",
     )
+    .bind(context)
     .bind(source_id)
     .bind(item_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((context, url)) = item else {
+    let Some(url) = url else {
         return Ok(None);
     };
-    groups::ungroup(&mut tx, &context, &url, now).await?;
+    groups::ungroup(&mut tx, context, &url, now).await?;
     let group =
         sqlx::query_scalar("SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2")
-            .bind(&context)
+            .bind(context)
             .bind(&url)
             .fetch_one(&mut *tx)
             .await?;
@@ -618,8 +623,8 @@ pub async fn group_exists(pool: &SqlitePool, id: i64) -> sqlx::Result<bool> {
 pub async fn group_items(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as(
         "SELECT i.source_id, i.item_id FROM items i
-         JOIN sources s ON s.id = i.source_id
-         JOIN group_members m ON m.context_id = s.context_id AND m.url = i.url
+         JOIN source_contexts sc ON sc.source_id = i.source_id
+         JOIN group_members m ON m.context_id = sc.context_id AND m.url = i.url
          WHERE m.group_id = ?1
          ORDER BY i.source_id, i.item_id",
     )
@@ -663,8 +668,8 @@ async fn group_dates(conn: &mut SqliteConnection) -> sqlx::Result<HashMap<i64, G
                 MIN(CASE WHEN NOT m.scheduled_overridden THEN i.scheduled END)
          FROM group_members m
          JOIN groups g ON g.id = m.group_id
-         JOIN sources s ON s.context_id = m.context_id
-         JOIN items i ON i.source_id = s.id AND i.url = m.url
+         JOIN source_contexts sc ON sc.context_id = m.context_id
+         JOIN items i ON i.source_id = sc.source_id AND i.url = m.url
          GROUP BY m.group_id",
     )
     .fetch_all(conn)
@@ -739,7 +744,7 @@ fn shown<'a>(
 }
 
 /// Replaces all stored items for a source, groups them again with the
-/// other sources' of its context and records a successful fetch with its
+/// other sources' of its contexts and records a successful fetch with its
 /// `warning`. `defaulted` holds the ids of items whose due date is the
 /// source's default.
 pub async fn replace_items(
@@ -851,7 +856,7 @@ pub async fn replace_items(
             sqlx::query(
                 "UPDATE group_members SET due_overridden = 0
                  WHERE url = ?1
-                   AND context_id = (SELECT context_id FROM sources WHERE id = ?3)
+                   AND context_id IN (SELECT context_id FROM source_contexts WHERE source_id = ?3)
                    AND group_id NOT IN (SELECT id FROM groups WHERE due_override = ?2)",
             )
             .bind(&item.url)
@@ -867,7 +872,7 @@ pub async fn replace_items(
             sqlx::query(
                 "UPDATE group_members SET scheduled_overridden = 0
                  WHERE url = ?1
-                   AND context_id = (SELECT context_id FROM sources WHERE id = ?3)
+                   AND context_id IN (SELECT context_id FROM source_contexts WHERE source_id = ?3)
                    AND group_id NOT IN (SELECT id FROM groups WHERE scheduled_override = ?2)",
             )
             .bind(&item.url)
@@ -1145,13 +1150,12 @@ mod tests {
             .await
             .unwrap();
         for id in ids {
-            sqlx::query(
-                "INSERT INTO sources (id, type, name, context_id) VALUES (?1, 's', ?1, 'c')",
-            )
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
+            for query in [
+                "INSERT INTO sources (id, type, name) VALUES (?1, 's', ?1)",
+                "INSERT INTO source_contexts (source_id, context_id) VALUES (?1, 'c')",
+            ] {
+                sqlx::query(query).bind(id).execute(pool).await.unwrap();
+            }
         }
     }
 
@@ -1186,7 +1190,7 @@ mod tests {
 
     /// Every listed group's items, in order.
     async fn items(pool: &SqlitePool, sources: &[&str], filter: Filter, now: u32) -> Vec<Item> {
-        list_groups(pool, sources, filter, time(now))
+        list_groups(pool, "c", sources, filter, time(now))
             .await
             .unwrap()
             .into_iter()
@@ -1213,11 +1217,11 @@ mod tests {
 
     /// The listed groups' state, by the id of their lead.
     async fn states(pool: &SqlitePool, now: u32) -> Vec<(String, GroupState)> {
-        let mut groups = list_groups(pool, &["a", "b"], Filter::Active, time(now))
+        let mut groups = list_groups(pool, "c", &["a", "b"], Filter::Active, time(now))
             .await
             .unwrap();
         groups.extend(
-            list_groups(pool, &["a", "b"], Filter::Snoozed, time(now))
+            list_groups(pool, "c", &["a", "b"], Filter::Snoozed, time(now))
                 .await
                 .unwrap(),
         );
@@ -1429,7 +1433,7 @@ mod tests {
         set_due_override(&pool, two, Some(date(5))).await.unwrap();
         assert_eq!(ids(&pool, &["a"], Filter::Active, 1).await, ["a/2", "a/1"]);
 
-        let groups = list_groups(&pool, &["a"], Filter::Active, time(1))
+        let groups = list_groups(&pool, "c", &["a"], Filter::Active, time(1))
             .await
             .unwrap();
         // The group's due date is the override.
@@ -1479,7 +1483,7 @@ mod tests {
                 "a/neither"
             ]
         );
-        let groups = list_groups(&pool, &["a"], Filter::Active, time(1))
+        let groups = list_groups(&pool, "c", &["a"], Filter::Active, time(1))
             .await
             .unwrap();
         assert_eq!(groups[0].scheduled, Some(date(12)));
@@ -1524,7 +1528,7 @@ mod tests {
         .unwrap();
         let one = group(&pool, "1").await;
         let scheduled = async || {
-            list_groups(&pool, &["a"], Filter::Active, time(1))
+            list_groups(&pool, "c", &["a"], Filter::Active, time(1))
                 .await
                 .unwrap()[0]
                 .state
@@ -1563,7 +1567,7 @@ mod tests {
             .unwrap();
         for until in [Some(time(5)), None] {
             set_snooze(&pool, one, until).await.unwrap();
-            let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(2))
+            let snoozed = list_groups(&pool, "c", &["a"], Filter::Snoozed, time(2))
                 .await
                 .unwrap();
             assert_eq!(
@@ -1572,7 +1576,7 @@ mod tests {
                 "snoozed until {until:?}"
             );
             clear_snooze(&pool, one).await.unwrap();
-            let active = list_groups(&pool, &["a"], Filter::Active, time(2))
+            let active = list_groups(&pool, "c", &["a"], Filter::Active, time(2))
                 .await
                 .unwrap();
             assert_eq!(active[0].state.scheduled_override, Some(date(1)));
@@ -1796,7 +1800,7 @@ mod tests {
         assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await, ["a/2"]);
         assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 4).await, ["a/1"]);
 
-        let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(4))
+        let snoozed = list_groups(&pool, "c", &["a"], Filter::Snoozed, time(4))
             .await
             .unwrap();
         assert_eq!(snoozed[0].state.snoozed_until, Some(time(5)));
@@ -1804,7 +1808,7 @@ mod tests {
 
         let at_expiry = time(5);
         assert_eq!(
-            list_groups(&pool, &["a"], Filter::Active, at_expiry)
+            list_groups(&pool, "c", &["a"], Filter::Active, at_expiry)
                 .await
                 .unwrap()
                 .len(),
@@ -1813,6 +1817,7 @@ mod tests {
         assert!(
             list_groups(
                 &pool,
+                "c",
                 &["a"],
                 Filter::Snoozed,
                 at_expiry - Duration::milliseconds(1)
@@ -1840,7 +1845,7 @@ mod tests {
         let one = group(&pool, "1").await;
         set_snooze(&pool, one, None).await.unwrap();
         assert!(ids(&pool, &["a"], Filter::Active, 30).await.is_empty());
-        let snoozed = list_groups(&pool, &["a"], Filter::Snoozed, time(30))
+        let snoozed = list_groups(&pool, "c", &["a"], Filter::Snoozed, time(30))
             .await
             .unwrap();
         assert!(snoozed[0].state.snoozed_forever);
@@ -1943,7 +1948,7 @@ mod tests {
         .await
         .unwrap();
 
-        let active = list_groups(&pool, &["a"], Filter::Active, time(2))
+        let active = list_groups(&pool, "c", &["a"], Filter::Active, time(2))
             .await
             .unwrap();
         assert_eq!(active.len(), 2);
@@ -2005,7 +2010,7 @@ mod tests {
         .await
         .unwrap();
 
-        let groups = list_groups(&pool, &["a", "b"], Filter::Active, time(1))
+        let groups = list_groups(&pool, "c", &["a", "b"], Filter::Active, time(1))
             .await
             .unwrap();
         let members: Vec<Vec<&str>> = groups
@@ -2026,7 +2031,7 @@ mod tests {
         );
 
         // Only the listed sources' items are shown.
-        let groups = list_groups(&pool, &["b"], Filter::Active, time(1))
+        let groups = list_groups(&pool, "c", &["b"], Filter::Active, time(1))
             .await
             .unwrap();
         assert_eq!(groups.len(), 1);
@@ -2037,7 +2042,7 @@ mod tests {
 
     /// The listed groups' members' ids.
     async fn members(pool: &SqlitePool) -> Vec<Vec<String>> {
-        list_groups(pool, &["a", "b"], Filter::Active, time(1))
+        list_groups(pool, "c", &["a", "b"], Filter::Active, time(1))
             .await
             .unwrap()
             .into_iter()
@@ -2362,7 +2367,9 @@ mod tests {
         assert_eq!(group(&pool, "three").await, joined);
 
         // Removing one leaves the others together.
-        let removed = remove_from_group(&pool, "a", "one", time(2)).await.unwrap();
+        let removed = remove_from_group(&pool, "c", "a", "one", time(2))
+            .await
+            .unwrap();
         assert_eq!(removed, Some(group(&pool, "one").await));
         assert!(group(&pool, "one").await != joined);
         assert_eq!(group(&pool, "two").await, group(&pool, "three").await);
@@ -2375,7 +2382,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            remove_from_group(&pool, "a", "missing", time(2))
+            remove_from_group(&pool, "c", "a", "missing", time(2))
                 .await
                 .unwrap(),
             None
@@ -2538,7 +2545,7 @@ mod tests {
         .unwrap();
         assert_eq!(group(&pool, "solo").await, group(&pool, "two").await);
         assert_eq!(state("solo").await.0.as_deref(), Some("Bugs"));
-        remove_from_group(&pool, "a", "solo", time(1))
+        remove_from_group(&pool, "c", "a", "solo", time(1))
             .await
             .unwrap();
         assert_eq!(state("two").await.0.as_deref(), Some("Bugs"));
@@ -2547,7 +2554,7 @@ mod tests {
 
     /// The listed group with the item `id`.
     async fn group_of(pool: &SqlitePool, id: &str) -> Group {
-        list_groups(pool, &["a", "b"], Filter::Active, time(1))
+        list_groups(pool, "c", &["a", "b"], Filter::Active, time(1))
             .await
             .unwrap()
             .into_iter()
@@ -2642,6 +2649,31 @@ mod tests {
         // Later than the group: the group's date stays.
         fetch_group(&pool, &[("x", Some(30)), ("y", Some(4))]).await;
         assert_eq!(group_of(&pool, "x").await.due, Some(date(25)));
+    }
+
+    #[tokio::test]
+    async fn dates_changing_count_again_in_every_context_of_the_source() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        sqlx::query("INSERT INTO source_contexts (source_id, context_id) VALUES ('a', 'd')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        fetch_group(&pool, &[("x", Some(3)), ("y", Some(4))]).await;
+        for context in ["c", "d"] {
+            let id = group_in(&pool, context, "x").await;
+            set_due_override(&pool, id, Some(date(25))).await.unwrap();
+        }
+        fetch_group(&pool, &[("x", Some(8)), ("y", Some(4))]).await;
+        assert_eq!(
+            marks(&pool).await,
+            [
+                ("x".into(), false, false),
+                ("x".into(), false, false),
+                ("y".into(), true, false),
+                ("y".into(), true, false)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2881,7 +2913,8 @@ mod tests {
     async fn add_other_context(pool: &SqlitePool) {
         for query in [
             "INSERT INTO contexts (id, name, position) VALUES ('d', 'D', 1)",
-            "INSERT INTO sources (id, type, name, context_id) VALUES ('x', 's', 'x', 'd')",
+            "INSERT INTO sources (id, type, name) VALUES ('x', 's', 'x')",
+            "INSERT INTO source_contexts (source_id, context_id) VALUES ('x', 'd')",
         ] {
             sqlx::query(query).execute(pool).await.unwrap();
         }
@@ -2897,13 +2930,14 @@ mod tests {
             .unwrap()
     }
 
-    /// The state of the only group listed (snoozed or not) for `source`.
-    async fn state_of(pool: &SqlitePool, source: &str) -> GroupState {
-        let mut groups = list_groups(pool, &[source], Filter::Active, time(1))
+    /// The state of the only group listed (snoozed or not) in `context` for
+    /// `source`.
+    async fn state_of(pool: &SqlitePool, context: &str, source: &str) -> GroupState {
+        let mut groups = list_groups(pool, context, &[source], Filter::Active, time(1))
             .await
             .unwrap();
         groups.extend(
-            list_groups(pool, &[source], Filter::Snoozed, time(1))
+            list_groups(pool, context, &[source], Filter::Snoozed, time(1))
                 .await
                 .unwrap(),
         );
@@ -2945,14 +2979,14 @@ mod tests {
         set_title(&pool, d, Some("D")).await.unwrap();
         set_due_override(&pool, d, Some(date(5))).await.unwrap();
         assert_eq!(
-            state_of(&pool, "a").await,
+            state_of(&pool, "c", "a").await,
             GroupState {
                 snoozed_forever: true,
                 ..GroupState::default()
             }
         );
         assert_eq!(
-            state_of(&pool, "x").await,
+            state_of(&pool, "d", "x").await,
             GroupState {
                 title: Some("D".into()),
                 due_override: Some(date(5)),
@@ -2963,10 +2997,6 @@ mod tests {
             marks(&pool).await,
             [("bug".into(), false, false), ("bug".into(), true, false)]
         );
-
-        // Sources of both contexts listed together list both.
-        assert_eq!(ids(&pool, &["a", "x"], Filter::Active, 1).await, ["x/bug"]);
-        assert_eq!(ids(&pool, &["a", "x"], Filter::Snoozed, 1).await, ["a/bug"]);
     }
 
     #[tokio::test]
@@ -3066,7 +3096,7 @@ mod tests {
             .await
             .unwrap();
 
-        sqlx::query("UPDATE sources SET context_id = 'd' WHERE id = 'a'")
+        sqlx::query("UPDATE source_contexts SET context_id = 'd' WHERE source_id = 'a'")
             .execute(&pool)
             .await
             .unwrap();
@@ -3081,7 +3111,7 @@ mod tests {
         assert!(!group_exists(&pool, two).await.unwrap());
         // "one" alone takes its group's state; "two" joins "three", merging
         // their states.
-        let groups = list_groups(&pool, &["a", "x"], Filter::Snoozed, time(1))
+        let groups = list_groups(&pool, "d", &["a", "x"], Filter::Snoozed, time(1))
             .await
             .unwrap();
         assert_eq!(groups.len(), 1);
@@ -3089,13 +3119,58 @@ mod tests {
         assert_eq!(groups[0].state.snoozed_until, Some(time(9)));
         let merged = group_in(&pool, "d", "two").await;
         assert_eq!(group_in(&pool, "d", "three").await, merged);
-        let groups = list_groups(&pool, &["a", "x"], Filter::Active, time(1))
+        let groups = list_groups(&pool, "d", &["a", "x"], Filter::Active, time(1))
             .await
             .unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].id, merged);
         assert_eq!(groups[0].state.title.as_deref(), Some("Two"));
         assert_eq!(groups[0].state.due_override, Some(date(5)));
+    }
+
+    #[tokio::test]
+    async fn items_leaving_two_contexts_for_a_third_take_the_firsts_state() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('e', 'E', 2)",
+            "INSERT INTO source_contexts (source_id, context_id) VALUES ('a', 'd')",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        replace_items(
+            &pool,
+            "a",
+            &[item("bug", 1, None)],
+            &HashSet::new(),
+            None,
+            time(1),
+        )
+        .await
+        .unwrap();
+        set_snooze(&pool, group_in(&pool, "c", "bug").await, Some(time(9)))
+            .await
+            .unwrap();
+        set_snooze(&pool, group_in(&pool, "d", "bug").await, None)
+            .await
+            .unwrap();
+
+        sqlx::query("DELETE FROM source_contexts WHERE source_id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO source_contexts (source_id, context_id) VALUES ('a', 'e')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        regroup(&pool, time(1)).await.unwrap();
+        assert_eq!(
+            state_of(&pool, "e", "a").await,
+            GroupState {
+                snoozed_until: Some(time(9)),
+                ..GroupState::default()
+            }
+        );
     }
 
     #[tokio::test]
@@ -3118,7 +3193,7 @@ mod tests {
         set_title(&pool, id, Some("Bug")).await.unwrap();
         set_snooze(&pool, id, None).await.unwrap();
 
-        sqlx::query("UPDATE sources SET context_id = 'd' WHERE id = 'a'")
+        sqlx::query("UPDATE source_contexts SET context_id = 'd' WHERE source_id = 'a'")
             .execute(&pool)
             .await
             .unwrap();
@@ -3127,7 +3202,7 @@ mod tests {
         // snooze, not being new, but not the title.
         assert_eq!(group_in(&pool, "c", "patch").await, id);
         assert_eq!(
-            state_of(&pool, "b").await,
+            state_of(&pool, "c", "b").await,
             GroupState {
                 snoozed_forever: true,
                 title: Some("Bug".into()),
@@ -3135,7 +3210,7 @@ mod tests {
             }
         );
         assert_eq!(
-            state_of(&pool, "a").await,
+            state_of(&pool, "d", "a").await,
             GroupState {
                 snoozed_forever: true,
                 ..GroupState::default()
@@ -3472,6 +3547,65 @@ mod tests {
             group,
             (7, Some("Kept".to_string()), Some("2026-01-20".to_string()))
         );
+    }
+
+    #[tokio::test]
+    async fn migration_moves_sources_contexts_to_memberships() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(37, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0), ('d', 'D', 1)",
+            "INSERT INTO sources (id, type, name, context_id)
+             VALUES ('a', 's', 'A', 'c'), ('x', 's', 'X', 'd')",
+            "INSERT INTO items (source_id, item_id, title, url, modified)
+             VALUES ('a', '1', 'One', 'u1', 0), ('x', '2', 'Two', 'u2', 0)",
+            "INSERT INTO jobs (source_id, job_id, name, url, status, started, refs, hidden)
+             VALUES ('x', 'j', 'Job', 'u', 'complete', 1, '[]', 1)",
+            "INSERT INTO groups (id, snoozed_forever, title, due_override)
+             VALUES (5, 1, 'T', '2026-01-05')",
+            "INSERT INTO group_members (context_id, url, group_id, due_overridden)
+             VALUES ('c', 'u1', 5, 1)",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run(&pool).await.unwrap();
+
+        let memberships: Vec<(String, String)> =
+            sqlx::query_as("SELECT source_id, context_id FROM source_contexts ORDER BY source_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            memberships,
+            [
+                ("a".to_string(), "c".to_string()),
+                ("x".to_string(), "d".to_string())
+            ]
+        );
+        let left: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM items), (SELECT count(*) FROM jobs WHERE hidden)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, (2, 1));
+
+        // The regroup on startup keeps the group and its state.
+        regroup(&pool, Utc::now()).await.unwrap();
+        let group: (i64, bool, bool, Option<String>) = sqlx::query_as(
+            "SELECT g.id, m.due_overridden, g.snoozed_forever, g.title FROM group_members m
+             JOIN groups g ON g.id = m.group_id
+             WHERE m.context_id = 'c' AND m.url = 'u1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(group, (5, true, true, Some("T".to_string())));
     }
 
     #[tokio::test]

@@ -22,9 +22,9 @@ export function slugify(name: string): string {
 /** The values edited in the source form. */
 export interface SourceFormValues {
   name: string;
-  /** The id of the context the source is shown in; blank if none is
+  /** The ids of the contexts the source is shown in; empty if none is
    * chosen. */
-  context: string;
+  contexts: string[];
   /** Type specific settings by field key, as entered: booleans for
    * checkboxes, else strings. */
   fields: Record<string, string | boolean>;
@@ -44,7 +44,7 @@ export function initialValues(
   if (!source) {
     return {
       name: "",
-      context: defaultContext ?? "",
+      contexts: defaultContext == null ? [] : [defaultContext],
       fields: {},
       dueDays: "",
       businessDays: false,
@@ -58,7 +58,7 @@ export function initialValues(
   }
   return {
     name: source.name,
-    context: source.context,
+    contexts: source.contexts,
     fields,
     dueDays: source.default_due ? String(source.default_due.days) : "",
     businessDays: source.default_due?.business_days ?? false,
@@ -95,7 +95,7 @@ export function sourceSettings(
   }
   let settings: SourceSettings = {
     name: values.name.trim(),
-    context: values.context,
+    contexts: values.contexts,
     config,
   };
   if (creating) {

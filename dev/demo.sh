@@ -2,7 +2,8 @@
 # Seeds the demo server (`mise run demo:server`, on :8081) with a "Demo"
 # context holding one stub source of the items in demo-items.jq, two of
 # the calendar events in demo-events.jq and one, "Try", of the jobs in
-# demo-jobs.jq, once the server is up. Run from the repository root against
+# demo-jobs.jq, once the server is up. A second context, "Planning", shares
+# the items' source with "Demo", with none of the state set below. Run from the repository root against
 # a fresh database, as `mise run demo` does.
 set -euo pipefail
 
@@ -27,15 +28,16 @@ if ! request GET /sources | jq -e 'length == 0' >/dev/null ||
 fi
 
 request POST /contexts '{"id": "demo", "name": "Demo", "icon": null}' >/dev/null
+request POST /contexts '{"id": "planning", "name": "Planning", "icon": null}' >/dev/null
 jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
-  '{type: "stub", name: "Demo", context: "demo", config: {items: $items[0]}}' |
+  '{type: "stub", name: "Demo", contexts: ["demo", "planning"], config: {items: $items[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # Two stub calendars of the events in demo-events.jq, for the agenda.
 events=$(jq -n -f dev/demo-events.jq)
 for calendar in work team; do
   jq -n --argjson events "$events" --arg calendar "$calendar" \
-    '{type: "stub", name: "\($calendar | ascii_upcase[:1] + .[1:]) calendar", context: "demo",
+    '{type: "stub", name: "\($calendar | ascii_upcase[:1] + .[1:]) calendar", contexts: ["demo"],
       config: {events: $events[$calendar]}}' |
     curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 done
@@ -43,7 +45,7 @@ done
 # A stub source of the try pushes, reviews and landing in demo-jobs.jq, for the
 # jobs drawer.
 jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
-  '{type: "stub", name: "Try", context: "demo", config: {jobs: $jobs[0]}}' |
+  '{type: "stub", name: "Try", contexts: ["demo"], config: {jobs: $jobs[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # The user's state for some items' groups, once the first fetch is stored.
