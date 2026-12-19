@@ -104,7 +104,7 @@ describe("relativeDay", () => {
   });
 });
 
-/** Labels and local dates of presets, e.g. "Tomorrow 1/8 9:00". */
+/** Labels and local dates of presets, e.g. "Tomorrow 1/8 8:00". */
 function described(presets: DatePreset[]): string[] {
   return presets.map(
     ({ label, date }) =>
@@ -117,36 +117,36 @@ describe("snoozePresets", () => {
   it("offers tomorrow, the weekend, next week and next month", () => {
     let wednesday = new Date(2026, 0, 7, 14, 30);
     expect(described(snoozePresets(wednesday))).toEqual([
-      "Tomorrow 1/8 9:00",
-      "This weekend 1/10 9:00",
-      "Next week 1/12 9:00",
-      "Next month 2/1 9:00",
+      "Tomorrow 1/8 8:00",
+      "This weekend 1/10 8:00",
+      "Next week 1/12 8:00",
+      "Next month 2/1 8:00",
     ]);
   });
 
   it("skips the weekend on a Friday", () => {
     let friday = new Date(2026, 0, 9, 8, 0);
     expect(described(snoozePresets(friday))).toEqual([
-      "Tomorrow 1/10 9:00",
-      "Next week 1/12 9:00",
-      "Next month 2/1 9:00",
+      "Tomorrow 1/10 8:00",
+      "Next week 1/12 8:00",
+      "Next month 2/1 8:00",
     ]);
   });
 
   it("offers next weekend during a weekend", () => {
     let saturday = new Date(2026, 0, 10, 8, 0);
     expect(described(snoozePresets(saturday))).toEqual([
-      "Tomorrow 1/11 9:00",
-      "Next week 1/12 9:00",
-      "Next weekend 1/17 9:00",
-      "Next month 2/1 9:00",
+      "Tomorrow 1/11 8:00",
+      "Next week 1/12 8:00",
+      "Next weekend 1/17 8:00",
+      "Next month 2/1 8:00",
     ]);
     // On Sunday, next week is tomorrow.
     let sunday = new Date(2026, 0, 11, 8, 0);
     expect(described(snoozePresets(sunday))).toEqual([
-      "Tomorrow 1/12 9:00",
-      "Next weekend 1/17 9:00",
-      "Next month 2/1 9:00",
+      "Tomorrow 1/12 8:00",
+      "Next weekend 1/17 8:00",
+      "Next month 2/1 8:00",
     ]);
   });
 
@@ -154,17 +154,17 @@ describe("snoozePresets", () => {
     // The 1st of next month is a Sunday, before next week's Monday.
     let thursday = new Date(2026, 0, 29, 8, 0);
     expect(described(snoozePresets(thursday))).toEqual([
-      "Tomorrow 1/30 9:00",
-      "This weekend 1/31 9:00",
-      "Next month 2/1 9:00",
-      "Next week 2/2 9:00",
+      "Tomorrow 1/30 8:00",
+      "This weekend 1/31 8:00",
+      "Next month 2/1 8:00",
+      "Next week 2/2 8:00",
     ]);
     // And on the last day of the month it's tomorrow.
     let lastDay = new Date(2026, 2, 31, 8, 0);
     expect(described(snoozePresets(lastDay))).toEqual([
-      "Tomorrow 4/1 9:00",
-      "This weekend 4/4 9:00",
-      "Next week 4/6 9:00",
+      "Tomorrow 4/1 8:00",
+      "This weekend 4/4 8:00",
+      "Next week 4/6 8:00",
     ]);
   });
 
@@ -172,13 +172,33 @@ describe("snoozePresets", () => {
     let wednesday = new Date(2026, 0, 7, 14, 30);
     let due = "2026-01-20";
     expect(described(snoozePresets(wednesday, due))).toEqual([
-      "Tomorrow 1/8 9:00",
-      "This weekend 1/10 9:00",
-      "Next week 1/12 9:00",
+      "Tomorrow 1/8 8:00",
+      "This weekend 1/10 8:00",
+      "Next week 1/12 8:00",
       "One week before due 1/13 8:00",
       "One day before due 1/19 8:00",
-      "Next month 2/1 9:00",
+      "Next month 2/1 8:00",
     ]);
+  });
+
+  it("offers the scheduled date unless it's after the due date", () => {
+    let wednesday = new Date(2026, 0, 7, 14, 30);
+    let earliest = (due: string | null, scheduled: string | null) =>
+      described(snoozePresets(wednesday, due, scheduled)).filter((preset) =>
+        preset.startsWith("When"),
+      );
+    expect(earliest(null, "2026-01-15")).toEqual(["When scheduled 1/15 8:00"]);
+    expect(earliest("2026-01-20", "2026-01-15")).toEqual([
+      "When scheduled 1/15 8:00",
+    ]);
+    expect(earliest("2026-01-15", "2026-01-15")).toEqual([
+      "When scheduled 1/15 8:00",
+    ]);
+    expect(earliest("2026-01-14", "2026-01-15")).toEqual([]);
+    expect(earliest("2026-01-14", null)).toEqual([]);
+    // Not once it has passed, e.g. scheduled for today.
+    expect(earliest(null, "2026-01-07")).toEqual([]);
+    expect(earliest(null, null)).toEqual([]);
   });
 
   it("leaves out times before the due date that have passed", () => {
@@ -196,7 +216,7 @@ describe("snoozePresets", () => {
 
   it("goes to the following Monday on a Monday", () => {
     let monday = new Date(2026, 0, 12, 8, 0);
-    expect(described(snoozePresets(monday))).toContain("Next week 1/19 9:00");
+    expect(described(snoozePresets(monday))).toContain("Next week 1/19 8:00");
   });
 });
 

@@ -102,16 +102,16 @@ export interface DatePreset {
   date: Date;
 }
 
-/** 9am, `days` days after `now`'s date. */
+/** 8am, `days` days after `now`'s date. */
 function morning(now: Date, days: number): Date {
   let date = new Date(now);
   date.setDate(date.getDate() + days);
-  date.setHours(9, 0, 0, 0);
+  date.setHours(8, 0, 0, 0);
   return date;
 }
 
 /**
- * Common future dates, all at 9am local time, in date order: tomorrow, the
+ * Common future dates, all at 8am local time, in date order: tomorrow, the
  * weekend (Saturday; "Next weekend" during one), next week (Monday) and,
  * with `nextMonth`, the 1st of next month. A date that's the same as an
  * earlier one is left out, e.g. the weekend on a Friday, when Saturday is
@@ -133,7 +133,7 @@ export function datePresets(now: Date, nextMonth: boolean): DatePreset[] {
     { label: "Next week", date: morning(now, toMonday) },
   ];
   if (nextMonth) {
-    let first = new Date(now.getFullYear(), now.getMonth() + 1, 1, 9);
+    let first = new Date(now.getFullYear(), now.getMonth() + 1, 1, 8);
     presets.push({ label: "Next month", date: first });
   }
   return inDateOrder(presets);
@@ -158,14 +158,24 @@ function daysBefore(date: string, days: number): Date {
 
 /**
  * Times to snooze until. For an item `due` on a date, these include 8am a
- * day and a week before it, when those are still to come. They're fixed
- * times: moving the due date afterwards doesn't move the snooze.
+ * day and a week before it, and for one `scheduled` for a date no later
+ * than any due date, 8am on that date, when those are still to come.
+ * They're fixed times: moving the dates afterwards doesn't move the
+ * snooze.
  */
 export function snoozePresets(
   now: Date,
   due: string | null = null,
+  scheduled: string | null = null,
 ): DatePreset[] {
   let presets = datePresets(now, true);
+  // "YYYY-MM-DD" strings compare in date order.
+  if (scheduled && (!due || scheduled <= due)) {
+    let date = daysBefore(scheduled, 0);
+    if (date > now) {
+      presets.push({ label: "When scheduled", date });
+    }
+  }
   if (due) {
     for (let [label, days] of [
       ["One day before due", 1],

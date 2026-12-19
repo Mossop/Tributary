@@ -633,7 +633,7 @@ describe("item-row", () => {
     expect(actions[0]).toEqual({ action: "snooze", group, until: null });
     expect(actions[1]).toEqual({ action: "snooze-custom", group });
     expect(actions[2]).toMatchObject({ action: "snooze", group });
-    expect((actions[2] as { until: Date }).until.getHours()).toBe(9);
+    expect((actions[2] as { until: Date }).until.getHours()).toBe(8);
   });
 
   it("fires scheduled date actions from the menu", async () => {

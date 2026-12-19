@@ -1120,7 +1120,7 @@ export class ItemRow extends LitElement {
         </wa-button>`;
     }
 
-    let presets = snoozePresets(this.now, this.group.due);
+    let presets = snoozePresets(this.now, this.group.due, this.group.scheduled);
     let onSnooze = (event: CustomEvent<{ item: { value: string } }>) => {
       let value = event.detail.item.value;
       if (value == "custom") {
