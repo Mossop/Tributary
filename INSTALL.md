@@ -891,8 +891,9 @@ Snoozed items are hidden until a date and time, or forever. Besides
 tomorrow, the weekend, next week and next month, the Snooze menu offers
 the item's scheduled date, unless that's after its due date, and a day and
 a week before its due date, while those are still to come. All of them are
-at 8am. The Snoozed view (`/c/<context>/snoozed`) lists them and lets you
-unsnooze them.
+at 8am. Where two fall on the same day, only one is shown: one from the
+due date, else the scheduled date, else the general one. The Snoozed
+view (`/c/<context>/snoozed`) lists them and lets you unsnooze them.
 Snoozing leaves the scheduled date alone. A new item joining a snoozed
 group (say a new email or review request about it) brings the group back,
 however long it was snoozed for, so you see that something arrived.

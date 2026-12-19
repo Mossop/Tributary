@@ -214,6 +214,21 @@ describe("snoozePresets", () => {
     expect(overdue).not.toContain("One week before due");
   });
 
+  it("prefers due, then scheduled, presets to others at the same time", () => {
+    let wednesday = new Date(2026, 0, 7, 14, 30);
+    // Scheduled for tomorrow, due the day after.
+    let presets = described(
+      snoozePresets(wednesday, "2026-01-09", "2026-01-08"),
+    );
+    expect(presets).toContain("One day before due 1/8 8:00");
+    expect(presets).not.toContain("When scheduled 1/8 8:00");
+    expect(presets).not.toContain("Tomorrow 1/8 8:00");
+    // Scheduled for next Monday.
+    presets = described(snoozePresets(wednesday, null, "2026-01-12"));
+    expect(presets).toContain("When scheduled 1/12 8:00");
+    expect(presets).not.toContain("Next week 1/12 8:00");
+  });
+
   it("goes to the following Monday on a Monday", () => {
     let monday = new Date(2026, 0, 12, 8, 0);
     expect(described(snoozePresets(monday))).toContain("Next week 1/19 8:00");

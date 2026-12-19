@@ -140,7 +140,7 @@ export function datePresets(now: Date, nextMonth: boolean): DatePreset[] {
 }
 
 /** `presets` in date order, leaving out any with the same date as an
- * earlier one. */
+ * earlier one, keeping the first of them in `presets`. */
 function inDateOrder(presets: DatePreset[]): DatePreset[] {
   let sorted = [...presets].sort((a, b) => a.date.getTime() - b.date.getTime());
   return sorted.filter(
@@ -168,14 +168,9 @@ export function snoozePresets(
   due: string | null = null,
   scheduled: string | null = null,
 ): DatePreset[] {
-  let presets = datePresets(now, true);
-  // "YYYY-MM-DD" strings compare in date order.
-  if (scheduled && (!due || scheduled <= due)) {
-    let date = daysBefore(scheduled, 0);
-    if (date > now) {
-      presets.push({ label: "When scheduled", date });
-    }
-  }
+  // Added most important first, as of two at the same time the first is
+  // kept: those from the due date, then the scheduled date, then the rest.
+  let presets: DatePreset[] = [];
   if (due) {
     for (let [label, days] of [
       ["One day before due", 1],
@@ -187,6 +182,14 @@ export function snoozePresets(
       }
     }
   }
+  // "YYYY-MM-DD" strings compare in date order.
+  if (scheduled && (!due || scheduled <= due)) {
+    let date = daysBefore(scheduled, 0);
+    if (date > now) {
+      presets.push({ label: "When scheduled", date });
+    }
+  }
+  presets.push(...datePresets(now, true));
   return inDateOrder(presets);
 }
 
