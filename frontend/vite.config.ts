@@ -20,6 +20,10 @@ export default defineConfig({
     // work the same. The API server (`mise run dev:server`) is on 8081.
     port: 8080,
     strictPort: true,
+    // Vite rejects Host headers other than localhost and IPs. `mise run
+    // funnel` shares the dev server through `tailscale serve`, which keeps
+    // the tailnet hostname.
+    allowedHosts: [".ts.net"],
     proxy: {
       "/api": "http://127.0.0.1:8081",
     },
