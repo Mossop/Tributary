@@ -69,14 +69,11 @@ source contract and how the tests are set up.
   owner's choice: others fail the fetch.
 - **Google**: APIs answer 403 for a missing scope, a disabled API or rate
   limiting, so only a 401 is taken to mean the access token is bad.
-- **Google Tasks**: a task's `deadline` is returned by the REST API but
-  missing from its published schema, and REST silently ignores writes to
-  it, so `set_due` goes through the Tasks MCP server with the same access
-  token. The OAuth client needs "Use this client for an AI-powered agent"
-  and the Tasks MCP API enabled, and those took a while to apply; until
-  then calls failed with `invalid_token`. REST's `due` needs a full
-  timestamp but only its date counts. Tasks assigned from a Doc or Chat
-  space can't have deadlines.
+- **Google Tasks**: the REST API has read and set a task's `deadline`
+  since 2026-12-16; before that deadlines were changed through the Tasks
+  MCP server. Recurring tasks can't have deadlines. REST's `due` needs a
+  full timestamp but only its date counts. Tasks assigned from a Doc or
+  Chat space can't have deadlines.
 - **Google Calendar**: answering an invitation sends only the user's own
   attendee with `attendeesOmitted`, which the user checked leaves the
   other attendees alone, so there's no GET first. The attendee's email

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,7 +14,6 @@ use super::{
 };
 use crate::accounts::{self, Accounts, GOOGLE};
 use crate::google;
-use crate::mcp::{Mcp, McpError};
 
 const ICON: &str = "https://www.gstatic.com/images/branding/product/1x/tasks_48dp.png";
 /// Read and write access; writing is needed to complete tasks.
@@ -120,7 +119,6 @@ struct Task {
     /// assigned tasks, which can't have deadlines, so they're due then.
     #[serde(default)]
     due: Option<DateTime<Utc>>,
-    /// The deadline isn't in Google's published schema.
     #[serde(default)]
     deadline: Option<Deadline>,
     updated: DateTime<Utc>,
@@ -260,13 +258,19 @@ fn due_field(date: NaiveDate) -> String {
     format!("{date}T00:00:00.000Z")
 }
 
+/// A date as the REST API's `deadline` field takes it.
+fn deadline_field(date: NaiveDate) -> Value {
+    serde_json::json!({
+        "date": { "year": date.year(), "month": date.month(), "day": date.day() },
+    })
+}
+
 /// Calls the Tasks API as an account.
 struct TasksClient {
     accounts: Arc<Accounts>,
     account: String,
     http: reqwest::Client,
     api_url: String,
-    mcp_url: String,
 }
 
 impl TasksClient {
@@ -284,7 +288,6 @@ impl TasksClient {
                 .tasks_api_url
                 .trim_end_matches('/')
                 .to_string(),
-            mcp_url: google.config.tasks_mcp_url.clone(),
         })
     }
 
@@ -333,7 +336,8 @@ impl TasksClient {
         self.get_all("/users/@me/lists", &[]).await
     }
 
-    async fn task(&self, list: &str, task: &str) -> anyhow::Result<Task> {
+    /// A task as the API gives it, whole, for [`Self::update`].
+    async fn task(&self, list: &str, task: &str) -> anyhow::Result<Value> {
         let response = self
             .accounts
             .send_google(&self.account, || {
@@ -381,6 +385,30 @@ impl TasksClient {
         Ok(())
     }
 
+    /// Replaces a task with `body`, the whole task.
+    async fn update(&self, list: &str, task: &str, body: &Value) -> anyhow::Result<()> {
+        let response = self
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .put(format!(
+                        "{}/lists/{}/tasks/{}",
+                        self.api_url,
+                        urlencode(list),
+                        urlencode(task)
+                    ))
+                    .json(body)
+            })
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+        }
+        Ok(())
+    }
+
     /// Deletes a task.
     async fn delete(&self, list: &str, task: &str) -> anyhow::Result<()> {
         let response = self
@@ -403,21 +431,25 @@ impl TasksClient {
         Ok(())
     }
 
-    /// Creates a task titled `title` in `list`, with `notes` and scheduled
-    /// for `due` if given, returning its id.
+    /// Creates a task titled `title` in `list`, with `notes`, a `deadline`
+    /// and scheduled for `due` if given.
     async fn insert(
         &self,
         list: &str,
         title: &str,
         notes: Option<&str>,
+        deadline: Option<NaiveDate>,
         due: Option<NaiveDate>,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<()> {
         let mut task = serde_json::json!({ "title": title });
         if let Some(notes) = notes {
             task["notes"] = notes.into();
         }
         if let Some(due) = due {
             task["due"] = due_field(due).into();
+        }
+        if let Some(deadline) = deadline {
+            task["deadline"] = deadline_field(deadline);
         }
         let response = self
             .accounts
@@ -428,46 +460,12 @@ impl TasksClient {
             })
             .await?;
         let status = response.status();
-        let body: Value = response.json().await.unwrap_or_default();
         if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
             let message = body["error"]["message"].as_str().unwrap_or_default();
             return Err(anyhow!("Google Tasks returned {status}: {message}"));
         }
-        body["id"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("unexpected response from Google Tasks"))
-    }
-
-    /// Sets or, with `None`, removes a task's deadline. The REST API ignores
-    /// changes to deadlines, but the MCP server's `update_task` makes them.
-    async fn set_deadline(&self, task: &str, deadline: Option<NaiveDate>) -> anyhow::Result<()> {
-        let task = web_id(task)?;
-        let arguments = &serde_json::json!({
-            "taskId": task,
-            "deadlineDate": deadline.map(|d| d.to_string()).unwrap_or_default(),
-            "timeZone": "UTC",
-        });
-        // A refused token is None, for `call_google` to try again.
-        self.accounts
-            .call_google(&self.account, |token| async move {
-                let mcp = match Mcp::connect(self.http.clone(), &self.mcp_url, &token).await {
-                    Ok(mcp) => mcp,
-                    Err(McpError::Rejected(_)) => return Ok(None),
-                    Err(error) => {
-                        return Err(anyhow!(error)
-                            .context("couldn't connect to the Google Tasks MCP server"));
-                    }
-                };
-                match mcp.call_tool("update_task", arguments.clone()).await {
-                    Ok(_) => Ok(Some(())),
-                    Err(McpError::Rejected(_)) => Ok(None),
-                    Err(error) => {
-                        Err(anyhow!(error).context("couldn't change the task's deadline"))
-                    }
-                }
-            })
-            .await
+        Ok(())
     }
 
     async fn tasks(&self, list: &str) -> anyhow::Result<Vec<Task>> {
@@ -489,16 +487,6 @@ impl TasksClient {
             .filter(|t| !t.deleted && t.status.as_deref() != Some("completed"))
             .collect())
     }
-}
-
-/// The id the MCP server and web links use for the REST API's task `id`,
-/// which is it base64 encoded.
-fn web_id(id: &str) -> anyhow::Result<String> {
-    use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(id.trim_end_matches('='))
-        .with_context(|| format!("unexpected task id `{id}`"))?;
-    String::from_utf8(bytes).with_context(|| format!("unexpected task id `{id}`"))
 }
 
 fn urlencode(segment: &str) -> String {
@@ -561,14 +549,19 @@ impl GoogleTasksSource {
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
-        if client.task(list, task).await?.assignment_info.is_some() {
-            // Unlike deadlines, the REST API changes due dates.
+        let mut body = client.task(list, task).await?;
+        if body.get("assignmentInfo").is_some() {
             let due = date.map(due_field);
             return client
                 .patch(list, task, serde_json::json!({ "due": due }))
                 .await;
         }
-        client.set_deadline(task, date).await
+        // Google only documents removing a deadline for `tasks.update`, by
+        // sending an empty one, so the whole task is sent back.
+        body["deadline"] = date
+            .map(deadline_field)
+            .unwrap_or_else(|| serde_json::json!({}));
+        client.update(list, task, &body).await
     }
 
     /// Sets or, with `None`, removes the day the task `item_id` is scheduled
@@ -579,7 +572,12 @@ impl GoogleTasksSource {
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
-        if client.task(list, task).await?.assignment_info.is_some() {
+        if client
+            .task(list, task)
+            .await?
+            .get("assignmentInfo")
+            .is_some()
+        {
             return Ok(false);
         }
         let due = date.map(due_field);
@@ -590,7 +588,7 @@ impl GoogleTasksSource {
     }
 
     /// Creates a task in the source's list, or the default list when showing
-    /// every list. Deadlines can only be set once the task exists.
+    /// every list.
     async fn create_task(
         &self,
         title: &str,
@@ -604,11 +602,7 @@ impl GoogleTasksSource {
         } else {
             &self.list
         };
-        let task = client.insert(list, title, notes, scheduled).await?;
-        if deadline.is_some() {
-            client.set_deadline(&task, deadline).await?;
-        }
-        Ok(())
+        client.insert(list, title, notes, deadline, scheduled).await
     }
 
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
@@ -887,20 +881,6 @@ mod tests {
             only_links(Some("Work")).editable_description.as_deref(),
             Some(notes)
         );
-    }
-
-    #[test]
-    fn decodes_web_ids() {
-        // The task's webViewLink is https://tasks.google.com/task/U5wj3rlCIB3sRxxS.
-        assert_eq!(
-            web_id("VTV3ajNybENJQjNzUnh4Uw").unwrap(),
-            "U5wj3rlCIB3sRxxS"
-        );
-        assert_eq!(
-            web_id("WmQ5UjRFU3QzN1NJRi02cA").unwrap(),
-            "Zd9R4ESt37SIF-6p"
-        );
-        assert!(web_id("not base64!").is_err());
     }
 
     #[test]

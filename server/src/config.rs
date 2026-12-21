@@ -52,9 +52,6 @@ pub struct GoogleConfig {
     pub userinfo_url: String,
     #[serde(default = "default_google_tasks_api_url")]
     pub tasks_api_url: String,
-    /// The Tasks MCP server, the only way to change tasks' deadlines.
-    #[serde(default = "default_google_tasks_mcp_url")]
-    pub tasks_mcp_url: String,
     #[serde(default = "default_google_gmail_api_url")]
     pub gmail_api_url: String,
     #[serde(default = "default_google_drive_api_url")]
@@ -77,10 +74,6 @@ fn default_google_userinfo_url() -> String {
 
 fn default_google_tasks_api_url() -> String {
     "https://tasks.googleapis.com/tasks/v1".to_string()
-}
-
-fn default_google_tasks_mcp_url() -> String {
-    "https://tasksmcp.googleapis.com/mcp/v1".to_string()
 }
 
 fn default_google_gmail_api_url() -> String {

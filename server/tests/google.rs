@@ -7,9 +7,7 @@ use axum::http::{Method, Request, StatusCode};
 use reqwest::Url;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use wiremock::matchers::{
-    body_json, body_partial_json, body_string_contains, header, method, path, query_param,
-};
+use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use common::{Answer, TestApp, start, start_with};
@@ -47,7 +45,6 @@ async fn google_app_at(google: &MockServer, public_url: Option<&str>) -> TestApp
             token_url = "{uri}/token"
             userinfo_url = "{uri}/userinfo"
             tasks_api_url = "{uri}/tasks/v1"
-            tasks_mcp_url = "{uri}/tasksmcp"
             gmail_api_url = "{uri}/gmail/v1"
             drive_api_url = "{uri}/drive/v3"
             "#
@@ -1031,42 +1028,6 @@ async fn access_tokens_refused_after_refreshing_ask_for_reconnecting() {
 }
 
 #[tokio::test]
-async fn deadlines_are_tried_again_when_the_mcp_server_refuses_the_token() {
-    let google = MockServer::start().await;
-    let app = google_app(&google).await;
-    let id = connect(&app, &google).await;
-    mock_refresh(&google).await;
-    mock_tasks(&google).await;
-    mock_task(&google, false).await;
-    Mock::given(method("POST"))
-        .and(path("/tasksmcp"))
-        .respond_with(ResponseTemplate::new(401))
-        .up_to_n_times(1)
-        .with_priority(1)
-        .mount(&google)
-        .await;
-    mock_update_task(
-        &google,
-        json!({ "taskId": "t1", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
-    )
-    .await;
-
-    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
-    app.refresh("default").await;
-    let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
-    let (status, body) = app
-        .request(
-            Method::PUT,
-            &format!("/api/groups/{group}/due"),
-            Some(json!({ "due": "2026-03-04" })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert_eq!(refreshes(&google).await, 2);
-    assert_eq!(app.get("/api/accounts").await[0]["revoked"], false);
-}
-
-#[tokio::test]
 async fn sets_due_dates_on_tasks() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;
@@ -1074,10 +1035,9 @@ async fn sets_due_dates_on_tasks() {
     mock_refresh(&google).await;
     mock_tasks(&google).await;
     mock_task(&google, false).await;
-    // The MCP server takes the decoded id.
     mock_update_task(
         &google,
-        json!({ "taskId": "t1", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+        json!({ "date": { "year": 2026, "month": 3, "day": 4 } }),
     )
     .await;
 
@@ -1268,11 +1228,8 @@ async fn removes_due_dates_from_tasks() {
     mock_refresh(&google).await;
     mock_tasks(&google).await;
     mock_task(&google, false).await;
-    mock_update_task(
-        &google,
-        json!({ "taskId": "t1", "deadlineDate": "", "timeZone": "UTC" }),
-    )
-    .await;
+    // An empty deadline removes it.
+    mock_update_task(&google, json!({})).await;
 
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     assert_eq!(
@@ -1493,8 +1450,7 @@ async fn groups_with_other_items_are_scheduled_by_override_too() {
     assert_eq!(joined["scheduled"], "2026-03-04");
 }
 
-/// Mocks creating a task in `list`, with the body `task`, which gets the id
-/// `dDQ` (`t4` base64 encoded).
+/// Mocks creating a task in `list`, with the body `task`.
 async fn mock_insert_task(google: &MockServer, list: &str, task: Value) {
     Mock::given(method("POST"))
         .and(path(format!("/tasks/v1/lists/{list}/tasks")))
@@ -1544,10 +1500,13 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
     mock_refresh(&google).await;
     mock_lists(&google).await;
     mock_tasks(&google).await;
-    mock_insert_task(&google, "@default", json!({ "title": "New task" })).await;
-    mock_update_task(
+    mock_insert_task(
         &google,
-        json!({ "taskId": "t4", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+        "@default",
+        json!({
+            "title": "New task",
+            "deadline": { "date": { "year": 2026, "month": 3, "day": 4 } },
+        }),
     )
     .await;
 
@@ -1571,16 +1530,14 @@ async fn creates_scheduled_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    // Scheduled in the request creating it; the deadline is set afterwards.
     mock_insert_task(
         &google,
         "inbox",
-        json!({ "title": "New task", "due": "2026-03-02T00:00:00.000Z" }),
-    )
-    .await;
-    mock_update_task(
-        &google,
-        json!({ "taskId": "t4", "deadlineDate": "2026-03-04", "timeZone": "UTC" }),
+        json!({
+            "title": "New task",
+            "due": "2026-03-02T00:00:00.000Z",
+            "deadline": { "date": { "year": 2026, "month": 3, "day": 4 } },
+        }),
     )
     .await;
 
@@ -1639,40 +1596,16 @@ async fn mock_task(google: &MockServer, assigned: bool) {
         .await;
 }
 
-/// Mocks the Tasks MCP server, expecting one `update_task` call with
-/// `arguments`.
-async fn mock_update_task(google: &MockServer, arguments: Value) {
-    Mock::given(method("POST"))
-        .and(path("/tasksmcp"))
+/// Expects the task `dDE` in `inbox` to be replaced once, by itself as
+/// `mock_task` gives it with `deadline`.
+async fn mock_update_task(google: &MockServer, deadline: Value) {
+    let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
+    task["deadline"] = deadline;
+    Mock::given(method("PUT"))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(header("authorization", "Bearer access-token"))
-        .and(body_partial_json(json!({ "method": "initialize" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": { "protocolVersion": "2025-06-18", "capabilities": {} },
-        })))
-        .mount(google)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/tasksmcp"))
-        .and(body_partial_json(
-            json!({ "method": "notifications/initialized" }),
-        ))
-        .respond_with(ResponseTemplate::new(202))
-        .mount(google)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/tasksmcp"))
-        .and(header("authorization", "Bearer access-token"))
-        .and(body_partial_json(json!({
-            "method": "tools/call",
-            "params": { "name": "update_task", "arguments": arguments },
-        })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "result": { "content": [{ "type": "text", "text": "{}" }] },
-        })))
+        .and(body_json(task))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
         .expect(1)
         .mount(google)
         .await;

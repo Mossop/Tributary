@@ -271,8 +271,7 @@ client of your own:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
-   API and the Google Tasks MCP API, which changes tasks' deadlines, the
-   Google Calendar API and the Gmail API), and the Google Drive API, which names the Docs and other
+   API, the Google Calendar API and the Gmail API), and the Google Drive API, which names the Docs and other
    Drive files items link to. Changes to the project can take a while to
    apply.
 2. Configure the OAuth consent screen. Choose the user type with the
@@ -283,9 +282,7 @@ client of your own:
    redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
    plain `http` for `localhost`; anywhere else needs `https`. Register
-   each address you reach the dashboard at. For Google Tasks, tick "Use
-   this client for an AI-powered agent", as Google's Tasks MCP server
-   setup asks.
+   each address you reach the dashboard at.
 4. Put the client ID and secret in `[google]`.
 
 The redirect goes back to the address the browser was on when it started

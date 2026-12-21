@@ -151,7 +151,7 @@ tests in `server/tests/` drive the whole server through its API:
   (`tests/github.rs`, `google.rs`, `google_calendar.rs`, `phabricator.rs`,
   `bugzilla.rs`, `slack.rs`, `treeherder.rs`), which is why every source takes a
   configurable API base URL. `tests/google.rs` mocks Google's OAuth, Tasks,
-  Tasks MCP, Gmail and Drive endpoints end to end, `google_calendar.rs` the
+  Gmail and Drive endpoints end to end, `google_calendar.rs` the
   Calendar API, and `tests/summaries.rs` the language model.
   `common::Answer` is a response a test can change with `set`, for a mock
   whose answer changes between fetches.
@@ -223,8 +223,7 @@ registry of source types and the running sources.
   error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
-  `mcp.rs` is a minimal MCP client, used for Slack and for Google Tasks'
-  deadlines.
+  `mcp.rs` is a minimal MCP client, used for Slack.
 - **Groups.** Items carry references to what they're about
   (`sources/references.rs`), and `groups.rs` groups the items of a
   context's sources that share one, or that were joined by hand, never
