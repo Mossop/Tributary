@@ -829,9 +829,10 @@ Unsnooze button. Jobs aren't affected by the kind filter.
 Items that refer to the same thing (a bug, a revision, a pull request, a
 Google Doc, a Slack message, a web page…) are grouped into one row. It
 shows its lead, a task if the group has one, or else an issue, then a
-patch, then a review, with links to what its items have in common. Its "N
-items" badge opens a side drawer listing each item with its own dates and
-quick actions.
+patch, then a review, with links to what its items have in common. Its
+title and its "N items" badge open a side drawer listing each item with
+its own dates and quick actions; an item on its own links to the item
+instead.
 
 A GitHub issue and a pull request with the same repository and number are
 the same thing, as GitHub numbers both in one sequence, and repository

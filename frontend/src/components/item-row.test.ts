@@ -311,7 +311,7 @@ describe("item-row", () => {
     });
     let row = await render({ items: [lead, patch] });
     let root = row.shadowRoot!;
-    expect(root.querySelector("a.title")!.textContent).toBe("The bug");
+    expect(root.querySelector(".title")!.textContent).toBe("The bug");
     // A badge for the group's items, then what they're all about, but not
     // the items themselves or what only some are about.
     expect(tags(row)).toEqual(["2 items", "Bug 4"]);
@@ -329,7 +329,7 @@ describe("item-row", () => {
   it("shows a group's summary unless it has a title", async () => {
     let items = [makeItem({ id: "a" }), makeItem({ id: "b" })];
     let title = (row: ItemRow) =>
-      row.shadowRoot!.querySelector("a.title")!.textContent;
+      row.shadowRoot!.querySelector(".title")!.textContent;
     let row = await render({ items, group: { summary: "Fix it" } });
     expect(title(row)).toBe("Fix it");
     row = await render({ items, group: { summary: "Fix it", title: "Mine" } });
@@ -389,6 +389,16 @@ describe("item-row", () => {
     // Not for a group of one.
     row = await render({ item: makeItem() });
     expect(row.shadowRoot!.querySelector("button.members")).toBeNull();
+  });
+
+  it("opens a group's items from its title rather than linking to its lead", async () => {
+    let items = [makeItem({ id: "1" }), makeItem({ id: "2" })];
+    let row = await render({ items });
+    let actions = listen(row);
+    let root = row.shadowRoot!;
+    expect(root.querySelector("a.title")).toBeNull();
+    root.querySelector<HTMLElement>("button.title")!.click();
+    expect(actions).toEqual([{ action: "open-group", group: row.group }]);
   });
 
   it("shows more than three references as a menu behind a Links badge", async () => {

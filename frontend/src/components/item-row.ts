@@ -658,6 +658,18 @@ export class ItemRow extends LitElement {
         opacity: 1;
       }
 
+      /* A group's title opens the drawer rather than linking anywhere,
+         so it's a button looking like the link an item's title is. */
+      button.title {
+        padding: 0;
+        border: none;
+        background: none;
+        font: inherit;
+        font-weight: var(--wa-font-weight-semibold);
+        text-align: start;
+        cursor: pointer;
+      }
+
       /* At most two lines of the description, cut off with an ellipsis. */
       .description {
         display: -webkit-box;
@@ -1261,14 +1273,25 @@ export class ItemRow extends LitElement {
                   ? renderItemIcon(lead, source, "title-icon")
                   : nothing
               }
-              <a
-                id="title"
-                class="title"
-                href=${lead.link ?? lead.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                >${title}</a
-              >
+              ${
+                single
+                  ? html`<a
+                      id="title"
+                      class="title"
+                      href=${lead.link ?? lead.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >${title}</a
+                    >`
+                  : html`<button
+                      id="title"
+                      class="title"
+                      @click=${() =>
+                        this.fire({ action: "open-group", group: this.group })}
+                    >
+                      ${title}
+                    </button>`
+              }
               <wa-tooltip
                 trigger="hover"
                 for="title"
