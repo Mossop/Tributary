@@ -280,6 +280,7 @@ fn item(client: &Bugzilla, bug: &Bug, description: String, context: String) -> S
         actions: Vec::new(),
         scheduled: None,
         due_from: None,
+        author_active: None,
         references: vec![references::bugzilla(bug.id)],
         link: None,
         context: Some(context),

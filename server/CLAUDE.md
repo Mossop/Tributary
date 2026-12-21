@@ -30,8 +30,8 @@ source contract and how the tests are set up.
   another group; keep it if the table is ever rebuilt.
 - Due and scheduled dates are plain dates everywhere (`NaiveDate`,
   `YYYY-MM-DD` TEXT in the database and strings in the API). Only
-  `created`, `modified`, `due_from` and snoozes are instants, stored as
-  epoch milliseconds.
+  `created`, `modified`, `due_from`, `author_active` and snoozes are
+  instants, stored as epoch milliseconds.
 - Query functions take `now` explicitly, so tests don't depend on the
   clock. Jobs' tests are the exception: the scheduler and the API use
   `Utc::now()`, so their times are relative to the real clock.

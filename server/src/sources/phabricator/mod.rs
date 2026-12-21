@@ -195,9 +195,8 @@ pub struct PhabricatorSource {
     accounts: Arc<Accounts>,
     account: String,
     list: List,
-    /// Work out when reviews were requested, which costs a call per
-    /// revision. My own revisions' histories are read anyway, for their
-    /// review jobs.
+    /// Work out when reviews were requested. Histories are read anyway, for
+    /// when reviews' authors last acted and for my revisions' review jobs.
     due_from: bool,
     lando_url: Option<String>,
     /// Landing jobs' details by job id and the Lando status they were asked
@@ -365,8 +364,7 @@ impl PhabricatorSource {
             let me = conduit.whoami().await?.phid;
             match self.list {
                 List::Review => {
-                    let histories = self.due_from.then_some(&self.histories);
-                    let items = reviews(&conduit, &me, histories).await?;
+                    let items = reviews(&conduit, &me, &self.histories, self.due_from).await?;
                     let items = items.into_iter().map(Listed::from).collect();
                     Ok((items, Vec::new()))
                 }
@@ -715,6 +713,7 @@ fn item(revision: &Revision, description: String) -> SourceItem {
         actions: Vec::new(),
         scheduled: None,
         due_from: None,
+        author_active: None,
         references: refs,
         link: None,
         context: None,
@@ -823,12 +822,25 @@ pub fn sent_back_at(transactions: &[Transaction], fallback: i64) -> i64 {
         .map_or(fallback, |t| t.date_created)
 }
 
-/// Revisions waiting for my review, with when review was requested if
-/// given `histories` to read their transactions through.
+/// When a revision's author last acted on it, in epoch seconds: their latest
+/// comment, inline comment or new diff, else `created`.
+fn author_active_at(transactions: &[Transaction], author: &str, created: i64) -> i64 {
+    transactions
+        .iter()
+        .filter(|t| t.author_phid.as_deref() == Some(author))
+        .filter(|t| matches!(t.kind.as_deref(), Some("comment" | "inline" | "update")))
+        .map(|t| t.date_created)
+        .max()
+        .unwrap_or(created)
+}
+
+/// Revisions waiting for my review, with when their authors last acted, and
+/// with `due_from`, when review was requested.
 async fn reviews(
     conduit: &Conduit,
     me: &str,
-    histories: Option<&Histories>,
+    histories: &Histories,
+    due_from: bool,
 ) -> Result<Vec<SourceItem>, ConduitError> {
     let projects: Vec<Project> = conduit
         .search(
@@ -901,7 +913,11 @@ async fn reviews(
             item.description = Some(description.into());
             item.context = Some(context);
             item.kind = ItemKind::Review;
-            if let Some(histories) = histories {
+            let transactions = history(conduit, histories, revision).await?;
+            let created = revision.fields.date_created;
+            let active = author_active_at(&transactions, &revision.fields.author_phid, created);
+            item.author_active = Some(timestamp(active));
+            if due_from {
                 let (reviewer, older) = match reason {
                     ReviewReason::Direct => {
                         let mine = revision.attachments.reviewers.reviewers.iter();
@@ -910,13 +926,7 @@ async fn reviews(
                     }
                     ReviewReason::Group(group) => (group.as_str(), false),
                 };
-                let transactions = history(conduit, histories, revision).await?;
-                let asked = review_requested_at(
-                    &transactions,
-                    reviewer,
-                    older,
-                    revision.fields.date_created,
-                );
+                let asked = review_requested_at(&transactions, reviewer, older, created);
                 item.due_from = Some(timestamp(asked));
             }
             Ok(item)
@@ -1320,6 +1330,7 @@ mod tests {
             id: 0,
             kind: Some(kind.into()),
             date_created: at,
+            author_phid: None,
             fields,
         }
     }
@@ -1492,6 +1503,32 @@ mod tests {
         sent_back.id = 5;
         // Sent back, then updated, in the same second, listed newest first.
         assert_eq!(review_started_at(&[update, sent_back, requested], 1), 200);
+    }
+
+    #[test]
+    fn finds_when_the_author_last_acted() {
+        const AUTHOR: &str = "PHID-USER-author";
+        let by = |phid: &str, kind: &str, at: i64| Transaction {
+            author_phid: Some(phid.into()),
+            ..transaction(kind, at, json!({}))
+        };
+        for counted in ["comment", "inline", "update"] {
+            let history = [by(AUTHOR, "create", 100), by(AUTHOR, counted, 150)];
+            assert_eq!(author_active_at(&history, AUTHOR, 1), 150, "{counted}");
+        }
+        // Others' actions, and the author's of other kinds, don't count.
+        let history = [
+            by(AUTHOR, "comment", 120),
+            by(ME, "comment", 200),
+            by("PHID-USER-other", "update", 210),
+            by(AUTHOR, "request-review", 220),
+            by(AUTHOR, "reviewers", 230),
+            transaction("comment", 240, json!({})),
+        ];
+        assert_eq!(author_active_at(&history, AUTHOR, 1), 120);
+        // Nothing by the author: when it was created.
+        assert_eq!(author_active_at(&history[1..], AUTHOR, 42), 42);
+        assert_eq!(author_active_at(&[], AUTHOR, 42), 42);
     }
 
     #[test]

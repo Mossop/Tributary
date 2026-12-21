@@ -484,6 +484,7 @@ fn todo_item(
                 actions: Vec::new(),
                 scheduled: None,
                 due_from: None,
+                author_active: None,
                 references: refs,
                 link: None,
                 context: Some(format!(
@@ -571,6 +572,7 @@ fn item(message: &Message, done: &str) -> SourceItem {
         actions: Vec::new(),
         scheduled: None,
         due_from: None,
+        author_active: None,
         references: refs,
         link,
         context: Some(context),

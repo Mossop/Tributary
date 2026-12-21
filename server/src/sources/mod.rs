@@ -286,6 +286,11 @@ pub struct SourceItem {
     /// [`SourceContext::wants_due_from`]. Ignored when `due` is set.
     #[serde(default)]
     pub due_from: Option<DateTime<Utc>>,
+    /// When the author of someone else's patch the user is reviewing last
+    /// acted on it (commented, replied or pushed). Only review items set it;
+    /// with it, the item's group can be snoozed until the author replies.
+    #[serde(default)]
+    pub author_active: Option<DateTime<Utc>>,
     /// What the item is about, including itself (first), e.g. bug 123 or
     /// revision D456 (see [`references`]). Items sharing any are grouped in
     /// the dashboard.

@@ -240,10 +240,14 @@ registry of source types and the running sources.
   reused, and the API answers 404 when a change finds no group. A new
   group takes the merged state of the groups its items were in, but not
   the title of one that another part kept, and an item new to the context
-  joining others unsnoozes their group.
+  joining others unsnoozes their group. A group snoozed until a reply
+  (`snoozed_reply`) stores the latest of its items' `author_active` when
+  snoozed, and regrouping wakes it once an item's is later, or once no
+  item has one; a merged group keeps that snooze only if all its parts
+  had it (from the latest), and otherwise counts it as forever.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
-  `due_from` and snoozes are instants. A group's date is the earliest of
+  `due_from`, `author_active` and snoozes are instants. A group's date is the earliest of
   its items', unless the user set one that some item's source couldn't
   store, which becomes an override on the group. `db::list_groups` works
   out each group's dates and sorts the list.
@@ -466,8 +470,11 @@ that print local times, and `wants_due_from` (see
 Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
 `Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
 `description`, `due` (a `NaiveDate`), `scheduled` (the `NaiveDate` the user
-means to work on it), `icon` (used instead of the source's icon) and
-`actions`. An item's `id` should contain whatever `perform` and the other
+means to work on it), `icon` (used instead of the source's icon),
+`actions` and `author_active`. Set `author_active` only on reviews (someone
+else's patch the user is reviewing), to when its author last commented,
+replied or pushed: with it, the item's group can be snoozed until the
+author replies, which ends once a fetch reports a later time. An item's `id` should contain whatever `perform` and the other
 methods need, e.g. `list/task` for Google Tasks.
 
 An item's `url` identifies it, so it must be unique to that item: the

@@ -205,16 +205,38 @@ pub async fn remove_from_group(
 #[derive(Deserialize)]
 pub struct SnoozeBody {
     /// Snooze until this time, or forever if null.
+    #[serde(default)]
     until: Option<DateTime<Utc>>,
+    /// Snooze until the author of a patch in the group replies.
+    #[serde(default)]
+    until_reply: bool,
 }
 
+/// Snoozes a group until a time (`{"until": ...}`), forever
+/// (`{"until": null}`) or until the author of one of its patches replies
+/// (`{"until_reply": true}`), which needs an item saying when its author was
+/// last active.
 pub async fn snooze_group(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
     Json(body): Json<SnoozeBody>,
 ) -> ApiResult<StatusCode> {
-    found(db::set_snooze(&ws.pool, group, body.until).await?, group)?;
-    Ok(state_changed(&ws, group))
+    if !body.until_reply {
+        found(db::set_snooze(&ws.pool, group, body.until).await?, group)?;
+        return Ok(state_changed(&ws, group));
+    }
+    if body.until.is_some() {
+        return Err(ApiError::BadRequest(
+            "give `until` or `until_reply: true`, not both".to_string(),
+        ));
+    }
+    match db::set_reply_snooze(&ws.pool, group).await? {
+        Some(true) => Ok(state_changed(&ws, group)),
+        Some(false) => Err(ApiError::BadRequest(
+            "nothing in this group can say when its author replies".to_string(),
+        )),
+        None => Err(unknown_group(group)),
+    }
 }
 
 pub async fn unsnooze_group(

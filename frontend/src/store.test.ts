@@ -699,6 +699,22 @@ describe("Store", () => {
     ]);
   });
 
+  it("snoozes until the author replies and reloads", async () => {
+    let calls = routes();
+    await store.start(work);
+    calls.length = 0;
+
+    await store.snoozeUntilReply(makeGroup());
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "PUT /api/groups/1/snooze",
+      "GET /api/contexts/work/items",
+      "GET /api/contexts/work/snoozed",
+      "GET /api/contexts/work/agenda",
+      "GET /api/contexts/work/jobs",
+    ]);
+    expect(calls[0].body).toEqual({ until_reply: true });
+  });
+
   it("joins groups and reloads", async () => {
     let calls = routes();
     await store.start(work);

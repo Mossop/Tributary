@@ -711,6 +711,10 @@ export class Store extends EventTarget {
     return this.mutate(api.snooze(group, until));
   }
 
+  snoozeUntilReply(group: Group) {
+    return this.mutate(api.snoozeUntilReply(group));
+  }
+
   unsnooze(group: Group) {
     return this.mutate(api.unsnooze(group));
   }

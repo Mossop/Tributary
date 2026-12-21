@@ -151,6 +151,7 @@ mod tests {
             scheduled: None,
             actions: Vec::new(),
             due_from: None,
+            author_active: None,
             references: Vec::new(),
             context: None,
             editable_description: None,

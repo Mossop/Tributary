@@ -29,9 +29,13 @@ const PAGE_SIZE: u32 = 50;
 /// Pages of results to fetch at most. A search matching more fails.
 const SEARCH_PAGES: usize = 2;
 
-/// The search, with review requests of pull requests when `$requested`.
+/// The search, with review requests of pull requests when `$requested`, and
+/// pull requests' latest activity of the kinds their authors reply with.
 /// `totalCount` would count all timeline items, ignoring `itemTypes`, so it
-/// isn't asked for.
+/// isn't asked for. Only the last few activities are asked for, as pages
+/// with review requests can time out already: with others' comments after
+/// the author's last, an earlier time (or the creation) is reported, and a
+/// reply from the author is the latest again.
 const SEARCH_QUERY: &str = r#"
 query($q: String!, $first: Int!, $after: String, $requested: Boolean!) {
   search(type: ISSUE, query: $q, first: $first, after: $after) {
@@ -56,6 +60,20 @@ query($q: String!, $first: Int!, $after: String, $requested: Boolean!) {
             __typename
             ... on ReviewRequestedEvent { createdAt requestedReviewer { ...reviewer } }
             ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...reviewer } }
+          }
+        }
+        activity: timelineItems(
+          itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]
+          last: 20
+        ) {
+          nodes {
+            __typename
+            ... on IssueComment { createdAt author { login } }
+            ... on PullRequestReview { submittedAt author { login } }
+            ... on PullRequestCommit {
+              commit { committedDate author { user { login } } committer { user { login } } }
+            }
+            ... on HeadRefForcePushedEvent { createdAt actor { login } }
           }
         }
       }
@@ -330,8 +348,12 @@ impl GithubSource {
                     .timeline_items
                     .as_ref()
                     .and_then(|timeline| review_requested_at(&timeline.nodes, &account.name));
+                let active = issue.author_active();
                 let mut item = issue.into_item(&account.name);
                 item.due_from = requested;
+                if item.kind == ItemKind::Review {
+                    item.author_active = active;
+                }
                 items.push(item);
             }
 
@@ -427,6 +449,69 @@ struct TimelineEvent {
     /// Null for deleted accounts; neither field for bots and mannequins.
     #[serde(default)]
     requested_reviewer: Option<Reviewer>,
+}
+
+/// Something done on a pull request: a comment, a review (which is how
+/// replies to inline comments appear), a commit or a force push.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Activity {
+    /// Comments' and force pushes'.
+    #[serde(default)]
+    created_at: Option<DateTime<Utc>>,
+    /// Reviews'.
+    #[serde(default)]
+    submitted_at: Option<DateTime<Utc>>,
+    /// Who commented or reviewed. Null for deleted accounts.
+    #[serde(default)]
+    author: Option<User>,
+    /// Who force pushed.
+    #[serde(default)]
+    actor: Option<User>,
+    #[serde(default)]
+    commit: Option<Commit>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    committed_date: DateTime<Utc>,
+    #[serde(default)]
+    author: Option<GitActor>,
+    #[serde(default)]
+    committer: Option<GitActor>,
+}
+
+/// A commit's author or committer: `user` is null for those GitHub can't
+/// match to an account.
+#[derive(Debug, Clone, Deserialize)]
+struct GitActor {
+    #[serde(default)]
+    user: Option<User>,
+}
+
+impl Activity {
+    /// When it happened, and whether `login` did it. A commit counts for its
+    /// committer (who rebased or amended it) and its author (who clicked
+    /// "Update branch", which GitHub commits).
+    fn by(&self, login: &str) -> Option<DateTime<Utc>> {
+        let users = match &self.commit {
+            Some(commit) => [&commit.author, &commit.committer]
+                .into_iter()
+                .flatten()
+                .filter_map(|actor| actor.user.as_ref())
+                .collect(),
+            None => Vec::from_iter(self.author.iter().chain(&self.actor)),
+        };
+        let theirs = users.iter().any(|u| u.login.eq_ignore_ascii_case(login));
+        let at = self
+            .commit
+            .as_ref()
+            .map(|commit| commit.committed_date)
+            .or(self.submitted_at)
+            .or(self.created_at);
+        at.filter(|_| theirs)
+    }
 }
 
 /// A user (`login`) or team (`slug`) asked to review.
@@ -546,6 +631,9 @@ struct Issue {
     /// Pull requests' review requests, when asked for.
     #[serde(default)]
     timeline_items: Option<Timeline>,
+    /// Pull requests' latest activity.
+    #[serde(default)]
+    activity: Option<Activities>,
 }
 
 #[derive(Deserialize)]
@@ -557,6 +645,11 @@ struct Repository {
 #[derive(Deserialize)]
 struct Timeline {
     nodes: Vec<TimelineEvent>,
+}
+
+#[derive(Deserialize)]
+struct Activities {
+    nodes: Vec<Activity>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -596,6 +689,19 @@ pub(crate) fn octicon(svg: &str, color: &str) -> String {
 impl Issue {
     fn is_pull_request(&self) -> bool {
         self.kind == "PullRequest"
+    }
+
+    /// When a pull request's author last acted on it, from its latest
+    /// activity, else when it was created.
+    fn author_active(&self) -> Option<DateTime<Utc>> {
+        let author = self.author.as_ref().map(|user| user.login.as_str());
+        let latest = self
+            .activity
+            .iter()
+            .flat_map(|activity| &activity.nodes)
+            .filter_map(|activity| activity.by(author?))
+            .max();
+        latest.or(self.created_at)
     }
 
     /// The item, as `me` sees it: pull requests by someone else are reviews.
@@ -682,6 +788,7 @@ impl Issue {
             actions: Vec::new(),
             scheduled: None,
             due_from: None,
+            author_active: None,
             references: refs,
             link: None,
             context: Some(context),
@@ -727,6 +834,7 @@ mod tests {
             assignees: None,
             body: None,
             timeline_items: None,
+            activity: None,
         }
     }
 
@@ -833,6 +941,48 @@ mod tests {
         both.push(event(REQUESTED, 1, Some("me"), None));
         assert_eq!(review_requested_at(&both, "me"), day(1));
         assert_eq!(review_requested_at(&[], "me"), None);
+    }
+
+    #[test]
+    fn finds_when_the_author_was_last_active() {
+        let with = |nodes: serde_json::Value| Issue {
+            author: Some(User {
+                login: "Bob".into(),
+            }),
+            created_at: day(1),
+            activity: Some(serde_json::from_value(json!({ "nodes": nodes })).unwrap()),
+            ..pr()
+        };
+        let at = |d: u32| day(d).unwrap().to_rfc3339();
+        let user = |login: &str| json!({ "user": { "login": login } });
+        // Comments, reviews (replies to inline comments), commits and force
+        // pushes of theirs count, ignoring case.
+        for node in [
+            json!({ "createdAt": at(5), "author": { "login": "bob" } }),
+            json!({ "submittedAt": at(5), "author": { "login": "bob" } }),
+            json!({ "commit": { "committedDate": at(5), "author": user("alice"),
+                                "committer": user("bob") } }),
+            json!({ "commit": { "committedDate": at(5), "author": user("bob"),
+                                "committer": { "user": null } } }),
+            json!({ "createdAt": at(5), "actor": { "login": "bob" } }),
+        ] {
+            let nodes = json!([{ "createdAt": at(2), "author": { "login": "bob" } }, node]);
+            assert_eq!(with(nodes.clone()).author_active(), day(5), "{nodes}");
+        }
+        // Others' don't, nor a pending review.
+        let others = json!([
+            { "createdAt": at(3), "author": { "login": "bob" } },
+            { "createdAt": at(6), "author": { "login": "alice" } },
+            { "submittedAt": null, "author": { "login": "bob" } },
+            { "commit": { "committedDate": at(7), "author": user("alice"),
+                          "committer": user("alice") } },
+            { "createdAt": at(8), "actor": null },
+            { "createdAt": at(9), "author": null },
+        ]);
+        assert_eq!(with(others).author_active(), day(3));
+        // Nothing of theirs: when it was created.
+        assert_eq!(with(json!([])).author_active(), day(1));
+        assert_eq!(pr().author_active(), None);
     }
 
     #[test]

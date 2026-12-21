@@ -27,6 +27,7 @@ function group(fields: Partial<Group> = {}): Group {
     summary: null,
     snoozed_until: null,
     snoozed_forever: false,
+    snoozed_until_reply: false,
     ...fields,
   };
 }

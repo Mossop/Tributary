@@ -95,6 +95,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "references": [],
                 "manually_grouped": false,
                 "editable_description": null,
+                "author_active": null,
             }],
             "due": "2026-01-10",
             "due_is_default": false,
@@ -103,6 +104,7 @@ async fn items_are_filtered_by_context_and_sorted() {
             "title": null,
             "snoozed_until": null,
             "snoozed_forever": false,
+            "snoozed_until_reply": false,
         })
     );
 }
@@ -615,6 +617,73 @@ async fn snooze_and_unsnooze() {
 }
 
 #[tokio::test]
+async fn snooze_until_the_author_replies() {
+    let app = setup().await;
+    let review = |active: u32| tributary::sources::SourceItem {
+        kind: tributary::sources::ItemKind::Review,
+        author_active: Some(time(active)),
+        ..item("review", 1, None)
+    };
+    app.source("b")
+        .set_items(vec![review(3), item("task", 2, None)]);
+    app.refresh("work").await;
+
+    let path = group_path(&app, "b", "review", "snooze").await;
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "until_reply": true })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/task"]);
+    let snoozed = app.get("/api/contexts/work/snoozed").await;
+    assert_eq!(snoozed[0]["snoozed_until_reply"], true);
+    assert_eq!(snoozed[0]["snoozed_forever"], false);
+    assert!(snoozed[0]["snoozed_until"].is_null());
+    assert_eq!(
+        snoozed[0]["items"][0]["author_active"],
+        "2026-01-03T00:00:00Z"
+    );
+
+    // The other forms replace it.
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "until": null })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let snoozed = app.get("/api/contexts/work/snoozed").await;
+    assert_eq!(snoozed[0]["snoozed_until_reply"], false);
+    assert_eq!(snoozed[0]["snoozed_forever"], true);
+
+    // The author replying wakes it.
+    app.request(Method::PUT, &path, Some(json!({ "until_reply": true })))
+        .await;
+    app.source("b")
+        .set_items(vec![review(4), item("task", 2, None)]);
+    app.refresh("work").await;
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
+
+    // Not with a time as well.
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &path,
+            Some(json!({ "until": "2099-01-01T00:00:00Z", "until_reply": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Nor for a group with nothing that says when its author replies.
+    let task = group_path(&app, "b", "task", "snooze").await;
+    let (status, body) = app
+        .request(Method::PUT, &task, Some(json!({ "until_reply": true })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "nothing in this group can say when its author replies"
+    );
+    assert!(app.ids("/api/contexts/work/snoozed").await.is_empty());
+}
+
+#[tokio::test]
 async fn snooze_in_the_past_has_no_effect() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
@@ -634,6 +703,7 @@ async fn state_changes_require_known_group() {
     app.refresh("work").await;
     for (method, action, body) in [
         (Method::PUT, "snooze", Some(json!({ "until": null }))),
+        (Method::PUT, "snooze", Some(json!({ "until_reply": true }))),
         (Method::DELETE, "snooze", None),
         (Method::PUT, "due", Some(json!({ "due": null }))),
         (Method::PUT, "scheduled", Some(json!({ "scheduled": null }))),

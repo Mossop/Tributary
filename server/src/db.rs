@@ -107,6 +107,9 @@ pub struct Item {
     pub manually_grouped: bool,
     /// The description as the user edits it, if its source can change it.
     pub editable_description: Option<String>,
+    /// When the author of a patch under review last acted on it, if its
+    /// source says: its group can be snoozed until they reply.
+    pub author_active: Option<DateTime<Utc>>,
 }
 
 /// Items that share references (see [`groups`]), along with the user's state
@@ -163,11 +166,13 @@ struct ItemRow {
     refs: String,
     manually_grouped: bool,
     editable_description: Option<String>,
+    author_active: Option<i64>,
     group_id: i64,
     due_overridden: bool,
     scheduled_overridden: bool,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
+    snoozed_reply: Option<i64>,
     due_override: Option<NaiveDate>,
     scheduled_override: Option<NaiveDate>,
     group_title: Option<String>,
@@ -179,6 +184,7 @@ impl ItemRow {
         GroupState {
             snoozed_until: self.snoozed_until.map(from_ms),
             snoozed_forever: self.snoozed_forever,
+            snoozed_reply: self.snoozed_reply.map(from_ms),
             due_override: self.due_override,
             scheduled_override: self.scheduled_override,
             title: self.group_title.clone(),
@@ -215,6 +221,7 @@ impl ItemRow {
                 .collect(),
             manually_grouped: row.manually_grouped,
             editable_description: row.editable_description,
+            author_active: row.author_active.map(from_ms),
         }
     }
 }
@@ -449,9 +456,9 @@ pub async fn list_groups(
                    SELECT 1 FROM manual_links l
                    WHERE l.context_id = i.context_id AND (l.a = i.url OR l.b = i.url)
                ) AS manually_grouped,
-               i.editable_description,
+               i.editable_description, i.author_active,
                m.group_id, m.due_overridden, m.scheduled_overridden,
-               g.snoozed_until, g.snoozed_forever, g.due_override, g.scheduled_override,
+               g.snoozed_until, g.snoozed_forever, g.snoozed_reply, g.due_override, g.scheduled_override,
                g.title AS group_title, g.summary
         FROM (
             SELECT items.*, sc.context_id, ROW_NUMBER() OVER (
@@ -803,9 +810,9 @@ pub async fn replace_items(
                 (source_id, item_id, kind, title, url, link, icon, description, modified, due,
                  actions, refs, due_is_default, context, title_original, title_summarizable,
                  description_original, description_summarizable, editable_description,
-                 scheduled, links_text)
+                 scheduled, links_text, author_active)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18, ?19, ?20, ?21)
+                    ?18, ?19, ?20, ?21, ?22)
             "#,
         )
         .bind(source_id)
@@ -833,6 +840,7 @@ pub async fn replace_items(
         .bind(&item.editable_description)
         .bind(item.scheduled)
         .bind(&item.links_text)
+        .bind(item.author_active.map(to_ms))
         .execute(&mut *tx)
         .await?;
     }
@@ -1006,22 +1014,60 @@ pub async fn set_snooze(
     group: i64,
     until: Option<DateTime<Utc>>,
 ) -> sqlx::Result<bool> {
-    let result =
-        sqlx::query("UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3 WHERE id = ?1")
-            .bind(group)
-            .bind(until.map(to_ms))
-            .bind(until.is_none())
-            .execute(pool)
-            .await?;
+    let result = sqlx::query(
+        "UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3, snoozed_reply = NULL
+         WHERE id = ?1",
+    )
+    .bind(group)
+    .bind(until.map(to_ms))
+    .bind(until.is_none())
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() > 0)
 }
 
+/// Snoozes a group until the author of one of its patches replies (see
+/// [`groups::regroup`]), from the latest its items say their authors were
+/// active. Returns None if the group is gone, and false, snoozing nothing,
+/// if none of its items says.
+pub async fn set_reply_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<Option<bool>> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let latest: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT (SELECT MAX(i.author_active) FROM items i
+                 JOIN source_contexts sc ON sc.source_id = i.source_id
+                 JOIN group_members m ON m.context_id = sc.context_id AND m.url = i.url
+                 WHERE m.group_id = g.id)
+         FROM groups g WHERE g.id = ?1",
+    )
+    .bind(group)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(latest) = latest else {
+        return Ok(None);
+    };
+    let Some(latest) = latest else {
+        return Ok(Some(false));
+    };
+    sqlx::query(
+        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = ?2
+         WHERE id = ?1",
+    )
+    .bind(group)
+    .bind(latest)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(true))
+}
+
 pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<bool> {
-    let result =
-        sqlx::query("UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0 WHERE id = ?1")
-            .bind(group)
-            .execute(pool)
-            .await?;
+    let result = sqlx::query(
+        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = NULL
+         WHERE id = ?1",
+    )
+    .bind(group)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() > 0)
 }
 
@@ -1182,6 +1228,7 @@ mod tests {
             scheduled: None,
             actions: Vec::new(),
             due_from: None,
+            author_active: None,
             references: Vec::new(),
             link: None,
             context: None,
@@ -2302,6 +2349,347 @@ mod tests {
         );
     }
 
+    /// A review of bug 1 whose author was last active on `active`.
+    fn review(id: &str, active: Option<u32>) -> SourceItem {
+        SourceItem {
+            kind: ItemKind::Review,
+            author_active: active.map(time),
+            ..referring(id, 1, None, &[1])
+        }
+    }
+
+    /// Whether the group of the item `id` is snoozed until a reply, and
+    /// whether it's listed as snoozed at `now`.
+    async fn reply_snoozed(pool: &SqlitePool, id: &str, now: u32) -> (bool, bool) {
+        let groups = list_groups(pool, "c", &["a", "b"], Filter::Snoozed, time(now))
+            .await
+            .unwrap();
+        let listed = groups
+            .iter()
+            .any(|group| group.items.iter().any(|item| item.id == id));
+        let reply =
+            sqlx::query_scalar::<_, Option<i64>>("SELECT snoozed_reply FROM groups WHERE id = ?1")
+                .bind(group(pool, id).await)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        (reply.is_some(), listed)
+    }
+
+    #[tokio::test]
+    async fn snoozes_until_a_reply_wake_on_the_authors_activity() {
+        let pool = pool().await;
+        let fetch = async |items: &[SourceItem], now: u32| {
+            replace_items(&pool, "a", items, &HashSet::new(), None, time(now))
+                .await
+                .unwrap();
+        };
+        let bug = || referring("bug", 1, None, &[1]);
+        fetch(&[bug(), review("review", Some(3))], 4).await;
+        let id = group(&pool, "bug").await;
+        assert_eq!(set_reply_snooze(&pool, id).await.unwrap(), Some(true));
+        assert_eq!(reply_snoozed(&pool, "bug", 4).await, (true, true));
+        assert_eq!(
+            list_groups(&pool, "c", &["a"], Filter::Snoozed, time(4))
+                .await
+                .unwrap()[0]
+                .state
+                .snoozed_reply,
+            Some(time(3))
+        );
+
+        // Refetched unchanged, or with other changes, it stays snoozed,
+        // however long it's been.
+        fetch(&[bug(), review("review", Some(3))], 5).await;
+        let changed = SourceItem {
+            title: "Changed".into(),
+            modified: time(6),
+            ..review("review", Some(3))
+        };
+        fetch(&[bug(), changed], 6).await;
+        assert_eq!(reply_snoozed(&pool, "bug", 30).await, (true, true));
+
+        // The author replying wakes it.
+        fetch(&[bug(), review("review", Some(7))], 8).await;
+        assert_eq!(group(&pool, "bug").await, id);
+        assert_eq!(reply_snoozed(&pool, "bug", 8).await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_last_fetch_missed_wakes_a_snooze_until_a_reply() {
+        let pool = pool().await;
+        let fetch = async |items: &[SourceItem], now: u32| {
+            replace_items(&pool, "a", items, &HashSet::new(), None, time(now))
+                .await
+                .unwrap();
+        };
+        fetch(&[review("review", Some(3))], 4).await;
+        // The author replied on the 5th, which the dashboard hasn't fetched
+        // when the user snoozes on the 6th.
+        let id = group(&pool, "review").await;
+        set_reply_snooze(&pool, id).await.unwrap();
+        fetch(&[review("review", Some(5))], 7).await;
+        assert_eq!(reply_snoozed(&pool, "review", 7).await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn snoozes_until_a_reply_wake_when_nothing_can_say() {
+        let pool = pool().await;
+        let fetch = async |items: &[SourceItem], now: u32| {
+            replace_items(&pool, "a", items, &HashSet::new(), None, time(now))
+                .await
+                .unwrap();
+        };
+        let bug = || referring("bug", 1, None, &[1]);
+        // The review leaving, or no longer saying when its author was active.
+        for rest in [vec![bug()], vec![bug(), review("review", None)]] {
+            fetch(&[bug(), review("review", Some(3))], 4).await;
+            set_reply_snooze(&pool, group(&pool, "bug").await)
+                .await
+                .unwrap();
+            fetch(&rest, 5).await;
+            assert_eq!(reply_snoozed(&pool, "bug", 5).await, (false, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn new_items_wake_a_snooze_until_a_reply() {
+        let pool = pool().await;
+        let fetch = async |items: &[SourceItem], now: u32| {
+            replace_items(&pool, "a", items, &HashSet::new(), None, time(now))
+                .await
+                .unwrap();
+        };
+        let bug = || referring("bug", 1, None, &[1]);
+        fetch(&[bug(), review("review", Some(3))], 4).await;
+        set_reply_snooze(&pool, group(&pool, "bug").await)
+            .await
+            .unwrap();
+        fetch(
+            &[
+                bug(),
+                review("review", Some(3)),
+                referring("new", 1, None, &[1]),
+            ],
+            5,
+        )
+        .await;
+        assert_eq!(reply_snoozed(&pool, "bug", 5).await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn snoozing_until_a_reply_needs_an_item_to_say() {
+        let pool = pool().await;
+        replace_items(
+            &pool,
+            "a",
+            &[item("task", 1, None), review("review", Some(3))],
+            &HashSet::new(),
+            None,
+            time(4),
+        )
+        .await
+        .unwrap();
+        let (task, review) = (group(&pool, "task").await, group(&pool, "review").await);
+        assert_eq!(set_reply_snooze(&pool, task).await.unwrap(), Some(false));
+        assert_eq!(reply_snoozed(&pool, "task", 4).await, (false, false));
+        assert_eq!(
+            set_reply_snooze(&pool, review + task + 1).await.unwrap(),
+            None
+        );
+
+        // It replaces the other snoozes, and they replace it.
+        for until in [Some(time(9)), None] {
+            set_snooze(&pool, review, until).await.unwrap();
+            set_reply_snooze(&pool, review).await.unwrap();
+            let state = &list_groups(&pool, "c", &["a"], Filter::Snoozed, time(4))
+                .await
+                .unwrap()[0]
+                .state;
+            assert_eq!((state.snoozed_until, state.snoozed_forever), (None, false));
+            set_snooze(&pool, review, until).await.unwrap();
+            assert_eq!(reply_snoozed(&pool, "review", 4).await, (false, true));
+        }
+        set_reply_snooze(&pool, review).await.unwrap();
+        clear_snooze(&pool, review).await.unwrap();
+        assert_eq!(reply_snoozed(&pool, "review", 4).await, (false, false));
+    }
+
+    #[tokio::test]
+    async fn merged_snoozes_until_a_reply() {
+        let pool = pool().await;
+        let two = |id: &str, active: u32| SourceItem {
+            kind: ItemKind::Review,
+            author_active: Some(time(active)),
+            ..referring(id, 1, None, &[2])
+        };
+        // Each other snooze with a snooze until a reply.
+        for (until, expected) in [
+            (Some(Some(time(9))), (Some(time(9)), false, None)),
+            (Some(None), (None, true, None)),
+            (None, (None, false, Some(time(3)))),
+        ] {
+            replace_items(
+                &pool,
+                "a",
+                &[review("one", Some(3)), two("two", 3)],
+                &HashSet::new(),
+                None,
+                time(4),
+            )
+            .await
+            .unwrap();
+            replace_items(
+                &pool,
+                "b",
+                &[referring("patch", 1, None, &[1])],
+                &HashSet::new(),
+                None,
+                time(4),
+            )
+            .await
+            .unwrap();
+            let (one, other) = (group(&pool, "one").await, group(&pool, "two").await);
+            set_reply_snooze(&pool, one).await.unwrap();
+            match until {
+                Some(until) => set_snooze(&pool, other, until).await.unwrap(),
+                None => set_reply_snooze(&pool, other).await.unwrap().unwrap(),
+            };
+
+            // The patch, not new, joins them.
+            replace_items(
+                &pool,
+                "b",
+                &[referring("patch", 1, None, &[1, 2])],
+                &HashSet::new(),
+                None,
+                time(5),
+            )
+            .await
+            .unwrap();
+            let merged = group(&pool, "patch").await;
+            assert!(merged != one && merged != other);
+            let state = list_groups(&pool, "c", &["a", "b"], Filter::Snoozed, time(5))
+                .await
+                .unwrap()
+                .remove(0)
+                .state;
+            assert_eq!(
+                (
+                    state.snoozed_until,
+                    state.snoozed_forever,
+                    state.snoozed_reply
+                ),
+                expected,
+                "{until:?}"
+            );
+            // Back to two groups for the next case.
+            replace_items(&pool, "b", &[], &HashSet::new(), None, time(5))
+                .await
+                .unwrap();
+            replace_items(&pool, "a", &[], &HashSet::new(), None, time(5))
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_split_snooze_until_a_reply_wakes_the_part_that_cant_say() {
+        let pool = pool().await;
+        let items = |patch: &[u32]| {
+            [
+                review("review", Some(3)),
+                referring("two", 1, None, &[2]),
+                referring("patch", 1, None, patch),
+            ]
+        };
+        replace_items(&pool, "a", &items(&[1, 2]), &HashSet::new(), None, time(4))
+            .await
+            .unwrap();
+        let id = group(&pool, "review").await;
+        set_reply_snooze(&pool, id).await.unwrap();
+
+        // The patch no longer names bug 1: the larger part, with nothing
+        // saying when an author replies, keeps the group and wakes.
+        replace_items(&pool, "a", &items(&[2]), &HashSet::new(), None, time(5))
+            .await
+            .unwrap();
+        assert_eq!(group(&pool, "patch").await, id);
+        assert_eq!(group(&pool, "two").await, id);
+        assert_eq!(reply_snoozed(&pool, "two", 5).await, (false, false));
+        // The review's part is new, and still snoozed until a reply.
+        assert!(group(&pool, "review").await != id);
+        assert_eq!(reply_snoozed(&pool, "review", 5).await, (true, true));
+    }
+
+    #[tokio::test]
+    async fn merging_snoozes_until_a_reply_keeps_the_latest_unless_replied() {
+        let pool = pool().await;
+        let two = |active: u32| SourceItem {
+            kind: ItemKind::Review,
+            author_active: Some(time(active)),
+            ..referring("two", 1, None, &[2])
+        };
+        // With no later activity, the merged group stays snoozed from the
+        // latest marker; with the first review's author active later than
+        // that in the same fetch, it wakes.
+        for (one_after, expected) in [(3, Some(time(5))), (6, None)] {
+            replace_items(
+                &pool,
+                "a",
+                &[
+                    review("one", Some(3)),
+                    two(5),
+                    referring("patch", 1, None, &[1]),
+                ],
+                &HashSet::new(),
+                None,
+                time(6),
+            )
+            .await
+            .unwrap();
+            let (first, second) = (group(&pool, "one").await, group(&pool, "two").await);
+            set_reply_snooze(&pool, first).await.unwrap();
+            set_reply_snooze(&pool, second).await.unwrap();
+
+            // The patch, not new, joins them.
+            replace_items(
+                &pool,
+                "a",
+                &[
+                    review("one", Some(one_after)),
+                    two(5),
+                    referring("patch", 1, None, &[1, 2]),
+                ],
+                &HashSet::new(),
+                None,
+                time(7),
+            )
+            .await
+            .unwrap();
+            let merged = group(&pool, "patch").await;
+            assert!(merged != first && merged != second);
+            assert_eq!(group(&pool, "two").await, merged);
+            let reply: Option<i64> =
+                sqlx::query_scalar("SELECT snoozed_reply FROM groups WHERE id = ?1")
+                    .bind(merged)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(reply.map(from_ms), expected, "one active on {one_after}");
+            assert_eq!(
+                reply_snoozed(&pool, "patch", 7).await,
+                (expected.is_some(), expected.is_some()),
+                "one active on {one_after}"
+            );
+
+            // Back to separate groups for the next case.
+            replace_items(&pool, "a", &[], &HashSet::new(), None, time(7))
+                .await
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn split_groups_keep_their_state() {
         let pool = pool().await;
@@ -3126,6 +3514,37 @@ mod tests {
         assert_eq!(groups[0].id, merged);
         assert_eq!(groups[0].state.title.as_deref(), Some("Two"));
         assert_eq!(groups[0].state.due_override, Some(date(5)));
+    }
+
+    #[tokio::test]
+    async fn moved_items_take_a_snooze_until_a_reply() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        replace_items(
+            &pool,
+            "a",
+            &[review("review", Some(3))],
+            &HashSet::new(),
+            None,
+            time(4),
+        )
+        .await
+        .unwrap();
+        let id = group_in(&pool, "c", "review").await;
+        set_reply_snooze(&pool, id).await.unwrap();
+
+        sqlx::query("UPDATE source_contexts SET context_id = 'd' WHERE source_id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        regroup(&pool, time(5)).await.unwrap();
+        assert!(!group_exists(&pool, id).await.unwrap());
+        let groups = list_groups(&pool, "d", &["a", "x"], Filter::Snoozed, time(5))
+            .await
+            .unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].items[0].id, "review");
+        assert_eq!(groups[0].state.snoozed_reply, Some(time(3)));
     }
 
     #[tokio::test]

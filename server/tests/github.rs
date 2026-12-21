@@ -874,3 +874,44 @@ async fn items_can_be_due_after_they_were_created() {
     // Friday + 1 business day.
     assert_eq!(items[0]["due"], "2026-03-02");
 }
+
+#[tokio::test]
+async fn reviews_say_when_their_author_was_last_active() {
+    let github = MockServer::start().await;
+    let app = start().await;
+    let mut review = pr(12, "2026-03-04T05:06:07Z");
+    review["activity"] = json!({ "nodes": [
+        { "createdAt": "2026-03-01T10:00:00Z", "author": { "login": "bob" } },
+        { "submittedAt": "2026-03-02T10:00:00Z", "author": { "login": "bob" } },
+        { "createdAt": "2026-03-03T10:00:00Z", "author": { "login": "alice" } },
+    ]});
+    let quiet = pr(13, "2026-03-03T05:06:07Z");
+    let mut mine = pr(14, "2026-03-02T05:06:07Z");
+    mine["author"] = json!({ "login": "alice" });
+    mine["activity"] = json!({ "nodes": [
+        { "createdAt": "2026-03-01T10:00:00Z", "author": { "login": "alice" } },
+    ]});
+    // Asked for whether or not review requests are.
+    Mock::given(method("POST"))
+        .and(path("/graphql"))
+        .and(body_partial_json(
+            json!({ "variables": { "requested": false } }),
+        ))
+        .respond_with(page(json!([review, quiet, mine]), None))
+        .mount(&github)
+        .await;
+
+    add_source(&app, &github, "is:open").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    let items = app.items("default").await;
+    let active = |id: &str| {
+        let item = items.as_array().unwrap().iter().find(|i| i["id"] == id);
+        item.unwrap()["author_active"].clone()
+    };
+    assert_eq!(active("owner/repo#12"), "2026-03-02T10:00:00Z");
+    // Nothing of the author's: when it was created.
+    assert_eq!(active("owner/repo#13"), "2026-02-27T08:00:00Z");
+    // My own pull requests aren't reviews.
+    assert_eq!(active("owner/repo#14"), Value::Null);
+}

@@ -180,6 +180,9 @@ export interface Item {
   /** The description as it's edited, if its source can change it when
    * renaming (`description` may show it differently). */
   editable_description: string | null;
+  /** When the author of a patch the user is reviewing last acted on it, if
+   * its source says: its group can then be snoozed until they reply. */
+  author_active: string | null;
 }
 
 /** Items that share references, shown as one row, along with the user's
@@ -202,6 +205,8 @@ export interface Group {
   summary: string | null;
   snoozed_until: string | null;
   snoozed_forever: boolean;
+  /** Whether it's snoozed until the author of one of its patches replies. */
+  snoozed_until_reply: boolean;
 }
 
 /** A calendar event in a context's agenda. */
@@ -377,6 +382,14 @@ export function refreshContext(context: string, ifStale = false) {
 export function snooze(group: Group, until: Date | null) {
   return request<void>("PUT", `${groupPath(group)}/snooze`, {
     until: until?.toISOString() ?? null,
+  });
+}
+
+/** Snoozes a group until the author of one of its patches replies, which
+ * needs an item with `author_active`. */
+export function snoozeUntilReply(group: Group) {
+  return request<void>("PUT", `${groupPath(group)}/snooze`, {
+    until_reply: true,
   });
 }
 

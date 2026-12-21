@@ -646,6 +646,39 @@ describe("item-row", () => {
     expect((actions[2] as { until: Date }).until.getHours()).toBe(8);
   });
 
+  it("offers snoozing until the author replies when an item can say", async () => {
+    let options = (row: ItemRow) =>
+      [...menu(row, "Snooze").querySelectorAll("wa-dropdown-item")].map(
+        (item) => item.getAttribute("value"),
+      );
+    expect(options(await render({}))).not.toContain("reply");
+
+    let row = await render({
+      items: [
+        makeItem(),
+        makeItem({ id: "review", author_active: "2026-01-09T00:00:00Z" }),
+      ],
+    });
+    expect(options(row)).toContain("reply");
+    let reply = menu(row, "Snooze").querySelector(
+      'wa-dropdown-item[value="reply"]',
+    )!;
+    expect(reply.textContent!.trim()).toBe("Until the author replies");
+    let actions = listen(row);
+    select(menu(row, "Snooze"), "reply");
+    expect(actions).toEqual([{ action: "snooze-reply", group: row.group }]);
+  });
+
+  it("says when it's snoozed until the author replies", async () => {
+    let row = await render({
+      group: { snoozed_until_reply: true },
+      snoozed: true,
+    });
+    expect(
+      row.shadowRoot!.querySelector(".actions .snoozed-until")!.textContent,
+    ).toBe("Snoozed until the author replies");
+  });
+
   it("fires scheduled date actions from the menu", async () => {
     let row = await render({});
     let { group } = row;

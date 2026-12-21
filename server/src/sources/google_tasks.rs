@@ -245,6 +245,7 @@ impl Task {
                 },
             ],
             due_from: None,
+            author_active: None,
             references: refs,
             context: Some(context),
             editable_description,

@@ -339,6 +339,7 @@ impl Thread {
             actions,
             scheduled: None,
             due_from: None,
+            author_active: None,
             references: refs,
             context: Some(context),
         })

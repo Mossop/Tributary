@@ -41,6 +41,8 @@ import {
 export type ItemAction =
   | { action: "snooze"; group: Group; until: Date | null }
   | { action: "snooze-custom"; group: Group }
+  /** Snooze until the author of one of its patches replies. */
+  | { action: "snooze-reply"; group: Group }
   | { action: "unsnooze"; group: Group }
   /** Set the due date ("YYYY-MM-DD"), or with null remove it. */
   | { action: "due"; group: Group; due: string | null }
@@ -1020,6 +1022,11 @@ export class ItemRow extends LitElement {
     if (this.group.snoozed_forever) {
       return html`<span class="snoozed-until">Snoozed forever</span>`;
     }
+    if (this.group.snoozed_until_reply) {
+      return html`<span class="snoozed-until"
+        >Snoozed until the author replies</span
+      >`;
+    }
     if (this.group.snoozed_until) {
       let until = new Date(this.group.snoozed_until);
       return html`<span id="snoozed-until" class="snoozed-until"
@@ -1139,6 +1146,8 @@ export class ItemRow extends LitElement {
         this.fire({ action: "snooze-custom", group: this.group });
       } else if (value == "forever") {
         this.fire({ action: "snooze", group: this.group, until: null });
+      } else if (value == "reply") {
+        this.fire({ action: "snooze-reply", group: this.group });
       } else {
         this.fire({
           action: "snooze",
@@ -1176,6 +1185,13 @@ export class ItemRow extends LitElement {
         )}
         <wa-dropdown-item value="custom">Pick a date…</wa-dropdown-item>
         <wa-divider></wa-divider>
+        ${
+          this.group.items.some((item) => item.author_active != null)
+            ? html`<wa-dropdown-item value="reply"
+                >Until the author replies</wa-dropdown-item
+              >`
+            : nothing
+        }
         <wa-dropdown-item value="forever">Forever</wa-dropdown-item>
       </wa-dropdown>
       <wa-tooltip

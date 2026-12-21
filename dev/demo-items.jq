@@ -29,6 +29,9 @@ def gmail(id): {source: "gmail", id: id};
     description: "owner/repo #12 · PR by alice",
     context: "The user is reviewing pull request owner/repo#12 \"Fix the race between the scheduler and source restarts\" by alice.",
     due: date_at(-50),
+    # When alice last commented or pushed, so it can be snoozed until she
+    # replies.
+    author_active: at(-40),
     references: [github_pr("owner/repo"; 12), github_issue("owner/repo"; 3)]
   },
   {

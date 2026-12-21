@@ -41,6 +41,11 @@ pub const NO_DATE: NaiveDate = NaiveDate::from_ymd_opt(1970, 1, 1).expect("a val
 pub struct GroupState {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
+    /// Snoozed until a patch's author replies: the latest time an item's
+    /// author was active when it was snoozed (see [`regroup`]). The
+    /// dashboard is only told whether there is one.
+    #[serde(rename = "snoozed_until_reply", serialize_with = "is_some")]
+    pub snoozed_reply: Option<DateTime<Utc>>,
     /// The due date the user gave the group, or [`NO_DATE`] for none.
     /// Not sent to the dashboard, which is sent the group's due date.
     #[serde(skip_serializing)]
@@ -53,19 +58,44 @@ pub struct GroupState {
     pub title: Option<String>,
 }
 
+fn is_some<S: serde::Serializer>(
+    time: &Option<DateTime<Utc>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(time.is_some())
+}
+
 impl GroupState {
     pub fn is_snoozed(&self, now: DateTime<Utc>) -> bool {
-        self.snoozed_forever || self.snoozed_until.is_some_and(|until| until > now)
+        self.snoozed_forever
+            || self.snoozed_reply.is_some()
+            || self.snoozed_until.is_some_and(|until| until > now)
+    }
+
+    /// Clears any snooze.
+    fn wake(&mut self) {
+        self.snoozed_until = None;
+        self.snoozed_forever = false;
+        self.snoozed_reply = None;
     }
 
     /// The state of a group made by merging groups with `states`: the
     /// earliest due and scheduled overrides (no date only if none gave one),
     /// and the earliest end of a snooze, so it's only snoozed if all of them
-    /// were. It keeps the first title, though [`regroup`] only gives a new
+    /// were. A snooze until a reply ends after forever, and the merged group
+    /// is only snoozed until a reply if all of them were, from the latest
+    /// time. It keeps the first title, though [`regroup`] only gives a new
     /// group the title of stored groups that no group of items kept.
     fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
         let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
-        let snoozed_until = if snoozed {
+        let snoozed_reply = if snoozed && states.iter().all(|s| s.snoozed_reply.is_some()) {
+            // The latest, which none of the parts' items is later than, so
+            // merging doesn't wake it.
+            states.iter().filter_map(|s| s.snoozed_reply).max()
+        } else {
+            None
+        };
+        let snoozed_until = if snoozed && snoozed_reply.is_none() {
             states.iter().filter_map(|s| s.snoozed_until).min()
         } else {
             None
@@ -79,7 +109,8 @@ impl GroupState {
         };
         GroupState {
             snoozed_until,
-            snoozed_forever: snoozed && snoozed_until.is_none(),
+            snoozed_forever: snoozed && snoozed_until.is_none() && snoozed_reply.is_none(),
+            snoozed_reply,
             due_override: earliest(|s| s.due_override),
             scheduled_override: earliest(|s| s.scheduled_override),
             title: states.iter().find_map(|s| s.title.clone()),
@@ -188,6 +219,7 @@ struct StateRow {
     id: i64,
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
+    snoozed_reply: Option<i64>,
     due_override: Option<NaiveDate>,
     scheduled_override: Option<NaiveDate>,
     title: Option<String>,
@@ -199,6 +231,7 @@ impl From<StateRow> for GroupState {
         GroupState {
             snoozed_until: row.snoozed_until.map(time),
             snoozed_forever: row.snoozed_forever,
+            snoozed_reply: row.snoozed_reply.map(time),
             due_override: row.due_override,
             scheduled_override: row.scheduled_override,
             title: row.title,
@@ -224,9 +257,15 @@ impl From<StateRow> for GroupState {
 /// A group of items that a new item (one not in its context before, nor
 /// moving from another) joins, alongside items that were there, isn't
 /// snoozed, so the user sees that something arrived.
+///
+/// A group snoozed until a reply wakes once one of its items' authors was
+/// active later than when it was snoozed, or once none of its items says
+/// when its author was. Comparing with the time stored at snoozing rather
+/// than the clock catches a reply made before the user snoozed that the
+/// last fetch hadn't seen.
 pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT sc.context_id, i.url, i.refs
+    let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT sc.context_id, i.url, i.refs, i.author_active
          FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
          ORDER BY sc.context_id, i.url",
     )
@@ -236,11 +275,16 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     // naming the context so items in different contexts never share one.
     let mut items: Vec<(&str, &str)> = Vec::new();
     let mut keys: Vec<Vec<String>> = Vec::new();
-    for (context, url, refs) in &rows {
+    // The latest any copy of each item says its author was active.
+    let mut active: Vec<Option<i64>> = Vec::new();
+    for (context, url, refs, author_active) in &rows {
         if items.last() != Some(&(context.as_str(), url.as_str())) {
             items.push((context, url));
             keys.push(Vec::new());
+            active.push(None);
         }
+        let last = active.last_mut().expect("pushed above");
+        *last = (*last).max(*author_active);
         let references: Vec<Reference> = serde_json::from_str(refs).unwrap_or_default();
         keys.last_mut()
             .expect("pushed above")
@@ -313,7 +357,8 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
             .copied()
     };
     let states: HashMap<i64, GroupState> = sqlx::query_as::<_, StateRow>(
-        "SELECT id, snoozed_until, snoozed_forever, due_override, scheduled_override, title
+        "SELECT id, snoozed_until, snoozed_forever, snoozed_reply, due_override,
+                scheduled_override, title
          FROM groups",
     )
     .fetch_all(&mut *conn)
@@ -364,14 +409,35 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
             .find(|&item| member(item).is_none())
             .map(|(_, url)| url)
             .filter(|_| group.iter().any(|&index| member(items[index]).is_some()));
+        let latest_active = group
+            .iter()
+            .filter_map(|&index| active[index])
+            .max()
+            .and_then(DateTime::from_timestamp_millis);
+        // The author replied since, or no item can say when they do.
+        let replied = |state: &GroupState| {
+            state
+                .snoozed_reply
+                .is_some_and(|at| latest_active.is_none_or(|latest| latest > at))
+        };
         let id = match assignment {
             Assigned::Kept(id) => {
-                if let Some(item) = new_item
-                    && states.get(&id).is_some_and(|state| state.is_snoozed(now))
+                let state = states.get(&id);
+                let woken = if let Some(item) = new_item
+                    && state.is_some_and(|state| state.is_snoozed(now))
                 {
                     info!(group = id, item, "new item wakes its snoozed group");
+                    true
+                } else if state.is_some_and(replied) {
+                    info!(group = id, latest = ?latest_active, "author's reply wakes its group");
+                    true
+                } else {
+                    false
+                };
+                if woken {
                     sqlx::query(
-                        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0
+                        "UPDATE groups
+                         SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = NULL
                          WHERE id = ?1",
                     )
                     .bind(id)
@@ -393,8 +459,11 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                     .find_map(|id| states.get(id)?.title.clone());
                 let woken = new_item.is_some() && state.is_snoozed(now);
                 if woken {
-                    state.snoozed_until = None;
-                    state.snoozed_forever = false;
+                    state.wake();
+                } else if replied(&state) {
+                    info!(from = ?from, item = items[group[0]].1, latest = ?latest_active,
+                        "author's reply wakes the group made from snoozed groups");
+                    state.wake();
                 }
                 let item = items[group[0]].1;
                 if state.due_override.is_some() || state.scheduled_override.is_some() {
@@ -405,12 +474,13 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
                 let id: i64 = sqlx::query_scalar(
                     "INSERT INTO groups
-                         (snoozed_until, snoozed_forever, due_override, scheduled_override,
-                          title)
-                     VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+                         (snoozed_until, snoozed_forever, snoozed_reply, due_override,
+                          scheduled_override, title)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
                 )
                 .bind(ms(state.snoozed_until))
                 .bind(state.snoozed_forever)
+                .bind(ms(state.snoozed_reply))
                 .bind(state.due_override)
                 .bind(state.scheduled_override)
                 .bind(state.title)
@@ -627,6 +697,7 @@ mod tests {
             |until: Option<u32>, forever, due: Option<u32>, scheduled: Option<u32>| GroupState {
                 snoozed_until: until.map(time),
                 snoozed_forever: forever,
+                snoozed_reply: None,
                 due_override: due.map(date),
                 scheduled_override: scheduled.map(date),
                 title: None,
@@ -662,6 +733,31 @@ mod tests {
             state(None, true, None, None)
         );
         assert_eq!(GroupState::merge(&[], now), GroupState::default());
+
+        // Snoozed until a reply only if all were, from the latest time.
+        let reply = |at: u32| GroupState {
+            snoozed_reply: Some(time(at)),
+            ..GroupState::default()
+        };
+        assert_eq!(GroupState::merge(&[&reply(3), &reply(2)], now), reply(3));
+        // Otherwise it counts as forever.
+        assert_eq!(
+            GroupState::merge(&[&reply(3), &state(Some(12), false, None, None)], now),
+            state(Some(12), false, None, None)
+        );
+        assert_eq!(
+            GroupState::merge(&[&reply(3), &state(None, true, None, None)], now),
+            state(None, true, None, None)
+        );
+        for other in [
+            state(None, false, None, None),
+            state(Some(5), false, None, None),
+        ] {
+            assert_eq!(
+                GroupState::merge(&[&reply(3), &other], now),
+                GroupState::default()
+            );
+        }
 
         // No due date only wins over no override.
         let due = |due_override| GroupState {

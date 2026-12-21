@@ -517,6 +517,9 @@ export class AppShell extends LitElement {
       case "snooze":
         await this.store.snooze(detail.group, detail.until);
         break;
+      case "snooze-reply":
+        await this.store.snoozeUntilReply(detail.group);
+        break;
       case "unsnooze":
         await this.store.unsnooze(detail.group);
         break;

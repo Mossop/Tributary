@@ -459,6 +459,10 @@ async fn lists_patches_waiting_for_my_review() {
         ))
         .mount(&conduit)
         .await;
+    Mock::given(path("/api/transaction.search"))
+        .respond_with(page(json!([]), None))
+        .mount(&conduit)
+        .await;
 
     add_source(&app, &conduit, "review").await;
     app.refresh("default").await;
@@ -489,8 +493,9 @@ async fn lists_patches_waiting_for_my_review() {
              on behalf of the group #group-reviewers."
         )
     );
-    // Without a default due date, histories aren't fetched.
-    assert_eq!(history_calls(&conduit).await, 0);
+    // Even without a default due date, the listed reviews' histories are
+    // read, for when their authors were last active.
+    assert_eq!(history_calls(&conduit).await, 4);
     let items = app.items("default").await;
     let item = items
         .as_array()
@@ -767,6 +772,121 @@ async fn reviews_are_due_after_they_were_requested() {
     dues.sort();
     // Requested the same day, so due the same day.
     assert_eq!(dues, [("D1", "2026-02-05"), ("D2", "2026-02-05")]);
+}
+
+/// A transaction by `author`.
+fn by(author: &str, kind: &str, at: i64) -> Value {
+    let mut transaction = transaction(kind, at, json!({}));
+    transaction["authorPHID"] = json!(author);
+    transaction
+}
+
+/// Mocks a review list of D1 and D2 by alice, D2 created at `MONDAY`.
+async fn mock_reviews_by_alice(conduit: &MockServer) {
+    Mock::given(path("/api/project.search"))
+        .respond_with(page(json!([]), None))
+        .mount(conduit)
+        .await;
+    let needs_review = ("needs-review", "Needs Review");
+    let mut quiet = revision(2, ALICE, needs_review, &[(ME, "added")]);
+    quiet["fields"]["dateCreated"] = json!(MONDAY);
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(
+            json!([revision(1, ALICE, needs_review, &[(ME, "added")]), quiet]),
+            None,
+        ))
+        .mount(conduit)
+        .await;
+    Mock::given(path("/api/user.search"))
+        .respond_with(page(
+            json!([{ "phid": ALICE, "fields": { "username": "alice" } }]),
+            None,
+        ))
+        .mount(conduit)
+        .await;
+}
+
+/// Each item's `author_active`, by id.
+async fn author_active(app: &TestApp) -> Vec<(String, Value)> {
+    let items = app.items("default").await;
+    let mut active: Vec<(String, Value)> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["id"].as_str().unwrap().to_string(),
+                i["author_active"].clone(),
+            )
+        })
+        .collect();
+    active.sort_by(|a, b| a.0.cmp(&b.0));
+    active
+}
+
+#[tokio::test]
+async fn reviews_say_when_their_author_was_last_active() {
+    // Whether or not a default due date needs the histories.
+    for due in [
+        Value::Null,
+        json!({ "days": 3, "business_days": false, "from": "requested" }),
+    ] {
+        for counted in ["comment", "inline", "update"] {
+            let conduit = MockServer::start().await;
+            let app = start().await;
+            mock_reviews_by_alice(&conduit).await;
+            mock_history(
+                &conduit,
+                "D1",
+                json!([
+                    by(ALICE, "create", MONDAY),
+                    by(ALICE, counted, MONDAY + HOUR),
+                    // Others' and other kinds don't count.
+                    by(ME, "comment", MONDAY + 2 * HOUR),
+                    by(COLLEAGUE, "update", MONDAY + 3 * HOUR),
+                    by(ALICE, "request-review", MONDAY + 4 * HOUR),
+                    by(ALICE, "reviewers", MONDAY + 5 * HOUR),
+                ]),
+            )
+            .await;
+            // Nothing by the author: when it was created.
+            mock_history(&conduit, "D2", json!([by(ME, "comment", MONDAY + HOUR)])).await;
+
+            add_source_with(&app, &conduit, "review", due.clone()).await;
+            app.refresh("default").await;
+            assert_eq!(last_error(&app).await, Value::Null);
+            assert_eq!(
+                author_active(&app).await,
+                [
+                    ("D1".to_string(), json!("2026-02-02T10:00:00Z")),
+                    ("D2".to_string(), json!("2026-02-02T09:00:00Z")),
+                ],
+                "{counted}, due {due}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn my_patches_dont_say_when_their_author_was_last_active() {
+    let conduit = MockServer::start().await;
+    let app = start().await;
+    Mock::given(path("/api/differential.revision.search"))
+        .respond_with(page(
+            json!([revision(10, ME, ("needs-revision", "Needs Revision"), &[])]),
+            None,
+        ))
+        .mount(&conduit)
+        .await;
+    mock_history(&conduit, "D10", json!([by(ME, "update", MONDAY)])).await;
+
+    add_source(&app, &conduit, "mine").await;
+    app.refresh("default").await;
+    assert_eq!(last_error(&app).await, Value::Null);
+    assert_eq!(
+        author_active(&app).await,
+        [("D10".to_string(), Value::Null)]
+    );
 }
 
 #[tokio::test]

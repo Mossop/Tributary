@@ -252,6 +252,9 @@ pub struct Transaction {
     /// Epoch seconds.
     #[serde(rename = "dateCreated")]
     pub date_created: i64,
+    /// Who made it.
+    #[serde(rename = "authorPHID", default)]
+    pub author_phid: Option<String>,
     #[serde(default)]
     pub fields: Value,
 }

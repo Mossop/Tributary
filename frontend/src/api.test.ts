@@ -93,9 +93,11 @@ describe("api", () => {
     let calls = mockFetch();
     await api.snooze(makeGroup(), new Date("2026-02-01T09:00:00Z"));
     await api.snooze(makeGroup(), null);
+    await api.snoozeUntilReply(makeGroup());
     expect(calls.map((c) => c.body)).toEqual([
       { until: "2026-02-01T09:00:00.000Z" },
       { until: null },
+      { until_reply: true },
     ]);
   });
 

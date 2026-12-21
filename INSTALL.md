@@ -378,6 +378,17 @@ people's reviews. Up to 100 results are read; a search matching more makes
 the source show an error instead (keeping what it last showed), so narrow
 the query.
 
+Other people's pull requests can be [snoozed until their author
+replies](#snoozing): the author's comments, reviews (which is how replies
+to inline comments appear), commits and force pushes count, else when the
+pull request was opened. Only the last 20 of those on each pull request
+(anyone's) are read, so a reply after many of other people's is still seen,
+but an older one of the author's may not be.
+A commit is dated by when it was committed, not pushed, so pushing
+commits made before the author's last comment doesn't count unless it's a
+force push. Reading this activity makes every GitHub search a little
+slower.
+
 Results from organisations that enforce SAML single sign-on the account's
 token isn't authorized for are left out, and the source shows a warning
 saying so, with GitHub's message; authorize the token for the organisation
@@ -562,9 +573,13 @@ an answer Tributary doesn't understand, the source fails (keeping what it
 last showed) until it can; GitHub refusing the token marks the account as
 needing reconnecting.
 
-Working out the reviews costs a request per revision waiting for review,
-accepted or needing revision, made again only once the revision has
-changed.
+Patches to review can be [snoozed until their author
+replies](#snoozing): the author's comments, inline comments and new diffs
+count, else when the revision was created.
+
+Working out the reviews costs a request per revision waiting for your
+review, or of yours waiting for review, accepted or needing revision, made
+again only once the revision has changed.
 
 Each list is read up to 1,000 revisions; with more, the source shows an
 error instead, keeping what it last showed.
@@ -709,8 +724,8 @@ Items without the chosen time (e.g. GitHub issues when counting from
 review requests) get no default due date. Working out the requested time
 costs Phabricator a request per item, made again only once the patch has
 changed, and makes GitHub's search slower, so it's only done when counting
-from it (Phabricator's "My patches" reads them anyway, for its review
-jobs). A due date you set on the dashboard
+from it (Phabricator reads them anyway, for its review jobs and for when
+reviews' authors last acted). A due date you set on the dashboard
 replaces a default one as it does a source's (see
 [Dates](#dates)).
 
@@ -899,8 +914,8 @@ snoozed group there unsnoozes it, as a new item does). Moving a source to
 another context (leaving one and joining another) moves its items into
 that context's groups, taking along the snooze, dates and title of the
 groups they were in (the title only if none of the group stays behind);
-joining a group there, the group is only snoozed if both were, and takes
-the earlier of their dates. Taking a source out of one of its contexts
+joining a group there, the group is only snoozed if both were (until the
+author replies only if both were), and takes the earlier of their dates. Taking a source out of one of its contexts
 while it stays in others drops its items' state in that context only.
 Upgrading splits a group whose
 items were in several contexts into one for each, each keeping its snooze,
@@ -934,7 +949,8 @@ the group's snooze and dates but not its title.
 
 ### Snoozing
 
-Snoozed items are hidden until a date and time, or forever. Besides
+Snoozed items are hidden until a date and time, forever, or until the
+author replies. Besides
 tomorrow, the weekend, next week and next month, the Snooze menu offers
 the item's scheduled date, unless that's after its due date, and a day and
 a week before its due date, while those are still to come. All of them are
@@ -945,6 +961,16 @@ beside the [hidden calendar events](#hiding-events).
 Snoozing leaves the scheduled date alone. A new item joining a snoozed
 group (say a new email or review request about it) brings the group back,
 however long it was snoozed for, so you see that something arrived.
+
+"Until the author replies" is offered for a group with a patch you're
+reviewing from a source that says when its author last acted on it
+([Phabricator](#phabricator) and [GitHub](#github-search) reviews), e.g.
+after asking them a question. It brings the group back once a fetch finds
+the author acted after the latest such time known when you snoozed, so a
+reply made just before you snoozed that hadn't been fetched yet counts
+too. It also comes back if nothing left in the group can say (the review
+was finished or removed). It replaces a snooze until a time or forever,
+and they replace it.
 
 ### Refreshing
 

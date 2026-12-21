@@ -14,6 +14,7 @@ export function makeGroup(fields: Partial<Group> = {}): Group {
     summary: null,
     snoozed_until: null,
     snoozed_forever: false,
+    snoozed_until_reply: false,
     ...fields,
   };
 }
@@ -36,6 +37,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     references: [],
     manually_grouped: false,
     editable_description: null,
+    author_active: null,
     ...fields,
   };
 }
