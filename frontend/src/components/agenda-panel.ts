@@ -241,9 +241,18 @@ export class AgendaPanel extends LitElement {
         color: var(--wa-color-text-quiet);
       }
 
-      /* Centred on an all-day event's line, before any controls. */
+      /* Centred on an all-day event's line, before any controls. With none
+         after it, moved right to line up with timed events' icons, which
+         are a quarter rem inside their border. */
       .event.all-day .recurring {
-        position: static;
+        top: 0;
+        inset-inline-start: 0;
+      }
+
+      .event.all-day:not(:has(.controls)) .recurring {
+        inset-inline-start: calc(
+          var(--wa-space-xs) - var(--wa-space-2xs) - var(--wa-border-width-s)
+        );
       }
 
       .event.timed:hover {
