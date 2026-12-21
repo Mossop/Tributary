@@ -127,6 +127,28 @@ describe("api", () => {
     ]);
   });
 
+  it("hides and unhides events, and fetches a context's hidden events", async () => {
+    let hidden = [
+      {
+        ical_uid: "a/b@example.com",
+        source_id: "cal",
+        title: "Standup",
+        recurring: true,
+      },
+    ];
+    let calls = mockFetch({ "GET /api/contexts/a%20b/hidden-events": hidden });
+    await api.hideEvent(
+      makeEvent(new Date(), new Date(), { source_id: "cal", id: "a/b" }),
+    );
+    expect(await api.getHiddenEvents("a b")).toEqual(hidden);
+    await api.unhideEvent("a/b@example.com");
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "/api/agenda/cal/a%2Fb/hide", undefined],
+      ["GET", "/api/contexts/a%20b/hidden-events", undefined],
+      ["DELETE", "/api/hidden-events/a%2Fb%40example.com", undefined],
+    ]);
+  });
+
   it("fetches a context's jobs", async () => {
     let jobs = [makeJob()];
     let calls = mockFetch({ "GET /api/contexts/a%20b/jobs": jobs });

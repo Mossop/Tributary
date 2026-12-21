@@ -27,13 +27,15 @@ import {
   renderReferencesMenu,
 } from "./item-row.ts";
 
-/** What the user picked for an agenda event's invitation. */
+/** What the user picked for an agenda event: an answer to its invitation,
+ * or hiding it. */
 export interface AgendaAction {
-  action: "accept" | "decline";
+  action: "accept" | "decline" | "hide";
   event: AgendaEvent;
 }
 
-/** Fired (bubbling, composed) when the user accepts or declines an event. */
+/** Fired (bubbling, composed) when the user accepts, declines or hides an
+ * event. */
 export class AgendaActionEvent extends Event {
   constructor(public detail: AgendaAction) {
     super("agenda-action", { bubbles: true, composed: true });
@@ -43,11 +45,12 @@ export class AgendaActionEvent extends Event {
 /** The calendar events happening now, and today's and tomorrow's, as a
  * card. Each links to the event, and to what it links to: those happening
  * now in a list, with their video call if they have one, and the others in
- * a "Links" menu, beside buttons to accept or decline their invitations. */
+ * a "Links" menu, beside buttons to accept or decline their invitations and
+ * to hide them. */
 @customElement("agenda-panel")
 export class AgendaPanel extends LitElement {
   @property({ attribute: false }) events: AgendaEvent[] = [];
-  /** Events with an answer being sent, as `eventKey`s: their answer
+  /** Events with an answer or a hide being sent, as `eventKey`s: their
    * buttons show they're busy, like an item's quick actions. */
   @property({ attribute: false }) busy: string[] = [];
   /** Which events are happening now, and which are over and left out.
@@ -396,9 +399,10 @@ export class AgendaPanel extends LitElement {
       }
 
       /* The row under the title: the Links menu's button on the left, and
-         buttons to answer the invitation on the right, small icon buttons
-         with their height and padding cut. All-day events have them at
-         the end of their line instead, side by side. */
+         buttons to answer the invitation and to hide the event on the
+         right, small icon buttons with their height and padding cut.
+         All-day events have them at the end of their line instead, side by
+         side. */
       .controls {
         display: flex;
         align-items: center;
@@ -473,7 +477,7 @@ export class AgendaPanel extends LitElement {
       : nothing;
   }
 
-  private renderAnswer(
+  private renderButton(
     event: AgendaEvent,
     action: AgendaAction["action"],
     label: string,
@@ -483,7 +487,7 @@ export class AgendaPanel extends LitElement {
   ) {
     return html`<wa-button
         id=${id}
-        class="answer"
+        class=${action == "hide" ? "hide" : "answer"}
         variant="brand"
         size="small"
         ?loading=${busy}
@@ -498,12 +502,27 @@ export class AgendaPanel extends LitElement {
       >`;
   }
 
+  /** Hides the event, and every other occurrence of it, if it can be
+   * hidden: by its iCalendar UID. */
+  private renderHide(event: AgendaEvent, id: string, busy: boolean) {
+    return event.ical_uid
+      ? this.renderButton(
+          event,
+          "hide",
+          event.recurring ? "Hide all occurrences" : "Hide",
+          "visibility_off",
+          `${id}-hide`,
+          busy,
+        )
+      : nothing;
+  }
+
   /** The row under a timed event's title, or the end of an all-day event's
-   * line, if it has links or an invitation to answer: the Links menu, then
-   * Accept for one not accepted yet, and Decline. */
+   * line, if it has links, an invitation to answer or can be hidden: the
+   * Links menu, then Accept for one not accepted yet, Decline, and Hide. */
   private renderControls(event: AgendaEvent, id: string) {
     let answerable = event.response != "none";
-    if (event.references.length == 0 && !answerable) {
+    if (event.references.length == 0 && !answerable && !event.ical_uid) {
       return nothing;
     }
     let busy = this.busy.includes(eventKey(event));
@@ -512,7 +531,7 @@ export class AgendaPanel extends LitElement {
       <div class="answers">
         ${
           isTentative(event)
-            ? this.renderAnswer(
+            ? this.renderButton(
                 event,
                 "accept",
                 "Accept",
@@ -524,7 +543,7 @@ export class AgendaPanel extends LitElement {
         }
         ${
           answerable
-            ? this.renderAnswer(
+            ? this.renderButton(
                 event,
                 "decline",
                 "Decline",
@@ -534,11 +553,13 @@ export class AgendaPanel extends LitElement {
               )
             : nothing
         }
+        ${this.renderHide(event, id, busy)}
       </div>
     </div>`;
   }
 
-  /** An event happening now, or about to. */
+  /** An event happening now, or about to, with a row under it to hide it
+   * if it can be. */
   private renderCurrent(event: AgendaEvent, id: string) {
     let classes = ["current", isTentative(event) ? "tentative" : ""].join(" ");
     return html`<div class=${classes} style=${colorStyle(event)}>
@@ -576,6 +597,19 @@ export class AgendaPanel extends LitElement {
               ${event.references.map((reference, i) =>
                 this.renderReference(reference, `${id}-reference-${i}`),
               )}
+            </div>`
+          : nothing
+      }
+      ${
+        event.ical_uid
+          ? html`<div class="controls">
+              <div class="answers">
+                ${this.renderHide(
+                  event,
+                  id,
+                  this.busy.includes(eventKey(event)),
+                )}
+              </div>
             </div>`
           : nothing
       }

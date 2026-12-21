@@ -146,6 +146,27 @@ Three things in `frontend/src/update.ts` and where the store calls it:
 
 Left as is.
 
+### Hiding an event only tells its own source's contexts
+
+Hiding or unhiding an event, and a fetch dropping a hide, broadcast
+`source-updated` for the source the hide belongs to only. A dashboard open
+on a context that has only another calendar's copy of the event isn't
+told, so it keeps showing its old agenda until it next reloads it.
+
+Left as is: it matters little, and telling every context would need a new
+kind of event.
+
+### A series check that keeps failing is retried at every fetch
+
+A hidden series' `series_ended` check that fails is tried again at the
+next fetch (`agenda::prune_hidden`), so one that keeps failing (if Google
+answered a deleted series with something other than a 404 or an empty
+list, say) costs a request and a warning at every fetch, ahead of storing
+it, and the hide is never dropped.
+
+Left as is: there's no evidence Google does that, and the user can unhide
+the event.
+
 ## Parts of fixed issues that were turned down
 
 These came up beside something that was fixed; the rest was a choice not to

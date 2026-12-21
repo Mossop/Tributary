@@ -58,6 +58,7 @@ import type {
   AgendaEvent,
   Context,
   Group,
+  HiddenEvent,
   Job,
   Source,
   SourceType,
@@ -77,6 +78,7 @@ import {
   withTooltip,
 } from "../test-helpers.ts";
 import { type AgendaPanel, AgendaActionEvent } from "./agenda-panel.ts";
+import { type HiddenEvents, UnhideEventEvent } from "./hidden-events.ts";
 import type { AppShell } from "./app-shell.ts";
 import "./app-shell.ts";
 import type { GroupDrawer } from "./group-drawer.ts";
@@ -130,6 +132,7 @@ async function render(
     "GET /api/contexts/work/snoozed": snoozed,
     "GET /api/contexts/work/agenda": [],
     "GET /api/contexts/work/jobs": [],
+    "GET /api/contexts/work/hidden-events": [],
   });
   let shell = document.createElement("app-shell");
   shell.store = new Store({
@@ -343,13 +346,16 @@ describe("app-shell agenda", () => {
   };
   let event = makeEvent(new Date(2026, 0, 14, 16), new Date(2026, 0, 14, 17));
 
-  /** Shows the shell at `path` with `sources` in the work context and
-   * `agenda` as its events, once it's loaded. */
+  /** Shows the shell at `path` with `sources` in the work context,
+   * `agenda` as its events and `hidden` as its hidden events, once it's
+   * loaded. */
   async function show(
     path: string,
     sources: Source[],
     agenda: AgendaEvent[],
     items: Group[] = [rest],
+    hidden: HiddenEvent[] = [],
+    snoozed: Group[] = [rest],
   ) {
     history.replaceState(null, "", path);
     mockFetch({
@@ -359,9 +365,10 @@ describe("app-shell agenda", () => {
       "GET /api/accounts": [],
       "GET /api/account-providers": [],
       "GET /api/contexts/work/items": items,
-      "GET /api/contexts/work/snoozed": [rest],
+      "GET /api/contexts/work/snoozed": snoozed,
       "GET /api/contexts/work/agenda": agenda,
       "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/work/hidden-events": hidden,
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -426,6 +433,7 @@ describe("app-shell agenda", () => {
       "GET /api/contexts/work/snoozed": [rest],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/work/hidden-events": [],
     });
   }
 
@@ -523,6 +531,107 @@ describe("app-shell agenda", () => {
     }
   });
 
+  it("hides events at once", async () => {
+    let shell = await show("/c/work", [calendarSource], [event]);
+    let dialog = shell.shadowRoot!.querySelector("decline-dialog")!;
+    let pick = vi.spyOn(dialog, "pick");
+    let calls = reloads();
+    agenda(shell)!.dispatchEvent(
+      new AgendaActionEvent({ action: "hide", event }),
+    );
+    await vi.waitFor(() => expect(changes(calls)).toHaveLength(1));
+    expect(changes(calls)).toEqual([
+      { method: "POST", url: "/api/agenda/cal/e1/hide", body: undefined },
+    ]);
+    expect(pick).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(shell.store.state.busyEvents).toEqual([]));
+  });
+
+  let standup: HiddenEvent = {
+    ical_uid: "standup@example.com",
+    source_id: "cal",
+    title: "Standup",
+    recurring: true,
+  };
+
+  function hiddenEvents(shell: AppShell): HiddenEvents | null {
+    return shell.shadowRoot!.querySelector("hidden-events");
+  }
+
+  it("shows the hidden events beside the snoozed items", async () => {
+    let shell = await show(
+      "/c/work/snoozed",
+      [calendarSource],
+      [],
+      [rest],
+      [standup],
+    );
+    let hidden = hiddenEvents(shell)!;
+    expect(hidden.events).toEqual([standup]);
+    // Where the agenda is in the items view, under the heading.
+    let layout = shell.shadowRoot!.querySelector(".layout")!;
+    expect(hidden.parentElement).toBe(layout);
+    expect(layout.querySelector(".cards")).not.toBeNull();
+    expect(layout.previousElementSibling!.tagName).toBe("H2");
+    expect(layout.previousElementSibling!.textContent).toBe("Snoozed");
+    // Widened for them, though the items view wasn't shown first.
+    expect(shell.hasAttribute("agenda")).toBe(true);
+    expect(rows(shell)).toHaveLength(1);
+  });
+
+  it("has no hidden events list without hidden events", async () => {
+    let shell = await show("/c/work/snoozed", [calendarSource], []);
+    expect(hiddenEvents(shell)).toBeNull();
+    expect(shell.shadowRoot!.querySelector(".layout")).toBeNull();
+    expect(shell.shadowRoot!.querySelector("h2")!.textContent).toBe("Snoozed");
+    expect(shell.hasAttribute("agenda")).toBe(false);
+  });
+
+  it("says no items are snoozed beside hidden events", async () => {
+    let shell = await show(
+      "/c/work/snoozed",
+      [calendarSource],
+      [],
+      [rest],
+      [standup],
+      [],
+    );
+    expect(
+      shell.shadowRoot!.querySelector(".card.empty")!.textContent!.trim(),
+    ).toBe("No items are snoozed.");
+  });
+
+  it("doesn't count hidden events as snoozed", async () => {
+    let shell = await show("/c/work", [calendarSource], [], [rest], [standup]);
+    expect(
+      shell.shadowRoot!.querySelector(".snoozed-count")!.textContent!.trim(),
+    ).toBe("1");
+    await shell.store.navigate({ view: "snoozed", context: "work" });
+    await shell.updateComplete;
+    expect(hiddenEvents(shell)!.events).toEqual([standup]);
+    expect(shell.store.snoozedCount()).toBe(1);
+  });
+
+  it("unhides events", async () => {
+    let shell = await show(
+      "/c/work/snoozed",
+      [calendarSource],
+      [],
+      [rest],
+      [standup],
+    );
+    let calls = reloads();
+    hiddenEvents(shell)!.dispatchEvent(new UnhideEventEvent(standup));
+    await vi.waitFor(() => expect(hiddenEvents(shell)).toBeNull());
+    expect(changes(calls)).toEqual([
+      {
+        method: "DELETE",
+        url: "/api/hidden-events/standup%40example.com",
+        body: undefined,
+      },
+    ]);
+  });
+
   it("has no agenda in the snoozed view or settings", async () => {
     let shell = await show("/c/work/snoozed", [calendarSource], [event]);
     expect(agenda(shell)).toBeNull();
@@ -573,6 +682,7 @@ describe("app-shell jobs", () => {
       "GET /api/contexts/work/snoozed": snoozed,
       "GET /api/contexts/work/agenda": agenda,
       "GET /api/contexts/work/jobs": jobs,
+      "GET /api/contexts/work/hidden-events": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -702,6 +812,7 @@ describe("app-shell jobs", () => {
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [running],
+      "GET /api/contexts/work/hidden-events": [],
     });
     let until = new Date(2026, 0, 15, 9);
     let fire = async (event: JobActionEvent, count: number) => {
@@ -747,6 +858,7 @@ describe("app-shell jobs", () => {
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [running],
+      "GET /api/contexts/work/hidden-events": [],
     });
 
     pick.mockResolvedValueOnce(null);
@@ -796,6 +908,7 @@ describe("app-shell group drawer", () => {
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/work/hidden-events": [],
     });
     drawer(shell).dispatchEvent(
       new ItemActionEvent({ action: "ungroup", item: second }),
@@ -827,8 +940,10 @@ describe("app-shell settings", () => {
       "GET /api/contexts/home/snoozed": [],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/work/hidden-events": [],
       "GET /api/contexts/home/agenda": [],
       "GET /api/contexts/home/jobs": [],
+      "GET /api/contexts/home/hidden-events": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({
@@ -1148,10 +1263,12 @@ describe("app-shell contexts", () => {
       "GET /api/contexts/work/snoozed": [],
       "GET /api/contexts/work/agenda": [],
       "GET /api/contexts/work/jobs": [],
+      "GET /api/contexts/work/hidden-events": [],
       "GET /api/contexts/home/items": [],
       "GET /api/contexts/home/snoozed": [],
       "GET /api/contexts/home/agenda": [],
       "GET /api/contexts/home/jobs": [],
+      "GET /api/contexts/home/hidden-events": [],
     });
     let shell = document.createElement("app-shell");
     shell.store = new Store({

@@ -585,6 +585,91 @@ describe("agenda-panel", () => {
     }
   });
 
+  it("offers to hide events with an iCalendar UID", async () => {
+    let root = await render([
+      // Without links or an invitation to answer.
+      makeEvent(at(13), at(14), { response: "none", ical_uid: "uid-1" }),
+      makeEvent(at(14), at(15), { id: "e2", response: "none" }),
+      makeEvent(at(15), at(16), {
+        id: "e3",
+        response: "unanswered",
+        recurring: true,
+        ical_uid: "uid-3",
+        references: REFERENCES,
+      }),
+      makeAllDayEvent("2026-01-14", "2026-01-15", {
+        id: "e4",
+        response: "none",
+        ical_uid: "uid-4",
+      }),
+    ]);
+    let [allDay, plain, noUid, invited] = boxes(root);
+    let hide = plain.querySelector<HTMLElement>(".controls .hide")!;
+    expect(hide.tagName).toBe("WA-BUTTON");
+    expect(hide.getAttribute("size")).toBe("small");
+    expect(hide.getAttribute("variant")).toBe("brand");
+    expect(hide.querySelector("wa-icon")!.getAttribute("name")).toBe(
+      "visibility_off",
+    );
+    expect(hide.querySelector("wa-icon")!.getAttribute("label")).toBe("Hide");
+    expect(tooltipText(hide)).toBe("Hide");
+    expect(noUid.querySelector(".controls")).toBeNull();
+    // At the end of the row, after the Links menu and the answers.
+    let row = invited.querySelector(".controls")!;
+    expect(row.firstElementChild!.tagName).toBe("WA-DROPDOWN");
+    let buttons = [...row.querySelectorAll<HTMLElement>(".answers wa-button")];
+    expect(buttons.map((b) => b.className)).toEqual([
+      "answer",
+      "answer",
+      "hide",
+    ]);
+    // A recurring event's hides every occurrence.
+    expect(tooltipText(buttons[2])).toBe("Hide all occurrences");
+    expect(allDay.querySelector(":scope > .controls .hide")).not.toBeNull();
+  });
+
+  it("fires an agenda-action when an event is hidden", async () => {
+    let event = makeEvent(at(13), at(14), { ical_uid: "uid-1" });
+    let root = await render([event]);
+    let picked: AgendaActionEvent[] = [];
+    document.body.addEventListener("agenda-action", (e) => picked.push(e));
+    root.querySelector<HTMLElement>(".hide")!.click();
+    expect(picked.map((e) => e.detail)).toEqual([{ action: "hide", event }]);
+  });
+
+  it("shows the Hide button busy with the answers", async () => {
+    let event = makeEvent(at(13), at(14), { ical_uid: "uid-1" });
+    let panel = document.createElement("agenda-panel") as AgendaPanel;
+    panel.events = [event];
+    panel.now = at(12);
+    panel.busy = [`${event.source_id}/${event.id}`];
+    document.body.append(panel);
+    await panel.updateComplete;
+    let hide = panel.shadowRoot!.querySelector(".hide")!;
+    expect(hide.hasAttribute("loading")).toBe(true);
+    expect(hide.hasAttribute("disabled")).toBe(true);
+    panel.busy = [];
+    await panel.updateComplete;
+    expect(hide.hasAttribute("loading")).toBe(false);
+    expect(hide.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("offers to hide events happening now", async () => {
+    let event = makeEvent(at(11), at(13), {
+      recurring: true,
+      ical_uid: "uid-1",
+    });
+    let root = await render([event, makeEvent(at(11), at(13), { id: "e2" })]);
+    let [hidden, other] = current(root);
+    let hide = hidden.querySelector<HTMLElement>(".controls .hide")!;
+    expect(tooltipText(hide)).toBe("Hide all occurrences");
+    expect(other.querySelector(".controls")).toBeNull();
+    let picked: AgendaActionEvent[] = [];
+    document.body.addEventListener("agenda-action", (e) => picked.push(e));
+    hide.click();
+    expect(picked.map((e) => e.detail)).toEqual([{ action: "hide", event }]);
+  });
+
   it("marks recurring events", async () => {
     let root = await render([
       makeEvent(at(13), at(14), { recurring: true }),

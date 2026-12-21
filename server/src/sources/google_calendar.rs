@@ -9,6 +9,10 @@
 //! The user's answer to an event's invitation can be changed, as the
 //! attendee the event marks as them, which isn't always the account's
 //! address (e.g. in a calendar shared with them).
+//!
+//! A recurring event's occurrences carry its id (`recurringEventId`) as
+//! their series, and a series has ended once it has no occurrence from now
+//! on.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -364,6 +368,7 @@ impl Event {
             conference_url,
             response,
             recurring: self.recurring_event_id.is_some(),
+            series_id: self.recurring_event_id,
             references: event_references,
             links_text,
             attachments,
@@ -413,11 +418,26 @@ impl CalendarClient {
         })
     }
 
+    /// Gets `path`, failing if it's not found as the calendar must be what's
+    /// missing.
     async fn get<T: DeserializeOwned>(
         &self,
         path: &str,
         query: &[(&str, &str)],
     ) -> anyhow::Result<T> {
+        self.get_if_found(path, query).await?.ok_or_else(|| {
+            anyhow!(
+                "Google Calendar can't find the calendar; choose another in the source's settings"
+            )
+        })
+    }
+
+    /// Gets `path`, or `None` if it's not found.
+    async fn get_if_found<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<Option<T>> {
         let response = self
             .accounts
             .send_google(&self.account, || {
@@ -428,9 +448,7 @@ impl CalendarClient {
             .await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
-            return Err(anyhow!(
-                "Google Calendar can't find the calendar; choose another in the source's settings"
-            ));
+            return Ok(None);
         }
         if !status.is_success() {
             let body: Value = response.json().await.unwrap_or_default();
@@ -440,6 +458,7 @@ impl CalendarClient {
         response
             .json()
             .await
+            .map(Some)
             .context("unexpected response from Google Calendar")
     }
 
@@ -621,5 +640,22 @@ impl Source for GoogleCalendarSource {
             .patch(&path, &[("sendUpdates", "all")], &body)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
+    }
+
+    /// Ended when it has no occurrence from now on, or is gone (deleted:
+    /// a missing calendar fails the fetch before this is asked).
+    async fn series_ended(&self, series_id: &str) -> Result<bool, SourceError> {
+        let path = format!(
+            "/calendars/{}/events/{}/instances",
+            urlencode(&self.calendar),
+            urlencode(series_id)
+        );
+        let now = rfc3339(Utc::now());
+        let page: Option<Page<Value>> = self
+            .client
+            .get_if_found(&path, &[("timeMin", &now), ("maxResults", "1")])
+            .await
+            .map_err(|error| SourceError::Message(format!("{error:#}")))?;
+        Ok(page.is_none_or(|page| page.items.is_empty()))
     }
 }

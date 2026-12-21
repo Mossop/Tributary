@@ -22,7 +22,9 @@
 //! broadcast. (So a job's status change, which makes the fetch differ, is
 //! always stored.)
 //! The memory isn't kept across restarts of the task, so the first fetch
-//! after starting, or after a source is edited, always stores.
+//! after starting, or after a source is edited, always stores. Every
+//! successful fetch, changed or not, drops the source's hidden events that
+//! are over ([`agenda::prune_hidden`]), and broadcasts if it dropped any.
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
@@ -196,6 +198,21 @@ pub fn spawn(
                 }
                 match result {
                     Ok((items, agenda_events, jobs, warning)) => {
+                        // Even when nothing changed, as one-off events end
+                        // with time alone.
+                        let pruned = agenda::prune_hidden(
+                            &pool,
+                            id,
+                            source.as_ref(),
+                            &agenda_events,
+                            schedule.timezone,
+                            Utc::now(),
+                        )
+                        .await
+                        .unwrap_or_else(|error| {
+                            warn!(source = id, %error, "failed to drop hidden events that are over");
+                            false
+                        });
                         let fetched = (items, agenda_events, jobs, defaulted, warning);
                         if succeeded && stored.as_ref() == Some(&fetched) {
                             debug!(source = id, "unchanged");
@@ -204,6 +221,11 @@ pub fn spawn(
                                 db::record_success(&pool, id, warning, Utc::now()).await
                             {
                                 warn!(source = id, %error, "failed to record fetch");
+                            }
+                            if pruned {
+                                let _ = events.send(Event::SourceUpdated {
+                                    source_id: id.to_string(),
+                                });
                             }
                         } else if store(id, &fetched, &pool, &events).await {
                             stored = Some(fetched);

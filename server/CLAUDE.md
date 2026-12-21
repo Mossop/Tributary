@@ -81,7 +81,9 @@ source contract and how the tests are set up.
   attendee with `attendeesOmitted`, which the user checked leaves the
   other attendees alone, so there's no GET first. The attendee's email
   isn't always the account's address (e.g. a calendar shared with the
-  user).
+  user). Changing a recurring event's "this and following events" ends the
+  old series and starts a new one with a new `iCalUID`, so a hide (by
+  iCalendar UID) can't follow such an edit.
 - **Gmail**: only known links become references (`known_in_text`), as
   emails have too many, and it deliberately leaves `links_text` out.
 - **Slack**: the account's API URL must be a gateway's Slack MCP server

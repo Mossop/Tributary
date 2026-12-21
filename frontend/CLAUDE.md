@@ -8,9 +8,9 @@ the tests are set up.
 - Style: `let` everywhere except module-level constants (ESLint
   `prefer-const` is off for this reason); `==` unless coercion matters.
   Import with `.ts` extensions.
-- Rows, the drawers and the agenda don't call the API: they
-  fire composed events (`item-action`, `agenda-action`, `job-action`) that
-  `app-shell` handles.
+- Rows, the drawers, the agenda and the hidden events don't call the API:
+  they fire composed events (`item-action`, `agenda-action`, `job-action`,
+  `unhide-event`) that `app-shell` handles.
 - Controls for the same thing in rows and the drawer should match in
   place, style and wording, and reuse `item-row`'s exported render helpers
   and styles.
@@ -50,6 +50,7 @@ the tests are set up.
 - Component tests `vi.mock` the Web Awesome component modules because
   happy-dom lacks form-associated custom element support.
 - Routes mocked for the store or `app-shell` need
-  `GET /api/contexts/<context>/jobs`, as an unmocked request's 204 leaves
-  `State.jobs` undefined.
+  `GET /api/contexts/<context>/jobs` and `.../hidden-events`, as an
+  unmocked request's 204 leaves `State.jobs` or `State.hiddenEvents`
+  undefined.
 - Build times in tests with local `Date`s, so they pass in any time zone.

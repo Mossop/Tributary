@@ -67,7 +67,8 @@ context holding one stub source of the items in `dev/demo-items.jq` (which
 a second context, "Planning", shares, to show a source in two contexts) and two
 of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
-merging them, some recurring, and some unanswered or tentative to try
+merging them, some recurring, one recurring event hidden, to show it in
+Snoozed, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
 server restarts), and a "Try" stub source of the try pushes, two Phabricator reviews and a landing merging to mozilla-central in
 `dev/demo-jobs.jq`, for the jobs drawer. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
@@ -140,7 +141,7 @@ tests in `server/tests/` drive the whole server through its API:
   `add_shared_source(key, contexts)` for several contexts) creates a source of
   it through the API and `source(key)` returns its controllable
   `TestSource` (`set_items`, `set_events`, `set_jobs`, `set_error`,
-  `fetches`, `performed`…).
+  `fetches`, `performed`, `set_series_ended` and `series_checked`…).
   `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
   and `start_polling(active, idle)` polling intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
@@ -248,11 +249,23 @@ registry of source types and the running sources.
   store, which becomes an override on the group. `db::list_groups` works
   out each group's dates and sorts the list.
 - **Agenda.** Calendar events (`agenda.rs`) aren't items: they have no
-  groups, user state or dates to change. `agenda::list_events` lists a
+  groups or dates to change. `agenda::list_events` lists a
   context's, each occurrence once (copies share an iCalendar UID and
-  start) and none the user declined. `PUT
+  start) and none the user declined or hid. `PUT
   /api/agenda/{source}/{event}/response` accepts or declines one through
-  `Source::respond`, then refreshes the source.
+  `Source::respond`, then refreshes the source. The only user state is
+  hiding (`hidden_events`), by iCalendar UID, so it covers every
+  occurrence and copy from any source in every context: `POST
+  /api/agenda/{source}/{event}/hide` hides one (400 if it has no UID),
+  `GET /api/contexts/{context}/hidden-events` lists those hidden from the
+  context's sources, and `DELETE /api/hidden-events/{ical_uid}` shows one
+  again. Hiding, and showing one that was hidden, send `source-updated`
+  for the source the hide belongs to. After every successful fetch the
+  scheduler brings that source's hides up to date with the fetched events
+  of the same UID (a moved event's new end, or the series of one made
+  recurring), then drops those of events that are over
+  (`agenda::prune_hidden`): one-off events once they've ended, recurring
+  ones once `Source::series_ended` says so.
 - **Jobs.** Jobs (`jobs.rs`) are what the user is waiting on, such as CI
   runs. They aren't items either: no groups, dates, kinds or summaries,
   but they have the user's state (hidden, snoozed until a time or until
@@ -274,7 +287,7 @@ registry of source types and the running sources.
   `Workspace::run`/`stop` start and stop sources as they change, aborting
   the old polling task so a fetch in progress for a source that was
   edited or deleted is never stored. Everything stored for a source
-  (items, events, jobs, status, links' labels) has a foreign key to its
+  (items, events, jobs, status, links' labels, hidden events) has a foreign key to its
   row in `sources` that deletes it with the source, so a source's row is
   updated in place, never replaced.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
@@ -296,7 +309,8 @@ per-user state would go.
 A single page app of Lit components with no framework beyond that.
 
 - `api.ts` is the typed API client and `store.ts` the state: it loads the
-  current context's groups (and its agenda and jobs), subscribes to the
+  current context's groups (and its agenda and jobs, or in the Snoozed
+  view its hidden calendar events), subscribes to the
   event stream, pings activity and reloads on a tick. Loads of the items,
   the sources and the settings each run one at a time: those asked for
   while one runs make one more run after it, except that navigating loads
@@ -304,10 +318,11 @@ A single page app of Lit components with no framework beyond that.
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the
-  `agenda-panel`, the `group-drawer`, the `jobs-drawer` opened from the
-  header, and the dialogs. Rows, the drawers and the agenda don't
+  `agenda-panel` (in the Snoozed view `hidden-events` in its place), the
+  `group-drawer`, the `jobs-drawer` opened from the header, and the
+  dialogs. Rows, the drawers, the agenda and the hidden events don't
   call the API; they fire events (`item-action`, `agenda-action`,
-  `job-action`) that `app-shell` handles.
+  `job-action`, `unhide-event`) that `app-shell` handles.
 - `components/settings-page.ts` manages contexts and their sources, a tab
   for each, and accounts on a tab of their own.
   `source-dialog` builds its form from the source type's fields, so a new
@@ -332,8 +347,8 @@ pub trait Source: Send + Sync {
     fn icon(&self) -> String;
     /// The complete current list of items, events and jobs.
     async fn fetch(&self) -> Result<Vec<SourceEntry>, SourceError>;
-    // Optional: capabilities, google_account, perform, respond, set_due,
-    // set_scheduled, rename, create.
+    // Optional: capabilities, google_account, perform, respond,
+    // series_ended, set_due, set_scheduled, rename, create.
 }
 ```
 
@@ -475,7 +490,9 @@ items), `color` (a CSS colour such as `#7986cb`), `ical_uid`,
 `conference_url` (where to join its video call),
 `response` (the user's answer: `Accepted`, `Tentative`, `Unanswered`,
 `Declined`, or `None` when they aren't an attendee), `recurring` (whether
-it's an occurrence of a recurring event) and `references`, what
+it's an occurrence of a recurring event), `series_id` (the source's id for
+the recurring event it's an occurrence of, not sent to browsers) and
+`references`, what
 it links to (e.g. its attachments and the links in its description, found
 with `references::in_text` as for items), deduplicated with
 `references::push`. Unlike items', they don't start with a reference to
@@ -497,6 +514,16 @@ response, note)`, which is only given `EventResponse::Accepted` or
 the dashboard only offers when declining); the default refuses. The agenda
 offers the buttons for any event the user is an attendee of, whatever its
 source, and the dashboard refreshes the source afterwards.
+
+Any event with an `ical_uid` can be hidden. A hidden recurring event's
+hide is dropped once `Source::series_ended(series_id)` says it has no
+occurrences left; it's asked after a successful fetch, at most once a day
+per hidden series, and only while none of the series' occurrences was
+fetched. An error is logged and asked again at the next fetch, without
+failing it. The default answers that it hasn't ended, so hides of a
+source's recurring events without it stay until the user shows them
+again or the source is deleted. Set `series_id` and implement it for
+recurring events.
 
 ### Jobs
 

@@ -231,6 +231,17 @@ export interface AgendaEvent {
   references: Reference[];
 }
 
+/** A calendar event the user hid from the agenda: every occurrence of it,
+ * and its copies in other calendars. */
+export interface HiddenEvent {
+  ical_uid: string;
+  /** The source it was hidden from. */
+  source_id: string;
+  title: string;
+  /** Whether it's a recurring event, all of whose occurrences are hidden. */
+  recurring: boolean;
+}
+
 /** Where a job is up to. */
 export type JobStatus = "in_progress" | "complete" | "failed" | "cancelled";
 
@@ -451,6 +462,28 @@ export function respondToEvent(
     "PUT",
     `/api/agenda/${encodeURIComponent(event.source_id)}/${encodeURIComponent(event.id)}/response`,
     { response, note },
+  );
+}
+
+/** Hides an agenda event: every occurrence of it, and its copies in other
+ * calendars, by its iCalendar UID. */
+export function hideEvent(event: AgendaEvent) {
+  return request<void>(
+    "POST",
+    `/api/agenda/${encodeURIComponent(event.source_id)}/${encodeURIComponent(event.id)}/hide`,
+  );
+}
+
+/** The events hidden from the agenda in a context's sources, by title. */
+export function getHiddenEvents(context: string) {
+  return request<HiddenEvent[]>("GET", `${contextPath(context)}/hidden-events`);
+}
+
+/** Shows a hidden event in the agenda again. */
+export function unhideEvent(icalUid: string) {
+  return request<void>(
+    "DELETE",
+    `/api/hidden-events/${encodeURIComponent(icalUid)}`,
   );
 }
 

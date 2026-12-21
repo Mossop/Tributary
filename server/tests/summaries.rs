@@ -479,6 +479,7 @@ fn event(id: &str) -> SourceEvent {
         ical_uid: None,
         conference_url: None,
         recurring: false,
+        series_id: None,
         response: EventResponse::Accepted,
         references: Vec::new(),
         links_text: None,

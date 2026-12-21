@@ -428,6 +428,11 @@ pub struct SourceEvent {
     /// Whether this is an occurrence of a recurring event.
     #[serde(default)]
     pub recurring: bool,
+    /// The source's id for the recurring event this is an occurrence of,
+    /// which [`Source::series_ended`] is asked about to drop a hide of it
+    /// once it has ended. Not serialized.
+    #[serde(default, skip_serializing)]
+    pub series_id: Option<String>,
     /// What the event links to, e.g. its attachments and the links in its
     /// description (see [`references`]). Unlike items', there's no
     /// reference to the event itself. Not serialized: the API sends them
@@ -623,6 +628,14 @@ pub trait Source: Send + Sync {
         Err(SourceError::Message(
             "this source can't answer invitations".to_string(),
         ))
+    }
+
+    /// Whether the recurring event with this [`SourceEvent::series_id`] has
+    /// no occurrences left, when the user hid it and none is among the
+    /// events fetched. Asked at most once a day per hidden series; when it
+    /// has ended the hide is dropped. The default never drops one.
+    async fn series_ended(&self, _series_id: &str) -> Result<bool, SourceError> {
+        Ok(false)
     }
 
     /// Changes (or with `None` removes) an item's due date in the source
@@ -1207,6 +1220,7 @@ mod tests {
             ical_uid: None,
             conference_url: None,
             recurring: false,
+            series_id: None,
             response: EventResponse::Unanswered,
             references: Vec::new(),
             links_text: None,

@@ -15,7 +15,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tracing::info;
 
 use super::{ApiError, ApiResult, AppState, find_context, find_source};
-use crate::agenda::{self, AgendaEvent};
+use crate::agenda::{self, AgendaEvent, HiddenEvent, Hide};
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::groups;
@@ -78,6 +78,17 @@ pub async fn context_agenda(
     let source_ids = settings::context_source_ids(&ws.pool, &context).await?;
     let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
     Ok(Json(agenda::list_events(&ws.pool, &source_ids).await?))
+}
+
+/// The events hidden from a context's sources, by title.
+pub async fn context_hidden_events(
+    State(ws): State<AppState>,
+    Path(context): Path<String>,
+) -> ApiResult<Json<Vec<HiddenEvent>>> {
+    find_context(&ws, &context).await?;
+    let source_ids = settings::context_source_ids(&ws.pool, &context).await?;
+    let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+    Ok(Json(agenda::list_hidden(&ws.pool, &source_ids).await?))
 }
 
 /// The jobs of a context's sources that are in progress or recently
@@ -547,6 +558,44 @@ pub async fn respond_to_event(
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
     running.handle.refresh().await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Tells open dashboards that an event was hidden or shown again, through
+/// the source the hide belongs to.
+fn hidden_changed(ws: &Workspace, source: String) -> StatusCode {
+    let _ = ws.events.send(Event::SourceUpdated { source_id: source });
+    StatusCode::NO_CONTENT
+}
+
+/// Hides an agenda event, with its other occurrences and its copies, from
+/// the agenda of every context.
+pub async fn hide_event(
+    State(ws): State<AppState>,
+    Path((source, event)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    find_source(&ws, &source).await?;
+    let timezone = ws.config.server.timezone;
+    match agenda::hide(&ws.pool, &source, &event, timezone, Utc::now()).await? {
+        Hide::Hidden => {
+            info!(source, event, "user hid an event");
+            Ok(hidden_changed(&ws, source))
+        }
+        Hide::UnknownEvent => Err(ApiError::NotFound(format!("unknown event `{event}`"))),
+        Hide::NoUid => Err(ApiError::BadRequest(
+            "this event can't be hidden as it has no iCalendar UID".to_string(),
+        )),
+    }
+}
+
+/// Shows a hidden event again; there's nothing to do if it isn't hidden.
+pub async fn unhide_event(
+    State(ws): State<AppState>,
+    Path(ical_uid): Path<String>,
+) -> ApiResult<StatusCode> {
+    match agenda::unhide(&ws.pool, &ical_uid).await? {
+        Some(source) => Ok(hidden_changed(&ws, source)),
+        None => Ok(StatusCode::NO_CONTENT),
+    }
 }
 
 async fn find_job(ws: &Workspace, source: &str, job: &str) -> ApiResult<()> {

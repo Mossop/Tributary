@@ -444,6 +444,32 @@ and the source has no default due date.
   the same time) is shown once: the copy you're a guest of, else the one
   from the source first by name. An event you've declined isn't shown at
   all, even if another calendar's copy hasn't been declined.
+- An event you don't care about but can't delete (say, on a shared
+  calendar) can be hidden from the agenda. Hiding covers every occurrence
+  of a recurring event and its copies in other calendars, in every
+  context. It's only in Tributary: nothing is changed or sent in Google
+  Calendar. Hidden events are listed in the Snoozed view of the contexts
+  the calendar they were hidden from is in, where they can be shown
+  again. A hide belongs to the calendar source it was made from, and goes
+  if that source is deleted.
+- A hide is dropped once the event is over: a one-off event once it has
+  ended (an all-day event a day after the end of its last day in the
+  server's `timezone`, so it stays hidden through that day whatever time
+  zone your browser is in), and a recurring event once it has no occurrences left,
+  which is checked with Google at most once a day per hidden event, after
+  the calendar is fetched, and only while none of its occurrences is
+  among those fetched. A check that fails is tried again at the next
+  fetch.
+- A hide follows its event while it's among the events fetched (from a
+  day ago to three days ahead): if the organiser moves it, it stays hidden
+  until its new end, and if they make it recurring, its hide becomes the
+  series'. An event moved from inside that window to beyond it is only
+  known by its old time, so its hide is dropped then and it shows again
+  when its new time comes.
+- When the organiser changes a recurring event from one occurrence on
+  ("This and following events"), Google ends the old series and starts a
+  new one with a new iCalendar UID, which is what hiding goes by, so the
+  occurrences from then on show again and have to be hidden again.
 - If the calendar is removed from the account's calendar list, the source
   fails to update until another is chosen.
 - While the dashboard is in use the calendar is checked every
@@ -745,7 +771,8 @@ schedules it for today, and onto the Everything else title for tomorrow.
 A context with a Google Calendar source shows an agenda of today's and
 tomorrow's events, by the browser's date and time: to the right of the
 list on wide windows, staying in view as the list scrolls, and above it on
-narrow ones. It isn't shown in the Snoozed view.
+narrow ones. The Snoozed view shows the [hidden events](#hiding-events)
+in its place instead.
 
 Each day lists its all-day events first, then its timed events in order
 of their start, each with a bar of its colour, a light tint of it behind, and its times in the
@@ -765,13 +792,15 @@ all-day event's line, are its controls, when it has any, in the event's
 colour: first a small link button, if it links to anything (documents,
 bugs and other pages linked from it), opening a menu of them; then (on
 the right, for timed events) small buttons to accept (for an invitation you haven't answered or
-answered as tentative) and decline (for one you haven't declined). Events
-you aren't a guest of have no buttons. Accepting happens at once;
+answered as tentative) and decline (for one you haven't declined), and
+last a Hide button (see [Hiding events](#hiding-events)). Events
+you aren't a guest of have no answer buttons. Accepting happens at once;
 declining asks first, with an optional note for the organizer, and the
-event then disappears from the agenda. While an answer is being sent the
-event's buttons spin and can't be pressed again, as an item's quick
-actions do. Events happening now list their
-links instead, and have no buttons or repeat icon. A day without events
+event then disappears from the agenda. While an answer or a hide is being
+sent the event's buttons spin and can't be pressed again, as an item's
+quick actions do. Events happening now list their
+links instead, and have no answer buttons or repeat icon; their Hide button
+is on a row of its own at the bottom. A day without events
 says "Nothing scheduled", or for today, once its events are over or while
 one is happening now, "Nothing else today".
 
@@ -785,6 +814,25 @@ per line. In its last five minutes an event gives way to any other
 in the section that isn't ending too, so the next meeting takes its place;
 if all of them are ending they stay until they end. The agenda updates
 every minute while the page is visible.
+
+#### Hiding events
+
+An event you don't care about, and can't delete, can be hidden with its
+Hide button (an eye struck through; its tooltip says "Hide all
+occurrences" for a recurring event). It doesn't ask first. Hiding covers
+every occurrence of a recurring event, and the event's copies in your
+other calendars, in every context. It only changes the dashboard: Google
+Calendar isn't told, and your answer to the invitation stays as it was.
+An event without an iCalendar UID, which Google normally gives every
+event, has no Hide button.
+
+The Snoozed view lists the context's hidden events under "Hidden events",
+by title, with the repeat icon for a recurring event and an Unhide button
+that shows it in the agenda again. The list takes the agenda's place, to
+the right of the snoozed items on wide windows and above them on narrow
+ones, and is only shown when there are hidden events. They aren't counted
+in the Snoozed button's badge. A hidden event is forgotten by itself once
+it has passed, or for a recurring event once its last occurrence has.
 
 ### Jobs
 
@@ -894,7 +942,8 @@ the item's scheduled date, unless that's after its due date, and a day and
 a week before its due date, while those are still to come. All of them are
 at 8am. Where two fall on the same day, only one is shown: one from the
 due date, else the scheduled date, else the general one. The Snoozed
-view (`/c/<context>/snoozed`) lists them and lets you unsnooze them.
+view (`/c/<context>/snoozed`) lists them and lets you unsnooze them,
+beside the [hidden calendar events](#hiding-events).
 Snoozing leaves the scheduled date alone. A new item joining a snoozed
 group (say a new email or review request about it) brings the group back,
 however long it was snoozed for, so you see that something arrived.

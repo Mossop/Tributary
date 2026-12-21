@@ -5,6 +5,7 @@ import type {
   AgendaEvent,
   Context,
   Group,
+  HiddenEvent,
   Item,
   ItemKind,
   Job,
@@ -79,11 +80,14 @@ export interface State {
   /** The current context's jobs, snoozed ones included, loaded with
    * `items` in both the items and Snoozed views. */
   jobs: Job[];
+  /** The calendar events hidden from the current context's agenda, loaded
+   * with `items` in the Snoozed view. */
+  hiddenEvents: HiddenEvent[];
   route: Route;
   /** Items with a quick action in progress, as `itemKey`s. */
   busy: string[];
-  /** Agenda events with an answer to their invitation being sent, as
-   * `eventKey`s. */
+  /** Agenda events with an answer to their invitation, or a hide, being
+   * sent, as `eventKey`s. */
   busyEvents: string[];
   loaded: boolean;
   /** `items` has been loaded for the current route. */
@@ -180,6 +184,7 @@ export class Store extends EventTarget {
     snoozed: [],
     agenda: [],
     jobs: [],
+    hiddenEvents: [],
     route: { view: "items", context: null },
     busy: [],
     busyEvents: [],
@@ -587,6 +592,7 @@ export class Store extends EventTarget {
       snoozed,
       agenda: [],
       jobs: [],
+      hiddenEvents: [],
       itemsLoaded: false,
     });
     // Not after a load that's running, which was for the old route.
@@ -609,24 +615,27 @@ export class Store extends EventTarget {
       return;
     }
     try {
-      let [items, snoozed, agenda, jobs] =
+      let [items, snoozed, agenda, jobs, hiddenEvents] =
         view == "snoozed"
           ? await Promise.all([
               api.getSnoozed(context),
               api.getJobs(context),
+              api.getHiddenEvents(context),
             ]).then(
-              ([items, jobs]): [Group[], Group[], AgendaEvent[], Job[]] => [
-                items,
-                items,
-                [],
-                jobs,
-              ],
+              ([items, jobs, hidden]): [
+                Group[],
+                Group[],
+                AgendaEvent[],
+                Job[],
+                HiddenEvent[],
+              ] => [items, items, [], jobs, hidden],
             )
           : await Promise.all([
               api.getItems(context),
               api.getSnoozed(context),
               api.getAgenda(context),
               api.getJobs(context),
+              [] as HiddenEvent[],
             ]);
       // Ignore responses that were overtaken by a later load.
       if (sequence == this.loadSequence) {
@@ -635,6 +644,7 @@ export class Store extends EventTarget {
           snoozed,
           agenda,
           jobs,
+          hiddenEvents,
           itemsLoaded: true,
           ...this.loaded("items"),
         });
@@ -742,23 +752,43 @@ export class Store extends EventTarget {
    * unless an answer to it is already being sent. The event is busy until
    * the agenda has been reloaded, so it doesn't show its old answer
    * meanwhile. */
-  async respondToEvent(
+  respondToEvent(
     event: AgendaEvent,
     response: "accepted" | "declined",
     note?: string,
   ) {
+    return this.mutateEvent(event, () =>
+      api.respondToEvent(event, response, note),
+    );
+  }
+
+  /** Hides an agenda event, every occurrence of it and its copies in other
+   * calendars (see `api.hideEvent`), busy like `respondToEvent` until the
+   * agenda has been reloaded without it. */
+  hideEvent(event: AgendaEvent) {
+    return this.mutateEvent(event, () => api.hideEvent(event));
+  }
+
+  /** Runs `action` on an agenda event and reloads, unless something is
+   * already being sent for it, with the event busy until reloaded. */
+  private async mutateEvent(event: AgendaEvent, action: () => Promise<void>) {
     let key = eventKey(event);
     if (this.state.busyEvents.includes(key)) {
       return;
     }
     this.update({ busyEvents: [...this.state.busyEvents, key] });
     try {
-      await this.mutate(api.respondToEvent(event, response, note));
+      await this.mutate(action());
     } finally {
       this.update({
         busyEvents: this.state.busyEvents.filter((k) => k != key),
       });
     }
+  }
+
+  /** Shows a hidden event in the agenda again. */
+  unhideEvent(hidden: HiddenEvent) {
+    return this.mutate(api.unhideEvent(hidden.ical_uid));
   }
 
   /** Snoozes a job until a time, or with null until its status changes. */

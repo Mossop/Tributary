@@ -45,6 +45,10 @@ pub struct TestSource {
     /// `(item, date)` for each due or scheduled date changed.
     dates_set: Mutex<Vec<(String, Option<NaiveDate>)>>,
     date_error: Mutex<Option<String>>,
+    /// What `series_ended` answers for each series (else that it hasn't).
+    series_ended: Mutex<HashMap<String, Result<bool, String>>>,
+    /// The series `series_ended` was asked about, in order.
+    series_checked: Mutex<Vec<String>>,
 }
 
 impl TestSource {
@@ -62,6 +66,8 @@ impl TestSource {
             responses: Mutex::new(Vec::new()),
             dates_set: Mutex::new(Vec::new()),
             date_error: Mutex::new(None),
+            series_ended: Mutex::new(HashMap::new()),
+            series_checked: Mutex::new(Vec::new()),
         })
     }
 
@@ -120,6 +126,20 @@ impl TestSource {
 
     pub fn set_date_error(&self, error: &str) {
         *self.date_error.lock().unwrap() = Some(error.to_string());
+    }
+
+    /// Sets whether a series has ended, or the error asking about it fails
+    /// with.
+    pub fn set_series_ended(&self, series_id: &str, ended: Result<bool, &str>) {
+        self.series_ended
+            .lock()
+            .unwrap()
+            .insert(series_id.to_string(), ended.map_err(str::to_string));
+    }
+
+    /// The series asked about whether they've ended, in order.
+    pub fn series_checked(&self) -> Vec<String> {
+        self.series_checked.lock().unwrap().clone()
     }
 
     /// Records a due or scheduled date change and applies it to the item,
@@ -211,6 +231,15 @@ impl Source for TestSource {
             }
         }
         Ok(())
+    }
+
+    async fn series_ended(&self, series_id: &str) -> Result<bool, SourceError> {
+        self.series_checked
+            .lock()
+            .unwrap()
+            .push(series_id.to_string());
+        let ended = self.series_ended.lock().unwrap().get(series_id).cloned();
+        ended.unwrap_or(Ok(false)).map_err(SourceError::Message)
     }
 
     async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {

@@ -10,7 +10,7 @@ use wiremock::matchers::{
 };
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use common::{TestApp, start_with};
+use common::{Answer, TestApp, start_with};
 use tributary::{accounts, db};
 
 async fn google_app(google: &MockServer) -> TestApp {
@@ -940,4 +940,185 @@ async fn marks_occurrences_of_recurring_events() {
     let events = agenda(&app).await;
     assert_eq!(events[0]["recurring"], true);
     assert_eq!(events[1]["recurring"], false);
+}
+
+/// A source of the calendar `work` with an occurrence of the recurring
+/// event `weekly` hidden, then fetched again without it, its instances from
+/// now answered with `instances`.
+async fn hide_series_then_lose_it(google: &MockServer, instances: ResponseTemplate) -> TestApp {
+    let app = google_app(google).await;
+    let account = add_account(&app, google).await;
+    mock_calendar(google).await;
+    let mut weekly = timed(
+        "weekly_20260105T090000Z",
+        "2026-01-05T09:00:00Z",
+        "2026-01-05T10:00:00Z",
+    );
+    weekly["recurringEventId"] = "weekly".into();
+    let events =
+        Answer::new(ResponseTemplate::new(200).set_body_json(json!({ "items": [weekly] })));
+    Mock::given(method("GET"))
+        .and(path("/calendar/v3/calendars/work/events"))
+        .respond_with(events.clone())
+        .mount(google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/calendar/v3/calendars/work/events/weekly/instances"))
+        .and(header("authorization", "Bearer access-token"))
+        .and(query_param("maxResults", "1"))
+        .respond_with(instances)
+        .mount(google)
+        .await;
+    let source = add_calendar_source(&app, &account, false).await;
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/agenda/{source}/weekly_20260105T090000Z/hide"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    // While an occurrence is fetched, the series isn't asked about.
+    app.refresh("default").await;
+    assert!(instance_requests(google).await.is_empty());
+
+    events.set(ResponseTemplate::new(200).set_body_json(json!({ "items": [] })));
+    app.refresh("default").await;
+    app
+}
+
+async fn instance_requests(google: &MockServer) -> Vec<wiremock::Request> {
+    google
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.url.path().ends_with("/instances"))
+        .collect()
+}
+
+async fn hidden_uids(app: &TestApp) -> Vec<String> {
+    app.get("/api/contexts/default/hidden-events")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["ical_uid"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_series_without_occurrences_from_now_has_ended() {
+    let google = MockServer::start().await;
+    let before = Utc::now() - Duration::seconds(1);
+    let app = hide_series_then_lose_it(
+        &google,
+        ResponseTemplate::new(200).set_body_json(json!({ "items": [] })),
+    )
+    .await;
+    assert!(hidden_uids(&app).await.is_empty());
+    let requests = instance_requests(&google).await;
+    assert_eq!(requests.len(), 1);
+    let from = requests[0]
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == "timeMin")
+        .map(|(_, value)| value.parse::<DateTime<Utc>>().unwrap())
+        .unwrap();
+    assert!(before <= from && from <= Utc::now());
+}
+
+#[tokio::test]
+async fn a_series_with_occurrences_to_come_has_not_ended() {
+    let google = MockServer::start().await;
+    let next = timed(
+        "weekly_20270104T090000Z",
+        "2027-01-04T09:00:00Z",
+        "2027-01-04T10:00:00Z",
+    );
+    let app = hide_series_then_lose_it(
+        &google,
+        ResponseTemplate::new(200).set_body_json(json!({ "items": [next] })),
+    )
+    .await;
+    assert_eq!(
+        hidden_uids(&app).await,
+        ["weekly_20260105T090000Z@google.com"]
+    );
+    assert_eq!(instance_requests(&google).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_deleted_series_has_ended() {
+    let google = MockServer::start().await;
+    let app = hide_series_then_lose_it(
+        &google,
+        ResponseTemplate::new(404).set_body_json(json!({
+            "error": { "code": 404, "message": "Not Found" },
+        })),
+    )
+    .await;
+    assert!(hidden_uids(&app).await.is_empty());
+    // The fetch is fine.
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_failed_series_check_keeps_the_hide() {
+    let google = MockServer::start().await;
+    let app = hide_series_then_lose_it(
+        &google,
+        ResponseTemplate::new(500).set_body_json(json!({
+            "error": { "code": 500, "message": "Backend Error" },
+        })),
+    )
+    .await;
+    assert_eq!(
+        hidden_uids(&app).await,
+        ["weekly_20260105T090000Z@google.com"]
+    );
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+}
+
+#[tokio::test]
+async fn stores_the_series_of_occurrences() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = add_account(&app, &google).await;
+    mock_calendar(&google).await;
+    let mut weekly = timed(
+        "weekly_20260105T090000Z",
+        "2026-01-05T09:00:00Z",
+        "2026-01-05T10:00:00Z",
+    );
+    weekly["recurringEventId"] = "weekly".into();
+    mock_events(
+        &google,
+        vec![
+            weekly,
+            timed("once", "2026-01-05T11:00:00Z", "2026-01-05T12:00:00Z"),
+        ],
+        vec![],
+    )
+    .await;
+    let source = add_calendar_source(&app, &account, false).await;
+    let stored: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT event_id, series_id FROM agenda_events WHERE source_id = ?1 ORDER BY event_id",
+    )
+    .bind(&source)
+    .fetch_all(&app.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored,
+        [
+            ("once".to_string(), None),
+            (
+                "weekly_20260105T090000Z".to_string(),
+                Some("weekly".to_string())
+            ),
+        ]
+    );
 }

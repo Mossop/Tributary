@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Account, AccountProvider, Context, SourceType } from "./api.ts";
+import type {
+  Account,
+  AccountProvider,
+  Context,
+  HiddenEvent,
+  SourceType,
+} from "./api.ts";
 import { type Route, contextSettings } from "./route.ts";
 import {
   type EventSourceLike,
@@ -120,7 +126,9 @@ function routes(extra: Record<string, unknown> = {}) {
     "GET /api/contexts/work/agenda": [],
     "GET /api/contexts/home/agenda": [],
     "GET /api/contexts/work/jobs": [],
+    "GET /api/contexts/work/hidden-events": [],
     "GET /api/contexts/home/jobs": [],
+    "GET /api/contexts/home/hidden-events": [],
     ...extra,
   });
 }
@@ -319,6 +327,121 @@ describe("Store", () => {
     expect(store.state.busyEvents).toEqual([]);
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "PUT /api/agenda/cal/e1/response",
+    ]);
+  });
+
+  it("hides events, busy until reloaded, then reloads", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes();
+    let event = makeEvent(new Date(), new Date(), {
+      source_id: "cal",
+      id: "e/1",
+      ical_uid: "uid",
+    });
+    let done = store.hideEvent(event);
+    // Busy until reloaded, sending nothing more meanwhile.
+    expect(store.state.busyEvents).toEqual(["cal/e/1"]);
+    await store.hideEvent(event);
+    await store.respondToEvent(event, "accepted");
+    await done;
+    expect(store.state.busyEvents).toEqual([]);
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["POST", "/api/agenda/cal/e%2F1/hide", undefined],
+      ["GET", "/api/contexts/work/items", undefined],
+      ["GET", "/api/contexts/work/snoozed", undefined],
+      ["GET", "/api/contexts/work/agenda", undefined],
+      ["GET", "/api/contexts/work/jobs", undefined],
+    ]);
+  });
+
+  it("reports failures to hide events", async () => {
+    routes();
+    await store.start(work);
+    let calls = routes({
+      "POST /api/agenda/cal/e1/hide": new Response(
+        JSON.stringify({ error: "the event has no iCalendar UID" }),
+        { status: 400 },
+      ),
+    });
+    await store.hideEvent(
+      makeEvent(new Date(), new Date(), { source_id: "cal", id: "e1" }),
+    );
+    expect(store.state.error).toBe("the event has no iCalendar UID");
+    expect(store.state.busyEvents).toEqual([]);
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/agenda/cal/e1/hide",
+    ]);
+  });
+
+  let hidden: HiddenEvent = {
+    ical_uid: "standup@example.com",
+    source_id: "cal",
+    title: "Standup",
+    recurring: true,
+  };
+
+  it("loads the hidden events in the snoozed view only", async () => {
+    let calls = routes({ "GET /api/contexts/work/hidden-events": [hidden] });
+    await store.start(work);
+    expect(calls.map((c) => c.url)).not.toContain(
+      "/api/contexts/work/hidden-events",
+    );
+    expect(store.state.hiddenEvents).toEqual([]);
+    await store.navigate({ view: "snoozed", context: "work" });
+    expect(store.state.hiddenEvents).toEqual([hidden]);
+    let navigated = store.navigate(work);
+    expect(store.state.hiddenEvents).toEqual([]);
+    await navigated;
+    expect(store.state.hiddenEvents).toEqual([]);
+  });
+
+  it("reports a failed hidden events load", async () => {
+    routes({
+      "GET /api/contexts/work/hidden-events": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.start({ view: "snoozed", context: "work" });
+    expect(store.state.error).toBe("database error");
+  });
+
+  it("reloads the hidden events when a source in the context updates", async () => {
+    let calls = routes();
+    await store.start({ view: "snoozed", context: "work" });
+    calls.length = 0;
+    routes({ "GET /api/contexts/work/hidden-events": [hidden] });
+    events.emit({ type: "source-updated", source_id: "gh" });
+    await vi.waitFor(() => expect(store.state.hiddenEvents).toEqual([hidden]));
+  });
+
+  it("unhides events, then reloads", async () => {
+    routes();
+    await store.start({ view: "snoozed", context: "work" });
+    let calls = routes();
+    await store.unhideEvent({ ...hidden, ical_uid: "a/b@example.com" });
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["DELETE", "/api/hidden-events/a%2Fb%40example.com", undefined],
+      ["GET", "/api/contexts/work/snoozed", undefined],
+      ["GET", "/api/contexts/work/jobs", undefined],
+      ["GET", "/api/contexts/work/hidden-events", undefined],
+    ]);
+  });
+
+  it("reports failures to unhide events", async () => {
+    routes();
+    await store.start({ view: "snoozed", context: "work" });
+    let calls = routes({
+      "DELETE /api/hidden-events/uid": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.unhideEvent({ ...hidden, ical_uid: "uid" });
+    expect(store.state.error).toBe("database error");
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "DELETE /api/hidden-events/uid",
     ]);
   });
 

@@ -6,8 +6,9 @@ use axum::http::{Method, StatusCode};
 use chrono::{Duration, TimeZone, Utc};
 use serde_json::{Value, json};
 
-use common::{TestApp, date, item, start};
+use common::{TestApp, date, item, start, start_with};
 use tributary::db::{self, DriveFile};
+use tributary::events::Event;
 use tributary::sources::references::{bugzilla, google_drive, in_text, web};
 use tributary::sources::{EventAttachment, EventResponse, EventTime, SourceEvent};
 use wiremock::matchers::method;
@@ -25,6 +26,7 @@ fn event(id: &str, hour: i64) -> SourceEvent {
         ical_uid: None,
         conference_url: None,
         recurring: false,
+        series_id: None,
         response: EventResponse::None,
         references: Vec::new(),
         links_text: None,
@@ -552,4 +554,443 @@ async fn refuses_bad_answers() {
     let (status, _) = respond(&app, "nope", "one", json!({ "response": "accepted" })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(app.source("a").responses().is_empty());
+}
+
+/// An occurrence starting `hours` from now, for an hour, of the event `uid`.
+fn upcoming(id: &str, uid: &str, hours: i64) -> SourceEvent {
+    let start = Utc::now() + Duration::hours(hours);
+    SourceEvent {
+        time: EventTime::Timed {
+            start,
+            end: start + Duration::hours(1),
+        },
+        ..copy(id, uid, 0, EventResponse::None)
+    }
+}
+
+/// An upcoming occurrence of the recurring event `uid`, whose series is
+/// `series`.
+fn occurrence(id: &str, uid: &str, series: &str, hours: i64) -> SourceEvent {
+    SourceEvent {
+        recurring: true,
+        series_id: Some(series.to_string()),
+        ..upcoming(id, uid, hours)
+    }
+}
+
+async fn hide(app: &TestApp, source: &str, event: &str) -> (StatusCode, Value) {
+    app.request(
+        Method::POST,
+        &format!("/api/agenda/{source}/{event}/hide"),
+        None,
+    )
+    .await
+}
+
+async fn unhide(app: &TestApp, uid: &str) -> (StatusCode, Value) {
+    app.request(Method::DELETE, &format!("/api/hidden-events/{uid}"), None)
+        .await
+}
+
+async fn hidden(app: &TestApp, context: &str) -> Value {
+    app.get(&format!("/api/contexts/{context}/hidden-events"))
+        .await
+}
+
+/// The ical UIDs of the hidden events listed for a context.
+async fn hidden_uids(app: &TestApp, context: &str) -> Vec<String> {
+    hidden(app, context)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["ical_uid"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The sources `source-updated` was broadcast for since `events` subscribed.
+fn updated(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+    let mut updated = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let Event::SourceUpdated { source_id } = event {
+            updated.push(source_id);
+        }
+    }
+    updated
+}
+
+#[tokio::test]
+async fn hides_every_occurrence_and_copy_in_every_context() {
+    let app = start().await;
+    app.add_context("other").await;
+    let a = app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.add_source("c", "other").await;
+    app.source("a").set_events(vec![
+        occurrence("weekly-1", "weekly@x", "weekly", 1),
+        occurrence("weekly-2", "weekly@x", "weekly", 1 + 24),
+        upcoming("other", "other@x", 2),
+        event("no-uid", 3),
+    ]);
+    // Copies in other calendars, as another source's occurrences.
+    app.source("b")
+        .set_events(vec![occurrence("weekly-b", "weekly@x", "b-weekly", 1)]);
+    app.source("c")
+        .set_events(vec![occurrence("weekly-c", "weekly@x", "c-weekly", 1)]);
+    app.refresh("default").await;
+    app.refresh("other").await;
+
+    let mut events = app.workspace.events.subscribe();
+    let (status, body) = hide(&app, &a, "weekly-2").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(updated(&mut events), std::slice::from_ref(&a));
+
+    assert_eq!(agenda_ids(&app, "default").await, ["a/no-uid", "a/other"]);
+    assert!(agenda(&app, "other").await.as_array().unwrap().is_empty());
+    // Listed where its source is, with its title when hidden.
+    assert_eq!(
+        hidden(&app, "default").await,
+        json!([{
+            "ical_uid": "weekly@x",
+            "source_id": a,
+            "title": "Event weekly-2",
+            "recurring": true,
+        }])
+    );
+    assert_eq!(hidden(&app, "other").await, json!([]));
+    // Still hidden after fetching again.
+    app.refresh("default").await;
+    assert_eq!(agenda_ids(&app, "default").await, ["a/no-uid", "a/other"]);
+}
+
+#[tokio::test]
+async fn lists_hidden_events_by_title() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    let b = app.add_source("b", "default").await;
+    app.source("a").set_events(vec![
+        SourceEvent {
+            title: "Zebra".to_string(),
+            ..upcoming("z", "z@x", 1)
+        },
+        SourceEvent {
+            title: "Apple".to_string(),
+            ..occurrence("a", "a@x", "a", 2)
+        },
+    ]);
+    app.source("b").set_events(vec![SourceEvent {
+        title: "Mango".to_string(),
+        ..upcoming("m", "m@x", 3)
+    }]);
+    app.refresh("default").await;
+    for (source, event) in [(&a, "z"), (&a, "a"), (&b, "m")] {
+        let (status, _) = hide(&app, source, event).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let listed = hidden(&app, "default").await;
+    assert_eq!(hidden_uids(&app, "default").await, ["a@x", "m@x", "z@x"]);
+    assert_eq!(listed[0]["recurring"], true);
+    assert_eq!(listed[1]["source_id"], b.as_str());
+    assert_eq!(listed[2]["recurring"], false);
+}
+
+#[tokio::test]
+async fn hiding_again_from_another_source_takes_the_hide() {
+    let app = start().await;
+    app.add_context("other").await;
+    let a = app.add_source("a", "default").await;
+    let b = app.add_source("b", "other").await;
+    app.source("a")
+        .set_events(vec![upcoming("review", "review@x", 1)]);
+    app.source("b")
+        .set_events(vec![upcoming("review-b", "review@x", 1)]);
+    app.refresh("default").await;
+    app.refresh("other").await;
+    hide(&app, &a, "review").await;
+    // Hidden from b's agenda too, so it can't be hidden there again from
+    // the agenda, but the API replaces it.
+    let (status, _) = hide(&app, &b, "review-b").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(hidden(&app, "default").await, json!([]));
+    assert_eq!(hidden_uids(&app, "other").await, ["review@x"]);
+}
+
+#[tokio::test]
+async fn unhides_events() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![upcoming("review", "review@x", 1)]);
+    app.refresh("default").await;
+    hide(&app, &a, "review").await;
+    assert!(agenda_ids(&app, "default").await.is_empty());
+
+    let mut events = app.workspace.events.subscribe();
+    let (status, body) = unhide(&app, "review@x").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(updated(&mut events), [a]);
+    assert_eq!(agenda_ids(&app, "default").await, ["a/review"]);
+    assert_eq!(hidden(&app, "default").await, json!([]));
+
+    // There's nothing to do for an event that isn't hidden.
+    let (status, _) = unhide(&app, "review@x").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(updated(&mut events).is_empty());
+    // UIDs are percent-encoded in the path.
+    hide(&app, &app.id("a"), "review").await;
+    let (status, _) = unhide(&app, "review%40x").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(agenda_ids(&app, "default").await, ["a/review"]);
+}
+
+#[tokio::test]
+async fn refuses_to_hide_unknown_events_and_those_without_a_uid() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a").set_events(vec![event("plain", 9)]);
+    app.refresh("default").await;
+
+    let (status, body) = hide(&app, &a, "nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body, json!({ "error": "unknown event `nope`" }));
+    let (status, _) = hide(&app, "nope", "plain").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = hide(&app, &a, "plain").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({ "error": "this event can't be hidden as it has no iCalendar UID" })
+    );
+    assert_eq!(agenda_ids(&app, "default").await, ["a/plain"]);
+    let (status, _) = app
+        .request(Method::GET, "/api/contexts/nope/hidden-events", None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleting_a_source_drops_its_hides() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.add_source("b", "default").await;
+    app.source("a")
+        .set_events(vec![upcoming("review", "review@x", 1)]);
+    app.source("b")
+        .set_events(vec![upcoming("review-b", "review@x", 1)]);
+    app.refresh("default").await;
+    hide(&app, &a, "review").await;
+    assert!(agenda_ids(&app, "default").await.is_empty());
+
+    let (status, _) = app
+        .request(Method::DELETE, &format!("/api/sources/{a}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Its copy in b shows again.
+    assert_eq!(agenda_ids(&app, "default").await, ["b/review-b"]);
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hidden_events")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[tokio::test]
+async fn drops_hides_of_one_off_events_once_they_end() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    let today = Utc::now().date_naive();
+    app.source("a").set_events(vec![
+        // Over by now (January 2026).
+        copy("past", "past@x", 9, EventResponse::None),
+        upcoming("future", "future@x", 1),
+        SourceEvent {
+            time: EventTime::AllDay {
+                start: today,
+                end: today + Duration::days(2),
+            },
+            ..copy("all-day", "all-day@x", 0, EventResponse::None)
+        },
+    ]);
+    app.refresh("default").await;
+    for event in ["past", "future", "all-day"] {
+        let (status, _) = hide(&app, &a, event).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(
+        hidden_uids(&app, "default").await,
+        ["all-day@x", "future@x", "past@x"]
+    );
+
+    let mut events = app.workspace.events.subscribe();
+    // Unchanged, but checked all the same.
+    app.refresh("default").await;
+    assert_eq!(
+        hidden_uids(&app, "default").await,
+        ["all-day@x", "future@x"]
+    );
+    assert_eq!(updated(&mut events), [a]);
+    // Nothing more to drop, so nothing to tell.
+    app.refresh("default").await;
+    assert!(updated(&mut events).is_empty());
+}
+
+#[tokio::test]
+async fn a_hide_follows_its_event_when_it_moves() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    // Over by now (January 2026), so its hide would be dropped at the next
+    // fetch, but it's moved to later today.
+    app.source("a")
+        .set_events(vec![copy("review", "review@x", 9, EventResponse::None)]);
+    app.refresh("default").await;
+    hide(&app, &a, "review").await;
+    app.source("a")
+        .set_events(vec![upcoming("review", "review@x", 3)]);
+
+    app.refresh("default").await;
+    assert_eq!(hidden_uids(&app, "default").await, ["review@x"]);
+    assert!(agenda_ids(&app, "default").await.is_empty());
+    let ends: Option<i64> = sqlx::query_scalar("SELECT ends FROM hidden_events")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(ends.unwrap() > Utc::now().timestamp_millis());
+}
+
+#[tokio::test]
+async fn a_hide_follows_its_event_when_it_becomes_recurring() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![copy("review", "review@x", 9, EventResponse::None)]);
+    app.refresh("default").await;
+    hide(&app, &a, "review").await;
+    app.source("a")
+        .set_events(vec![occurrence("review-1", "review@x", "review", 1)]);
+
+    app.refresh("default").await;
+    assert_eq!(hidden(&app, "default").await[0]["recurring"], true);
+    assert!(app.source("a").series_checked().is_empty());
+
+    // Now it's a series, it's dropped once the source says that has ended.
+    app.source("a").set_events(Vec::new());
+    app.source("a").set_series_ended("review", Ok(true));
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["review"]);
+    assert_eq!(hidden(&app, "default").await, json!([]));
+}
+
+#[tokio::test]
+async fn all_day_events_end_a_day_late_in_the_servers_time_zone() {
+    let app = start_with(
+        "[server]\ntimezone = \"America/New_York\"\n[polling]\nactive = \"1h\"\nidle = \"1h\"\n",
+        db::connect_in_memory().await.unwrap(),
+    )
+    .await;
+    let a = app.add_source("a", "default").await;
+    app.source("a").set_events(vec![SourceEvent {
+        time: EventTime::AllDay {
+            start: date(5),
+            end: date(6),
+        },
+        ..copy("all-day", "all-day@x", 0, EventResponse::None)
+    }]);
+    app.refresh("default").await;
+    hide(&app, &a, "all-day").await;
+    let ends: Option<i64> = sqlx::query_scalar("SELECT ends FROM hidden_events")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    // A day after the end of its last day, 5 January, in New York.
+    let expected = Utc.with_ymd_and_hms(2026, 1, 7, 5, 0, 0).unwrap();
+    assert_eq!(ends, Some(expected.timestamp_millis()));
+}
+
+/// When the hide of `uid` was last checked, in epoch milliseconds.
+async fn checked(app: &TestApp, uid: &str) -> Option<i64> {
+    sqlx::query_scalar("SELECT checked FROM hidden_events WHERE ical_uid = ?1")
+        .bind(uid)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn asks_whether_a_series_has_ended_only_when_none_is_fetched() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a").set_events(vec![
+        occurrence("weekly-1", "weekly@x", "weekly", 1),
+        upcoming("other", "other@x", 2),
+    ]);
+    app.refresh("default").await;
+    hide(&app, &a, "weekly-1").await;
+    app.source("a").set_series_ended("weekly", Ok(true));
+
+    // An occurrence is in the window, so it hasn't ended.
+    app.refresh("default").await;
+    assert!(app.source("a").series_checked().is_empty());
+    assert_eq!(hidden_uids(&app, "default").await, ["weekly@x"]);
+
+    // None is: the source says it has ended.
+    app.source("a")
+        .set_events(vec![upcoming("other", "other@x", 2)]);
+    let mut events = app.workspace.events.subscribe();
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["weekly"]);
+    assert_eq!(hidden(&app, "default").await, json!([]));
+    assert!(updated(&mut events).contains(&a));
+}
+
+#[tokio::test]
+async fn asks_about_a_series_that_has_not_ended_once_a_day() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![occurrence("weekly-1", "weekly@x", "weekly", 1)]);
+    app.refresh("default").await;
+    hide(&app, &a, "weekly-1").await;
+    app.source("a").set_events(Vec::new());
+
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["weekly"]);
+    assert!(checked(&app, "weekly@x").await.is_some());
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["weekly"]);
+
+    // A day later it's asked again, and this time it has ended.
+    let day_ago = (Utc::now() - Duration::hours(25)).timestamp_millis();
+    sqlx::query("UPDATE hidden_events SET checked = ?1")
+        .bind(day_ago)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    app.source("a").set_series_ended("weekly", Ok(true));
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["weekly", "weekly"]);
+    assert_eq!(hidden(&app, "default").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_failed_series_check_is_tried_again_at_the_next_fetch() {
+    let app = start().await;
+    let a = app.add_source("a", "default").await;
+    app.source("a")
+        .set_events(vec![occurrence("weekly-1", "weekly@x", "weekly", 1)]);
+    app.refresh("default").await;
+    hide(&app, &a, "weekly-1").await;
+    app.source("a").set_events(Vec::new());
+    app.source("a")
+        .set_series_ended("weekly", Err("calendar unavailable"));
+
+    app.refresh("default").await;
+    // The fetch still succeeded, and the hide is kept unchecked.
+    let sources = app.get("/api/sources").await;
+    assert_eq!(sources[0]["status"]["last_error"], Value::Null);
+    assert_eq!(hidden_uids(&app, "default").await, ["weekly@x"]);
+    assert_eq!(checked(&app, "weekly@x").await, None);
+
+    app.refresh("default").await;
+    assert_eq!(app.source("a").series_checked(), ["weekly", "weekly"]);
+    assert_eq!(hidden_uids(&app, "default").await, ["weekly@x"]);
 }

@@ -9,7 +9,10 @@
 # found in, for link labels: one link described, one with nothing said
 # about it, and one behind "click here". "Scheduler deep dive"'s video call
 # is on Zoom.
-# The standups, the 1:1 and "All hands" are recurring. Some are unanswered
+# The standups (today's and tomorrow's occurrences, one series), the 1:1,
+# "All hands" and team's "Office hours" are recurring. "Office hours"
+# (today's and tomorrow's occurrences, one series) is hidden by dev/demo.sh,
+# so it's listed in Snoozed instead. Some are unanswered
 # or tentative (including "Team offsite", all day), to try accepting and
 # declining; the stub keeps answers until the server restarts.
 
@@ -41,9 +44,9 @@ def all_day(id; title; days; color):
 {
   work: [
     timed("standup"; "Team standup"; from_now(-3); from_now(-2.75); "#7986cb"; "accepted")
-      + {recurring: true},
+      + {recurring: true, series_id: "standup"},
     timed("one-on-one"; "1:1 with Alice"; from_now(-1.5); from_now(-1); "#33b679"; "accepted")
-      + {recurring: true},
+      + {recurring: true, series_id: "one-on-one"},
     timed("deep-dive"; "Scheduler deep dive"; from_now(-0.5); from_now(0.5); "#039be5"; "accepted")
       + {references: [
           {source: "google_drive", id: "1DemoSchedulerDesignDocument0000"},
@@ -63,7 +66,7 @@ def all_day(id; title; days; color):
     timed("vendor"; "Vendor call"; from_now(3); from_now(3.5); "#f6bf26"; "declined"),
     timed("retro"; "Sprint retro"; from_now(4); from_now(5); "#8e24aa"; "tentative"),
     timed("tomorrow-standup"; "Team standup"; tomorrow(9.5); tomorrow(9.75); "#7986cb"; "accepted")
-      + {recurring: true},
+      + {ical_uid: "standup@google.com", recurring: true, series_id: "standup"},
     timed("design"; "Design review: agenda"; tomorrow(11); tomorrow(12); "#039be5"; "unanswered"),
     timed("lunch"; "Lunch with Bob"; tomorrow(12.5); tomorrow(13.5); null; "none"),
     all_day("release"; "Release day"; 0; "#f4511e"),
@@ -73,7 +76,11 @@ def all_day(id; title; days; color):
     # The same occurrence as work's, which the user is an attendee of.
     timed("planning"; "Planning review"; from_now(1); from_now(2); "#e67c73"; "none"),
     timed("all-hands"; "All hands"; tomorrow(16); tomorrow(17); "#f6bf26"; "accepted")
-      + {recurring: true},
-    all_day("holiday"; "Alice on holiday"; 0; "#e67c73")
+      + {recurring: true, series_id: "all-hands"},
+    all_day("holiday"; "Alice on holiday"; 0; "#e67c73"),
+    timed("office-hours"; "Office hours"; from_now(2.5); from_now(3); "#33b679"; "none")
+      + {recurring: true, series_id: "office-hours"},
+    timed("office-hours-tomorrow"; "Office hours"; tomorrow(14); tomorrow(14.5); "#33b679"; "none")
+      + {ical_uid: "office-hours@google.com", recurring: true, series_id: "office-hours"}
   ]
 }

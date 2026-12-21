@@ -53,6 +53,10 @@ pub fn router(workspace: AppState) -> Router {
         .route("/contexts/{context}/snoozed", get(items::context_snoozed))
         .route("/contexts/{context}/agenda", get(items::context_agenda))
         .route("/contexts/{context}/jobs", get(items::context_jobs))
+        .route(
+            "/contexts/{context}/hidden-events",
+            get(items::context_hidden_events),
+        )
         .route("/contexts/{context}/refresh", post(items::refresh_context))
         .route(
             "/contexts/{context}/items/{source}/{item}/group",
@@ -105,6 +109,8 @@ pub fn router(workspace: AppState) -> Router {
             "/agenda/{source}/{event}/response",
             put(items::respond_to_event),
         )
+        .route("/agenda/{source}/{event}/hide", post(items::hide_event))
+        .route("/hidden-events/{ical_uid}", delete(items::unhide_event))
         .route(
             "/jobs/{source}/{job}/snooze",
             put(items::snooze_job).delete(items::unsnooze_job),

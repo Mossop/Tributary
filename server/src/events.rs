@@ -9,7 +9,9 @@ use crate::sources::ItemKind;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
-    /// A source finished a fetch; its items and/or status may have changed.
+    /// A source finished a fetch, so its items and/or status may have
+    /// changed, or the user changed their state for its jobs or for the
+    /// events hidden from it.
     SourceUpdated { source_id: String },
     /// The user's state (snooze, due and scheduled overrides) for a group
     /// changed.

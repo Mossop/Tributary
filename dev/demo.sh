@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Seeds the demo server (`mise run demo:server`, on :8081) with a "Demo"
 # context holding one stub source of the items in demo-items.jq, two of
-# the calendar events in demo-events.jq and one, "Try", of the jobs in
-# demo-jobs.jq, once the server is up. A second context, "Planning", shares
+# the calendar events in demo-events.jq (one of them hidden) and one,
+# "Try", of the jobs in demo-jobs.jq, once the server is up. A second context, "Planning", shares
 # the items' source with "Demo", with none of the state set below. Run from the repository root against
 # a fresh database, as `mise run demo` does.
 set -euo pipefail
@@ -36,10 +36,11 @@ jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
 # Two stub calendars of the events in demo-events.jq, for the agenda.
 events=$(jq -n -f dev/demo-events.jq)
 for calendar in work team; do
-  jq -n --argjson events "$events" --arg calendar "$calendar" \
+  id=$(jq -n --argjson events "$events" --arg calendar "$calendar" \
     '{type: "stub", name: "\($calendar | ascii_upcase[:1] + .[1:]) calendar", contexts: ["demo"],
       config: {events: $events[$calendar]}}' |
-    curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
+    curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" | jq -r .id)
+  if [[ $calendar == team ]]; then team=$id; fi
 done
 
 # A stub source of the try pushes, reviews and landing in demo-jobs.jq, for the
@@ -67,5 +68,16 @@ request PUT "/groups/$(group today-2)/scheduled" "{\"scheduled\": $(date_in 0)}"
 request PUT "/groups/$(group overridden)/due" "{\"due\": $(date_in 30)}" >/dev/null
 request PUT "/groups/$(group snoozed)/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
 request PUT "/groups/$(group snoozed-dated)/snooze" '{"until": null}' >/dev/null
+
+# Hide the team calendar's recurring "Office hours", once its events are
+# stored.
+for ((i = 0; ; i++)); do
+  request POST "/agenda/$team/office-hours/hide" >/dev/null 2>&1 && break
+  if ((i >= 60)); then
+    echo "The team calendar's events didn't appear within 30 seconds, so none was hidden." >&2
+    exit 1
+  fi
+  sleep 0.5
+done
 
 echo "Demo ready: browse http://localhost:8080/c/demo"

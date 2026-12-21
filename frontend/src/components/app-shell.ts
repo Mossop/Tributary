@@ -35,6 +35,8 @@ import type { DateDialog } from "./date-dialog.ts";
 import "./date-dialog.ts";
 import type { DeclineDialog } from "./decline-dialog.ts";
 import "./decline-dialog.ts";
+import type { UnhideEventEvent } from "./hidden-events.ts";
+import "./hidden-events.ts";
 import type { TitleDialog } from "./title-dialog.ts";
 import "./title-dialog.ts";
 import "./group-drawer.ts";
@@ -79,15 +81,15 @@ export class AppShell extends LitElement {
         padding: var(--wa-space-m);
       }
 
-      /* Wide enough for the agenda (19rem) beside lists as wide as without
-       it. */
+      /* Wide enough for the agenda (19rem), or in the Snoozed view the hidden
+       events, beside lists as wide as without it. */
       :host([agenda]) {
         max-width: calc(960px + 19rem + var(--wa-space-m));
       }
 
-      /* The agenda above the lists, or on wide windows beside them, staying
-       in view as they scroll and scrolling itself if it's taller than the
-       window. */
+      /* The agenda (or the hidden events) above the lists, or on wide windows
+       beside them, staying in view as they scroll and scrolling itself if
+       it's taller than the window. */
       .layout {
         display: flex;
         flex-direction: column;
@@ -106,7 +108,8 @@ export class AppShell extends LitElement {
           grid-column: 1;
         }
 
-        .layout > agenda-panel {
+        .layout > agenda-panel,
+        .layout > hidden-events {
           grid-row: 1;
           grid-column: 2;
           position: sticky;
@@ -450,8 +453,9 @@ export class AppShell extends LitElement {
     await this.store.navigate(route);
   }
 
-  /** Accepts an event at once; declining asks first, for a note. Does
-   * nothing while an answer to the event is being sent. */
+  /** Accepts or hides an event at once; declining asks first, for a
+   * note. Does nothing while an answer or a hide is being sent for the
+   * event. */
   private async onAgendaAction(event: AgendaActionEvent) {
     let { action, event: agendaEvent } = event.detail;
     if (this.state.busyEvents.includes(eventKey(agendaEvent))) {
@@ -459,6 +463,10 @@ export class AppShell extends LitElement {
     }
     if (action == "accept") {
       await this.store.respondToEvent(agendaEvent, "accepted");
+      return;
+    }
+    if (action == "hide") {
+      await this.store.hideEvent(agendaEvent);
       return;
     }
     let note = await this.declineDialog.pick(agendaEvent.title);
@@ -981,8 +989,12 @@ export class AppShell extends LitElement {
       </div>`;
     }
     if (items.length == 0) {
-      // The snoozed jobs are behind the header's jobs button.
-      if (snoozed && this.shownJobs().length > 0) {
+      // The snoozed jobs are behind the header's jobs button, and the hidden
+      // events beside the list.
+      if (
+        snoozed &&
+        (this.shownJobs().length > 0 || this.showsHiddenEvents())
+      ) {
         return html`<div class="card empty">No items are snoozed.</div>`;
       }
       if (!snoozed && this.store.contextSources().length == 0) {
@@ -1196,14 +1208,25 @@ export class AppShell extends LitElement {
     );
   }
 
+  /** Whether to show the hidden events: in the Snoozed view, when there
+   * are some. */
+  private showsHiddenEvents(): boolean {
+    return (
+      this.state.route.view == "snoozed" && this.state.hiddenEvents.length > 0
+    );
+  }
+
   willUpdate(changed: PropertyValues<this>) {
     super.willUpdate(changed);
     // Widens the page for the agenda. Other views, and the items view while
     // loading, keep the width the items view last had, so switching to
-    // them doesn't change it.
+    // them doesn't change it, except that the Snoozed view widens it for
+    // the hidden events when it isn't already (when it was loaded first).
     let { route, itemsLoaded } = this.state;
     if (route.view == "items" && itemsLoaded) {
       this.toggleAttribute("agenda", this.showsAgenda());
+    } else if (this.showsHiddenEvents()) {
+      this.toggleAttribute("agenda", true);
     }
   }
 
@@ -1236,6 +1259,17 @@ export class AppShell extends LitElement {
         ></agenda-panel>
         ${cards}
       </div>`;
+    }
+    if (this.showsHiddenEvents()) {
+      return html`<h2>Snoozed</h2>
+        <div class="layout">
+          <hidden-events
+            .events=${this.state.hiddenEvents}
+            @unhide-event=${(event: UnhideEventEvent) =>
+              this.store.unhideEvent(event.detail)}
+          ></hidden-events>
+          ${cards}
+        </div>`;
     }
     return html`
       ${route.view == "snoozed" ? html`<h2>Snoozed</h2>` : nothing} ${cards}
