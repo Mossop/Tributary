@@ -379,7 +379,9 @@ export class AppShell extends LitElement {
 
       /* A dot for each status the jobs have, after the button's icon. */
       .jobs .dots {
-        display: flex;
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
         gap: var(--wa-space-3xs);
         margin-inline-start: var(--wa-space-2xs);
       }
