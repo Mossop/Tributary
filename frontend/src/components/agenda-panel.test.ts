@@ -607,7 +607,9 @@ describe("agenda-panel", () => {
     let hide = plain.querySelector<HTMLElement>(".controls .hide")!;
     expect(hide.tagName).toBe("WA-BUTTON");
     expect(hide.getAttribute("size")).toBe("small");
-    expect(hide.getAttribute("variant")).toBe("brand");
+    // Quieter than the answers: an icon with no fill.
+    expect(hide.getAttribute("variant")).toBe("neutral");
+    expect(hide.getAttribute("appearance")).toBe("plain");
     expect(hide.querySelector("wa-icon")!.getAttribute("name")).toBe(
       "visibility_off",
     );

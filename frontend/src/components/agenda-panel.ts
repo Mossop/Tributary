@@ -179,8 +179,13 @@ export class AgendaPanel extends LitElement {
         gap: var(--wa-space-xs);
       }
 
+      /* Inset as far as a timed event's contents are by its bar, padding
+         and border, so both kinds' dots, text and controls line up at each
+         end. */
       .event.all-day {
-        padding: var(--wa-space-3xs) var(--wa-space-xs);
+        padding-block: var(--wa-space-3xs);
+        padding-inline: calc(4px + var(--wa-space-s))
+          calc(var(--wa-space-xs) + var(--wa-border-width-s));
         font-size: var(--wa-font-size-s);
       }
 
@@ -211,7 +216,8 @@ export class AgendaPanel extends LitElement {
           var(--event-color, var(--wa-color-neutral-border-loud)) 12%,
           transparent
         );
-        padding: var(--wa-space-2xs) var(--wa-space-s);
+        padding: var(--wa-space-2xs) var(--wa-space-xs) var(--wa-space-2xs)
+          var(--wa-space-s);
         background: var(--event-fill, var(--event-tint));
         border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
         border-inline-start: 4px solid
@@ -225,9 +231,8 @@ export class AgendaPanel extends LitElement {
 
       /* A recurring event's icon, in the top right corner: at the end of
          the times' row, so the title keeps the whole width, or of an
-         all-day event's line. On timed events it's moved down and right
-         without changing the layout, to a quarter rem from the box's right
-         edge. */
+         all-day event's line. On timed events it's moved down without
+         changing the layout. */
       .event .time {
         display: flex;
         justify-content: space-between;
@@ -239,23 +244,13 @@ export class AgendaPanel extends LitElement {
         margin-inline-start: auto;
         position: relative;
         top: var(--wa-space-2xs);
-        inset-inline-start: var(--wa-space-xs);
         font-size: var(--wa-font-size-s);
         color: var(--wa-color-text-quiet);
       }
 
-      /* Centred on an all-day event's line, before any controls. With none
-         after it, moved right to line up with timed events' icons, which
-         are a quarter rem inside their border. */
+      /* Centred on an all-day event's line, before any controls. */
       .event.all-day .recurring {
         top: 0;
-        inset-inline-start: 0;
-      }
-
-      .event.all-day:not(:has(.controls)) .recurring {
-        inset-inline-start: calc(
-          var(--wa-space-xs) - var(--wa-space-2xs) - var(--wa-border-width-s)
-        );
       }
 
       .event.timed:hover {
@@ -349,7 +344,8 @@ export class AgendaPanel extends LitElement {
       }
 
       /* Filled with the event's colour, mixed with the card's so the text
-       stays readable in both themes: Join, and the day lists' buttons. */
+       stays readable in both themes: Join, and the day lists' buttons,
+       but for Hide, which is plain so it doesn't stand out. */
       .join-call,
       .controls wa-button {
         --wa-color-fill-loud: color-mix(
@@ -426,6 +422,12 @@ export class AgendaPanel extends LitElement {
         --wa-form-control-padding-inline: var(--wa-space-2xs);
       }
 
+      /* Hide is plain, so its icon is what shows: moved out by the button's
+         padding to line up with the recurring icon and the box's inset. */
+      .controls .hide {
+        margin-inline-end: calc(-1 * var(--wa-space-2xs));
+      }
+
       /* A little room under a timed event's row. */
       .event.timed > .controls {
         margin-bottom: var(--wa-space-2xs);
@@ -488,7 +490,8 @@ export class AgendaPanel extends LitElement {
     return html`<wa-button
         id=${id}
         class=${action == "hide" ? "hide" : "answer"}
-        variant="brand"
+        variant=${action == "hide" ? "neutral" : "brand"}
+        appearance=${action == "hide" ? "plain" : nothing}
         size="small"
         ?loading=${busy}
         ?disabled=${busy}

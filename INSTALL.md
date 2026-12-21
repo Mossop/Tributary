@@ -793,7 +793,8 @@ colour: first a small link button, if it links to anything (documents,
 bugs and other pages linked from it), opening a menu of them; then (on
 the right, for timed events) small buttons to accept (for an invitation you haven't answered or
 answered as tentative) and decline (for one you haven't declined), and
-last a Hide button (see [Hiding events](#hiding-events)). Events
+last a Hide button, a plain grey icon rather than in the event's colour
+(see [Hiding events](#hiding-events)). Events
 you aren't a guest of have no answer buttons. Accepting happens at once;
 declining asks first, with an optional note for the organizer, and the
 event then disappears from the agenda. While an answer or a hide is being
