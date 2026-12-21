@@ -1237,6 +1237,9 @@ export class ItemRow extends LitElement {
       >`;
   }
 
+  private openGroup = () =>
+    this.fire({ action: "open-group", group: this.group });
+
   /** Renders the references again once an icon failed, with the fallback. */
   private iconFailed = () => this.requestUpdate();
 
@@ -1283,14 +1286,8 @@ export class ItemRow extends LitElement {
                       rel="noopener noreferrer"
                       >${title}</a
                     >`
-                  : html`<button
-                      id="title"
-                      class="title"
-                      @click=${() =>
-                        this.fire({ action: "open-group", group: this.group })}
-                    >
-                      ${title}
-                    </button>`
+                  : html`<!-- prettier-ignore -->
+                      <button id="title" class="title" @click=${this.openGroup}>${title}</button>`
               }
               <wa-tooltip
                 trigger="hover"
