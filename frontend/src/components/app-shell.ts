@@ -377,11 +377,15 @@ export class AppShell extends LitElement {
         margin: 0 0 var(--wa-space-s);
       }
 
-      /* A dot for each status the jobs have, after the button's icon. */
-      .jobs .dots {
-        display: inline-flex;
+      /* A dot for each status the jobs have, after the button's icon and
+       centred on it. */
+      .jobs::part(label) {
+        display: flex;
         align-items: center;
-        vertical-align: middle;
+      }
+
+      .jobs .dots {
+        display: flex;
         gap: var(--wa-space-3xs);
         margin-inline-start: var(--wa-space-2xs);
       }
