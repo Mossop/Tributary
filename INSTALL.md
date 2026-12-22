@@ -336,7 +336,8 @@ Sources are managed on the settings page, which has a tab for each context
 (`/settings/c/<context>`), then the Accounts tab. A plain `/settings` shows
 the tab of the context last viewed on the dashboard, and the back arrow
 always returns to that context, whichever tab is shown. A context's tab
-lists its sources, by type and then name, with each source's type and account, the other contexts it's in (“Also in Personal”), and a warning when
+lists its sources, by type and then name, with each source's type and account, the other contexts it's in (“Also in Personal”), a bell if it has
+[notifications](#notifications) on, and a warning when
 an account it uses (a Bugzilla source can use a Phabricator one as well, and
 a Phabricator source a GitHub one)
 needs reconnecting. Add a source with its "Add source" (a type

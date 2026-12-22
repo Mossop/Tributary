@@ -277,6 +277,13 @@ export class SettingsPage extends LitElement {
       color: var(--wa-color-text-quiet);
     }
 
+    /* Says that a source notifies. */
+    .notify {
+      flex: none;
+      font-size: 20px;
+      color: var(--wa-color-text-quiet);
+    }
+
     wa-dropdown-item .icon {
       width: 20px;
       height: 20px;
@@ -930,6 +937,22 @@ export class SettingsPage extends LitElement {
             : nothing
         }
       </div>
+      ${
+        source.notify
+          ? html`<wa-icon
+                id="${id}-notify"
+                class="notify"
+                name="notifications"
+                label="Notifications are on"
+              ></wa-icon>
+              <wa-tooltip
+                trigger="hover"
+                for="${id}-notify"
+                show-delay=${CONTROL_TOOLTIP_DELAY}
+                >Notifications are on</wa-tooltip
+              >`
+          : nothing
+      }
       <wa-button
         id="${id}-edit"
         appearance="plain"

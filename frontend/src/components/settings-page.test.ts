@@ -1105,6 +1105,18 @@ describe("settings-page", () => {
       "Drag onto another context's tab to move it there, holding Ctrl (Option on a Mac) to add it there instead",
     );
   });
+
+  it("marks the sources with notifications on", async () => {
+    let { page } = await render([
+      makeSource({ id: "s1", name: "PRs", notify: true }),
+      makeSource({ id: "s2", name: "Issues" }),
+    ]);
+    let icon = (name: string) =>
+      withTooltip(row(page, name), "Notifications are on");
+    expect(icon("PRs")!.getAttribute("name")).toBe("notifications");
+    expect(icon("Issues")).toBeNull();
+  });
+
   /** The source dialog's `wa-dialog`, once the page has rendered it. */
   async function sourceDialog(page: SettingsPage) {
     let dialog = page.shadowRoot!.querySelector("source-dialog")!;
