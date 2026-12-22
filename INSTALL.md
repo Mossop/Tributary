@@ -689,14 +689,18 @@ Retriggers aren't considered: a failed job that passes when retriggered
 leaves the push failed.
 
 A push's name is the first line of the newest commit it tests, without a
-"Bug 123 -" at its start, as the bug is among its references. Its
+"Bug 123 -" at its start, as the bug is among its references. Commits
+whose first line is empty, or only a bug number, are passed over. Its
 references are the bugs those commits' first lines start with ("Bug 123 -
 …") and the known links in their messages (e.g. the Phabricator revision in
 a "Differential Revision:" line). The try syntax commit `mach try` adds at
 the tip is ignored, as are commits already in the main repository (asked
 of Lando, newest first, stopping at the first that has landed), which a
-push can carry when they hadn't been pushed to Try before. A push of only
-a try syntax commit is named by it, with no references. If Lando can't be
+push can carry when they hadn't been pushed to Try before. When no tested
+commit gives a name (they have no description, or there are none), the try
+syntax commit gives the name and references instead, as `mach try -m` can
+put the patch's description there. Without one the push is named by the
+commit at its tip, or by its revision if that has no description. If Lando can't be
 reached, every commit is counted as tested until it answers. Each push
 links to its page on Treeherder.
 

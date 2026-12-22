@@ -557,6 +557,48 @@ async fn pushes_of_only_a_try_commit_are_named_by_it() {
 }
 
 #[tokio::test]
+async fn commits_without_messages_dont_name_pushes() {
+    let mocks = Mocks::start().await;
+    let titled = "Bug 1 - Titled\n\nPushed via `mach try fuzzy`";
+    mocks
+        .pushes(vec![
+            // Named by the next tested commit.
+            push(
+                1,
+                vec![
+                    commit("1c", titled),
+                    commit("1b", ""),
+                    commit("1a", "Bug 2 - Described"),
+                ],
+            ),
+            // Described by the try syntax commit, not the landed one.
+            push(
+                2,
+                vec![
+                    commit("2c", titled),
+                    commit("2b", ""),
+                    commit("2a", "Bug 3 - Landed"),
+                ],
+            ),
+            // Nothing has a message.
+            push(3, vec![commit("3a", "")]),
+        ])
+        .await;
+    for id in 1..=3 {
+        mocks.status(id, complete()).await;
+    }
+    mocks.no_failed_jobs().await;
+    mocks.landed(&[&revision("2a")]).await;
+
+    let jobs = fetch(&*mocks.source()).await.unwrap();
+    let names: Vec<_> = jobs.iter().map(|job| job.name.as_str()).collect();
+    assert_eq!(names, ["Described", "Titled", &revision("3a")]);
+    assert_eq!(jobs[0].references, [bugzilla(2)]);
+    assert_eq!(jobs[1].references, [bugzilla(1)]);
+    assert_eq!(jobs[2].references, []);
+}
+
+#[tokio::test]
 async fn finished_pushes_are_asked_about_again() {
     let mocks = Mocks::start().await;
     mocks

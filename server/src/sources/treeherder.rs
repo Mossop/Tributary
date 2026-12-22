@@ -144,6 +144,16 @@ impl Commit {
     fn first_line(&self) -> &str {
         self.comments.lines().next().unwrap_or_default().trim()
     }
+
+    /// Whether it's the try syntax commit `mach try` adds.
+    fn is_mach_try(&self) -> bool {
+        self.comments.contains(MACH_TRY)
+    }
+
+    /// The first line without its bug, which is among the references.
+    fn name(&self) -> String {
+        BUG_PREFIX.replace(self.first_line(), "$1").into_owned()
+    }
 }
 
 /// A push's job counts, leaving out tier 3 jobs and failures classified as
@@ -206,7 +216,7 @@ fn fails_push(classification: Option<i64>) -> bool {
 /// tip.
 fn candidates(revisions: &[Commit]) -> &[Commit] {
     match revisions.split_first() {
-        Some((tip, rest)) if tip.comments.contains(MACH_TRY) => rest,
+        Some((tip, rest)) if tip.is_mach_try() => rest,
         _ => revisions,
     }
 }
@@ -216,11 +226,11 @@ fn bug(first_line: &str) -> Option<u64> {
     BUG.captures(first_line)?[1].parse().ok()
 }
 
-/// The references of the tested commits, newest first: each one's bug, then
-/// the known links in its message.
-fn commit_references(tested: &[Commit]) -> Vec<references::Reference> {
+/// The references of the commits describing a push, in order: each one's bug,
+/// then the known links in its message.
+fn commit_references(commits: &[&Commit]) -> Vec<references::Reference> {
     let mut found = Vec::new();
-    for commit in tested {
+    for commit in commits {
         if let Some(id) = bug(commit.first_line()) {
             references::push(&mut found, references::bugzilla(id));
         }
@@ -286,12 +296,19 @@ impl TreeherderSource {
             .with_context(|| format!("couldn't get the status of push {}", push.id))?;
         let candidates = candidates(&push.revisions);
         let tested = &candidates[..self.tested(push.id, candidates).await];
-        // A tested commit's bug is among the references, so not in the name.
-        let name = match (tested.first(), push.revisions.first()) {
-            (Some(commit), _) => BUG_PREFIX.replace(commit.first_line(), "$1").into_owned(),
-            (None, Some(tip)) => tip.first_line().to_string(),
-            (None, None) => push.revision.clone(),
-        };
+        // Commits can have no message (e.g. an undescribed jj change). When
+        // no tested commit gives a name the try syntax commit describes the
+        // push, as `mach try -m` can put the patch's description there.
+        let mut described: Vec<&Commit> = tested.iter().collect();
+        if tested.iter().all(|commit| commit.name().is_empty()) {
+            described.extend(push.revisions.first().filter(|tip| tip.is_mach_try()));
+        }
+        let name = described
+            .iter()
+            .map(|commit| commit.name())
+            .chain(push.revisions.first().map(|tip| tip.first_line().into()))
+            .find(|name| !name.is_empty())
+            .unwrap_or_else(|| push.revision.clone());
         Ok(SourceJob {
             id: push.id.to_string(),
             name,
@@ -300,7 +317,7 @@ impl TreeherderSource {
             status,
             started: DateTime::from_timestamp(push.push_timestamp, 0).unwrap_or_default(),
             finished: None,
-            references: commit_references(tested),
+            references: commit_references(&described),
         })
     }
 
@@ -509,7 +526,7 @@ mod tests {
             "Bug 1 - A\n\nSee https://bit.ly/x and https://example.com/y\n\nDifferential Revision: https://phabricator.services.mozilla.com/D5",
         )];
         assert_eq!(
-            commit_references(&commits),
+            commit_references(&commits.iter().collect::<Vec<_>>()),
             [references::bugzilla(1), references::phab(5)]
         );
     }

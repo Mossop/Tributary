@@ -103,7 +103,7 @@ Which of a push's commits are being tested is worked out by asking Lando
 which have already landed, and the answer is only remembered in memory
 (`treeherder.rs`). After a restart or an edit to the source, a push whose
 patch has since landed has no tested commits, so the job is named after the
-try syntax commit and no longer refers to its bug or revision.
+try syntax commit and only refers to what that commit's message does.
 
 Left as is.
 
