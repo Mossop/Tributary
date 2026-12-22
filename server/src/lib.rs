@@ -33,6 +33,7 @@ pub mod google;
 pub mod groups;
 mod jobs;
 pub mod mcp;
+pub mod notifications;
 pub mod scheduler;
 pub mod settings;
 pub mod short_links;
@@ -68,13 +69,17 @@ pub struct Workspace {
     shutdown: watch::Sender<bool>,
     /// The task writing summaries, if they're configured.
     summaries: Option<AbortHandle>,
+    /// The task noticing snoozes running out.
+    notifications: AbortHandle,
 }
 
 impl Drop for Workspace {
-    /// Stops writing summaries. A pass under way would otherwise carry on
-    /// writing to the database after the workspace has gone, over what
-    /// another started on the same database has stored since.
+    /// Stops writing summaries and noticing snoozes running out. A summaries
+    /// pass under way would otherwise carry on writing to the database after
+    /// the workspace has gone, over what another started on the same
+    /// database has stored since.
     fn drop(&mut self) {
+        self.notifications.abort();
         if let Some(summaries) = &self.summaries {
             summaries.abort();
         }
@@ -111,6 +116,7 @@ impl Workspace {
         let accounts = Arc::new(Accounts::new(pool.clone(), google, events.clone()));
         let drive = Drive::new(accounts.clone()).map(Arc::new);
         let short_links = Arc::new(ShortLinks::new(pool.clone()));
+        let notifications = notifications::spawn(pool.clone(), events.clone());
         let workspace = Arc::new(Self {
             config,
             pool,
@@ -123,6 +129,7 @@ impl Workspace {
             running: Mutex::new(HashMap::new()),
             shutdown: watch::Sender::new(false),
             summaries,
+            notifications,
         });
         for source in settings::list_sources(&workspace.pool).await? {
             workspace.run(&source).await;

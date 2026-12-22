@@ -115,6 +115,7 @@ async function render(
   let store = {
     loadSettings: vi.fn(async () => {}),
     contextRenamed: vi.fn(),
+    claimNotifications: vi.fn(async () => {}),
   };
   Object.assign(page, {
     store: store as unknown as Store,
@@ -912,6 +913,7 @@ describe("settings-page", () => {
       type: "google-tasks",
       contexts: ["work"],
       config: { account: "a1", list: "*" },
+      notify: true,
     });
     let { page, store } = await render([source], { contexts: [work, home] });
 
@@ -932,6 +934,7 @@ describe("settings-page", () => {
           contexts: ["home"],
           config: { account: "a1" },
           default_due: null,
+          notify: true,
         },
       },
     ]);
@@ -941,7 +944,11 @@ describe("settings-page", () => {
     /** Settings showing the work tab, with "PRs" in work and home. */
     async function shared() {
       let calls = mockFetch();
-      let source = makeSource({ name: "PRs", contexts: ["work", "home"] });
+      let source = makeSource({
+        name: "PRs",
+        contexts: ["work", "home"],
+        notify: true,
+      });
       let { page, store } = await render([source], {
         contexts: [work, home, side],
       });
@@ -971,7 +978,9 @@ describe("settings-page", () => {
       expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
         "PUT /api/sources/gh",
       ]);
-      return (calls[0].body as { contexts: string[] }).contexts;
+      let body = calls[0].body as { contexts: string[]; notify: boolean };
+      expect(body.notify).toBe(true);
+      return body.contexts;
     }
 
     it("moves out of this context onto another, staying in the rest", async () => {
@@ -1160,6 +1169,7 @@ describe("settings-page", () => {
         dueFrom: "",
         dueDays: "",
         businessDays: false,
+        notify: false,
       },
     });
   });
@@ -1180,6 +1190,7 @@ describe("settings-page", () => {
           dueFrom: "",
           dueDays: "",
           businessDays: false,
+          notify: false,
         },
       }),
     );
@@ -1350,5 +1361,76 @@ describe("settings-page", () => {
     let item = addSourceItem(page, "google-tasks");
     expect(item.hasAttribute("disabled")).toBe(false);
     expect(item.querySelector("[slot='details']")).toBeNull();
+  });
+
+  describe("the line about notifications", () => {
+    let requestPermission: ReturnType<typeof vi.fn>;
+
+    /** The browser's permission is `state`, and `answer` once asked. */
+    function allow(state: string, answer = state) {
+      let fake = {
+        permission: state,
+        requestPermission: vi.fn(async () => (fake.permission = answer)),
+      };
+      requestPermission = fake.requestPermission;
+      vi.stubGlobal("isSecureContext", true);
+      vi.stubGlobal("Notification", fake);
+    }
+
+    let line = (page: SettingsPage) =>
+      page.shadowRoot!.querySelector("wa-callout.notifications");
+    let notifying = [makeSource({ notify: true })];
+
+    it("offers to allow them, then claims those waiting", async () => {
+      allow("default", "granted");
+      let { page, store } = await render(notifying);
+      expect(line(page)!.textContent).toContain("hasn't been allowed");
+      expect(requestPermission).not.toHaveBeenCalled();
+
+      line(page)!.querySelector<HTMLElement>("wa-button")!.click();
+      await vi.waitFor(() =>
+        expect(store.claimNotifications).toHaveBeenCalledOnce(),
+      );
+      await page.updateComplete;
+      expect(requestPermission).toHaveBeenCalledOnce();
+      expect(line(page)).toBeNull();
+    });
+
+    it("says where to allow them once refused", async () => {
+      allow("default", "denied");
+      let { page } = await render(notifying);
+      line(page)!.querySelector<HTMLElement>("wa-button")!.click();
+      await vi.waitFor(() =>
+        expect(line(page)!.textContent).toContain("is blocking them"),
+      );
+      expect(line(page)!.querySelector("wa-button")).toBeNull();
+    });
+
+    it("says when the browser can't show them", async () => {
+      allow("denied");
+      vi.stubGlobal("isSecureContext", false);
+      let { page } = await render(notifying);
+      expect(line(page)!.textContent).toContain("https or localhost");
+      expect(line(page)!.querySelector("wa-button")).toBeNull();
+    });
+
+    it("isn't shown when they're allowed or no source notifies", async () => {
+      allow("granted");
+      expect(line((await render(notifying)).page)).toBeNull();
+      allow("default");
+      expect(line((await render()).page)).toBeNull();
+    });
+
+    it("follows the source dialog's asking", async () => {
+      allow("default");
+      let { page, store } = await render(notifying);
+      allow("granted");
+      page
+        .shadowRoot!.querySelector("source-dialog")!
+        .dispatchEvent(new CustomEvent("notification-permission"));
+      await page.updateComplete;
+      expect(line(page)).toBeNull();
+      expect(store.claimNotifications).toHaveBeenCalledOnce();
+    });
   });
 });

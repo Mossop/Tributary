@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   AccountProvider,
+  ClaimedNotification,
   Context,
   HiddenEvent,
   SourceType,
 } from "./api.ts";
+import type { Permission } from "./notifications.ts";
 import { type Route, contextSettings } from "./route.ts";
 import {
   type EventSourceLike,
@@ -1240,6 +1242,134 @@ describe("Store", () => {
       expect(store.accountsNeedReconnecting()).toBe(true);
       expect(store.settingsAttention()).toBe("An account needs reconnecting");
     }
+  });
+
+  describe("notifications", () => {
+    let claimUrl = "/api/notifications/claim";
+    let claimed: ClaimedNotification = {
+      title: "Fix the thing",
+      body: "New in GitHub",
+      url: null,
+      context: "home",
+      tag: "t",
+    };
+    let permission: Permission;
+    let show: ReturnType<
+      typeof vi.fn<
+        (
+          list: ClaimedNotification[],
+          navigate: (context: string) => void,
+        ) => void
+      >
+    >;
+
+    let settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    beforeEach(() => {
+      permission = "granted";
+      show = vi.fn();
+      store = new Store({
+        connect: () => events,
+        notifications: { permission: () => permission, show },
+      });
+    });
+
+    /** Starts the store, returning the requests made since. */
+    async function start() {
+      let calls = routes({ [`POST ${claimUrl}`]: [claimed] });
+      await store.start(work);
+      calls.length = 0;
+      return calls;
+    }
+
+    it("claims and shows them when the event stream opens", async () => {
+      let calls = await start();
+      events.open();
+      await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+      expect(calls.map((c) => c.url)).toEqual([claimUrl]);
+      expect(show.mock.calls[0][0]).toEqual([claimed]);
+
+      // Once more when it opens again.
+      calls.length = 0;
+      events.open();
+      await settle();
+      expect(calls.filter((c) => c.url == claimUrl)).toHaveLength(1);
+    });
+
+    it("claims them when told they're waiting, loading nothing else", async () => {
+      let calls = await start();
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(calls.map((c) => c.url)).toEqual([claimUrl]);
+      expect(show).toHaveBeenCalledOnce();
+    });
+
+    it("claims them when it missed events", async () => {
+      let calls = await start();
+      events.emit({ type: "missed-events" });
+      await settle();
+      expect(calls.filter((c) => c.url == claimUrl)).toHaveLength(1);
+      expect(show).toHaveBeenCalledOnce();
+    });
+
+    it("never claims them unless allowed to show them", async () => {
+      let calls = await start();
+      for (permission of ["default", "denied", "unsupported"] as const) {
+        events.open();
+        events.emit({ type: "notifications-waiting" });
+        events.emit({ type: "missed-events" });
+        await settle();
+      }
+      expect(calls.map((c) => c.url)).not.toContain(claimUrl);
+      expect(show).not.toHaveBeenCalled();
+    });
+
+    it("claims one at a time", async () => {
+      await start();
+      let mocked = fetch;
+      let release: (() => void)[] = [];
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        if (url == claimUrl) {
+          await new Promise<void>((resolve) => release.push(resolve));
+        }
+        return mocked(url, init);
+      });
+      for (let i = 0; i < 3; i++) {
+        events.emit({ type: "notifications-waiting" });
+      }
+      await settle();
+      expect(release).toHaveLength(1);
+      release[0]();
+      await settle();
+      // Once more, for what arrived after the first took them.
+      expect(release).toHaveLength(2);
+      release[1]();
+      await settle();
+      expect(release).toHaveLength(2);
+      expect(show).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignores a failed claim, claiming again when told to", async () => {
+      await start();
+      routes({ [`POST ${claimUrl}`]: new Response(null, { status: 500 }) });
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(store.state.error).toBeNull();
+      expect(show).not.toHaveBeenCalled();
+
+      routes({ [`POST ${claimUrl}`]: [claimed] });
+      events.emit({ type: "notifications-waiting" });
+      await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    });
+
+    it("goes to the context of one that's clicked", async () => {
+      await start();
+      await store.claimNotifications();
+      show.mock.calls[0][1]("home");
+      await vi.waitFor(() =>
+        expect(store.state.route).toEqual({ view: "items", context: "home" }),
+      );
+    });
   });
 
   it("reports errors", async () => {

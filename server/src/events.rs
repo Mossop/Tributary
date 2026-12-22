@@ -26,6 +26,8 @@ pub enum Event {
         hidden_kinds: Vec<ItemKind>,
         collapsed_sections: Vec<Section>,
     },
+    /// There are notifications for a browser to claim and show.
+    NotificationsWaiting,
 }
 
 pub type Events = broadcast::Sender<Event>;

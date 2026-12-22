@@ -55,6 +55,9 @@ pub struct SourceRecord {
     pub config: Value,
     /// The due date given to items that don't have one.
     pub default_due: Option<DefaultDue>,
+    /// Whether to notify the user of what it brings (see
+    /// [`crate::notifications`]).
+    pub notify: bool,
 }
 
 pub async fn list_contexts(pool: &SqlitePool) -> sqlx::Result<Vec<Context>> {
@@ -192,6 +195,7 @@ struct SourceRow {
     due_days: Option<u32>,
     due_business_days: bool,
     due_from: Option<String>,
+    notify: bool,
 }
 
 impl From<SourceRow> for SourceRecord {
@@ -211,6 +215,7 @@ impl From<SourceRow> for SourceRecord {
                     .and_then(DueFrom::parse)
                     .unwrap_or(DueFrom::Requested),
             }),
+            notify: row.notify,
         }
     }
 }
@@ -220,6 +225,7 @@ macro_rules! select_sources {
         concat!(
             r#"
             SELECT s.id, s.type, s.name, s.config, s.due_days, s.due_business_days, s.due_from,
+                   s.notify,
                    (SELECT json_group_array(id) FROM (
                         SELECT c.id FROM source_contexts sc JOIN contexts c ON c.id = sc.context_id
                         WHERE sc.source_id = s.id ORDER BY c.position, c.rowid
@@ -260,22 +266,27 @@ pub async fn context_source_ids(pool: &SqlitePool, context: &str) -> sqlx::Resul
 
 /// Inserts or updates a source and sets the contexts it's in, then groups
 /// items again, as a source joining or leaving a context adds its items to
-/// that context's groups or takes them out. Never replace its row (`INSERT
+/// that context's groups or takes them out. The source's next store won't
+/// notify of anything, as a change of settings can bring items and jobs that
+/// aren't news. Never replace its row (`INSERT
 /// OR REPLACE`): deleting it would delete everything stored for it.
 pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
         r#"
         INSERT INTO sources
-            (id, type, name, config, due_days, due_business_days, due_from)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            (id, type, name, config, due_days, due_business_days, due_from, notify,
+             notify_quiet)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, TRUE)
         ON CONFLICT (id) DO UPDATE SET
             type = excluded.type,
             name = excluded.name,
             config = excluded.config,
             due_days = excluded.due_days,
             due_business_days = excluded.due_business_days,
-            due_from = excluded.due_from
+            due_from = excluded.due_from,
+            notify = excluded.notify,
+            notify_quiet = TRUE
         "#,
     )
     .bind(&source.id)
@@ -285,6 +296,7 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     .bind(source.default_due.map(|d| d.days))
     .bind(source.default_due.is_some_and(|d| d.business_days))
     .bind(source.default_due.map(|d| d.from.as_str()))
+    .bind(source.notify)
     .execute(&mut *tx)
     .await?;
     let contexts = serde_json::to_string(&source.contexts).expect("ids serialize");
@@ -348,6 +360,7 @@ mod tests {
             contexts: vec![context.to_string()],
             config: json!({ "x": 1 }),
             default_due: None,
+            notify: false,
         }
     }
 
@@ -590,6 +603,7 @@ mod tests {
             &[],
             &Default::default(),
             None,
+            &crate::notifications::Quiet::default(),
             chrono::Utc::now(),
         )
         .await

@@ -28,6 +28,7 @@ use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection};
 use tracing::info;
 
+use crate::notifications::{self, Happened};
 use crate::sources::ItemKind;
 use crate::sources::references::Reference;
 
@@ -214,6 +215,18 @@ fn assign(groups: &[Vec<&str>], members: &HashMap<String, i64>) -> Vec<Assigned>
         .collect()
 }
 
+/// What [`regroup`] needs of an item in a context.
+#[derive(FromRow)]
+struct ItemRow {
+    context_id: String,
+    url: String,
+    refs: String,
+    author_active: Option<i64>,
+    source_id: String,
+    item_id: String,
+    notifies: bool,
+}
+
 #[derive(FromRow)]
 struct StateRow {
     id: i64,
@@ -263,11 +276,20 @@ impl From<StateRow> for GroupState {
 /// when its author was. Comparing with the time stored at snoozing rather
 /// than the clock catches a reply made before the user snoozed that the
 /// last fetch hadn't seen.
+///
+/// A group that wakes is logged to notify the user of if one of its items is
+/// from a source that notifies, other than one yet to store a fetch since it
+/// was saved, whose items aren't news. So is a new group made from one whose
+/// snooze ran out before [`notifications::sweep`] saw it, as the new one has
+/// no snooze to tell it by. (A group that's kept still has its own.)
 pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
-    let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
-        "SELECT sc.context_id, i.url, i.refs, i.author_active
-         FROM items i JOIN source_contexts sc ON sc.source_id = i.source_id
-         ORDER BY sc.context_id, i.url",
+    let rows: Vec<ItemRow> = sqlx::query_as(
+        "SELECT sc.context_id, i.url, i.refs, i.author_active, i.source_id, i.item_id,
+                s.notify AND NOT s.notify_quiet AS notifies
+         FROM items i
+         JOIN sources s ON s.id = i.source_id
+         JOIN source_contexts sc ON sc.source_id = i.source_id
+         ORDER BY sc.context_id, i.url, i.source_id, i.item_id",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -277,15 +299,22 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
     let mut keys: Vec<Vec<String>> = Vec::new();
     // The latest any copy of each item says its author was active.
     let mut active: Vec<Option<i64>> = Vec::new();
-    for (context, url, refs, author_active) in &rows {
-        if items.last() != Some(&(context.as_str(), url.as_str())) {
-            items.push((context, url));
+    // A copy of each item (its source and id) from a source that notifies.
+    let mut notifying: Vec<Option<(&str, &str)>> = Vec::new();
+    for row in &rows {
+        let context = row.context_id.as_str();
+        if items.last() != Some(&(context, row.url.as_str())) {
+            items.push((context, &row.url));
             keys.push(Vec::new());
             active.push(None);
+            notifying.push(None);
         }
         let last = active.last_mut().expect("pushed above");
-        *last = (*last).max(*author_active);
-        let references: Vec<Reference> = serde_json::from_str(refs).unwrap_or_default();
+        *last = (*last).max(row.author_active);
+        if row.notifies {
+            *notifying.last_mut().expect("pushed above") = Some((&row.source_id, &row.item_id));
+        }
+        let references: Vec<Reference> = serde_json::from_str(&row.refs).unwrap_or_default();
         keys.last_mut()
             .expect("pushed above")
             .extend(references.iter().map(|r| format!("{context}\n{}", r.key())));
@@ -420,7 +449,7 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 .snoozed_reply
                 .is_some_and(|at| latest_active.is_none_or(|latest| latest > at))
         };
-        let id = match assignment {
+        let (id, back) = match assignment {
             Assigned::Kept(id) => {
                 let state = states.get(&id);
                 let woken = if let Some(item) = new_item
@@ -444,7 +473,7 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                     .execute(&mut *conn)
                     .await?;
                 }
-                id
+                (id, woken)
             }
             Assigned::New(from) => {
                 let previous: Vec<&GroupState> =
@@ -457,10 +486,15 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                     .iter()
                     .filter(|id| !kept.contains(id))
                     .find_map(|id| states.get(id)?.title.clone());
+                let ran_out = !state.is_snoozed(now)
+                    && previous
+                        .iter()
+                        .any(|state| state.snoozed_until.is_some_and(|until| until <= now));
                 let woken = new_item.is_some() && state.is_snoozed(now);
+                let replied = !woken && replied(&state);
                 if woken {
                     state.wake();
-                } else if replied(&state) {
+                } else if replied {
                     info!(from = ?from, item = items[group[0]].1, latest = ?latest_active,
                         "author's reply wakes the group made from snoozed groups");
                     state.wake();
@@ -490,9 +524,18 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                     info!(group = id, from = ?from, item,
                         "new item wakes the snoozed groups its group was made from");
                 }
-                id
+                (id, woken || replied || ran_out)
             }
         };
+        if back && let Some((source_id, item_id)) = group.iter().find_map(|&index| notifying[index])
+        {
+            let happened = Happened::GroupBack {
+                context,
+                source_id,
+                item_id,
+            };
+            notifications::log(conn, happened, now).await?;
+        }
         assigned.extend(group.iter().map(|&index| {
             let (_, due, scheduled) = member(items[index]).unwrap_or_default();
             (context, items[index].1, id, due, scheduled)

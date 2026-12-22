@@ -20,6 +20,7 @@ import type {
   SourceSettings,
   SourceType,
 } from "../api.ts";
+import { permission, requestPermission } from "../notifications.ts";
 import {
   type SourceFormValues,
   accountsFor,
@@ -68,7 +69,8 @@ const NO_ACCOUNT = "+none";
 const NO_DUE = "+none";
 
 /** Adds or edits a source. The type specific fields come from the source
- * type's field list. */
+ * type's field list. Fires `notification-permission` once the user has
+ * answered whether this browser may show notifications. */
 @customElement("source-dialog")
 export class SourceDialog extends LitElement {
   @state() private open = false;
@@ -92,10 +94,16 @@ export class SourceDialog extends LitElement {
       gap: var(--wa-space-m);
     }
 
-    .due {
+    .due,
+    .notify {
       display: flex;
       flex-direction: column;
       gap: var(--wa-space-xs);
+    }
+
+    .note {
+      color: var(--wa-color-warning-on-quiet);
+      font-size: var(--wa-font-size-s);
     }
   `;
 
@@ -367,6 +375,47 @@ export class SourceDialog extends LitElement {
     </div>`;
   }
 
+  /** Sets whether the source notifies. Turning it on asks for this browser
+   * to be allowed to show notifications, if the user hasn't said yet. */
+  private async setNotify(notify: boolean) {
+    this.set({ notify });
+    if (notify && permission() == "default") {
+      await requestPermission();
+      // For the note, if they were blocked.
+      this.requestUpdate();
+      this.dispatchEvent(new CustomEvent("notification-permission"));
+    }
+  }
+
+  private renderNotify() {
+    // Calendars' events don't notify.
+    if (!this.type || this.type.events_only) {
+      return nothing;
+    }
+    // It can still be turned on, for other browsers to show them.
+    let allowed = permission();
+    let note =
+      allowed == "denied"
+        ? "This browser is blocking notifications. Allow them for this site in its settings to see them here."
+        : allowed == "unsupported"
+          ? "This browser can't show notifications here: they need https or localhost."
+          : null;
+    return html`<div class="notify">
+      <wa-checkbox
+        hint="Show a desktop notification for new items, items back from a snooze and changes to jobs."
+        .checked=${this.values.notify}
+        @change=${(e: Event) =>
+          this.setNotify((e.target as HTMLInputElement).checked)}
+        >Notifications</wa-checkbox
+      >
+      ${
+        this.values.notify && note != null
+          ? html`<div class="note">${note}</div>`
+          : nothing
+      }
+    </div>`;
+  }
+
   private renderField(field: Field) {
     if (field.kind == "account") {
       return this.renderAccountField(field);
@@ -444,7 +493,7 @@ export class SourceDialog extends LitElement {
           ${this.type?.fields
             .filter((field) => isShown(field, this.values))
             .map((field) => this.renderField(field))}
-          ${this.renderDefaultDue()}
+          ${this.renderDefaultDue()} ${this.renderNotify()}
           <button type="submit" hidden></button>
         </form>
         <wa-button

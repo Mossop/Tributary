@@ -64,6 +64,7 @@ dev:frontend` watches just one.
 the same servers against a database in `data/demo`, which is reset when it
 starts and then seeded through the API by `dev/demo.sh` with a "Demo"
 context holding one stub source of the items in `dev/demo-items.jq` (which
+notifies, so snoozing a row for a minute shows a notification, and which
 a second context, "Planning", shares, to show a source in two contexts) and two
 of the calendar events in `dev/demo-events.jq` (placed around the time the
 demo starts, with one event in both and one declined, to show the agenda
@@ -169,8 +170,8 @@ tests in `server/tests/` drive the whole server through its API:
 `tooltipText`/`withTooltip` for finding controls by their tooltip, and
 `dragEvent` for drag and drop. Component tests `vi.mock` the Web Awesome
 component modules, because happy-dom lacks form-associated custom element
-support. The store takes its `EventSource` and page reload as options so
-tests can replace them.
+support. The store takes its `EventSource`, page reload and notifications as
+options so tests can replace them.
 
 ## Continuous integration and the Docker image
 
@@ -280,11 +281,24 @@ registry of source types and the running sources.
   item text and labels for links in the background, remembering results by
   a hash of the request (and the version of the rules for using replies).
   Links' labels are kept in `link_labels`, apart from the items and events
-  a fetch replaces. A pass runs after any event but those it sent itself;
+  a fetch replaces. A pass runs after any event but those it sent itself and
+  `notifications-waiting`;
   a request that fails is skipped until the next pass, and only failing to
   reach the model's server, or the database, stops a pass. Results used
   are marked as such once a pass ends. Without `[summaries]`,
   `summaries::forget` removes what the model wrote as the server starts.
+- **Notifications** (`notifications.rs`) are for the sources with `notify`
+  on. What detects something hands it to `notifications::log`, which adds it
+  to the `notifications` table: `db::replace_items` a new item,
+  `jobs::replace_jobs` a job whose status isn't its `notified_status` (what
+  the user was last told), `groups::regroup` a group it wakes, and
+  `notifications::sweep`, run every 30 seconds, the groups and jobs whose
+  timed snooze ran out, which it clears. A saved source is quiet
+  (`notify_quiet`) until its next store is done, and
+  `SourceHandle::created` keeps an item created from the dashboard from
+  being logged. `POST /api/notifications/claim` deletes everything logged
+  and returns what's still worth showing as `{title, body, url, context,
+  tag}`, worked out from what's stored then.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
   or more contexts), stored in SQLite and changed at runtime;
   `Workspace::run`/`stop` start and stop sources as they change, aborting
@@ -296,9 +310,11 @@ registry of source types and the running sources.
 - **API** (`api/`) is JSON under `/api`, with errors as `{"error": "…"}`
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,
-  `group-state-changed`, `settings-changed` and `preferences-changed`
+  `group-state-changed`, `settings-changed`, `preferences-changed`
   (a context's hidden kinds and collapsed sections, with their new values,
-  which browsers apply without reloading); a browser that falls
+  which browsers apply without reloading) and `notifications-waiting` (there
+  are notifications to claim, sent again while some are left unclaimed); a
+  browser that falls
   behind gets `missed-events` instead of what it missed, and reloads
   everything as it does when the stream opens again. The routes are all listed
   in `api/mod.rs`. In production the server also serves the built frontend
@@ -317,7 +333,9 @@ A single page app of Lit components with no framework beyond that.
   event stream, pings activity and reloads on a tick. Loads of the items,
   the sources and the settings each run one at a time: those asked for
   while one runs make one more run after it, except that navigating loads
-  the new route's items at once. `route.ts` maps `/c/<context>[/snoozed]`,
+  the new route's items at once. It also claims and shows the notifications
+  waiting when the stream opens, when it missed events and on
+  `notifications-waiting`, if the browser allows notifications. `route.ts` maps `/c/<context>[/snoozed]`,
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the
@@ -333,7 +351,8 @@ A single page app of Lit components with no framework beyond that.
 - Pure logic lives in modules of its own so it can be tested without
   components: `format.ts` (dates and presets), `today.ts` (which groups are
   today's), `groups.ts` (a group's title and references), `kinds.ts` (the
-  kind filter), `settings-form.ts`.
+  kind filter), `settings-form.ts`. `notifications.ts` wraps the browser's
+  notifications: whether they're allowed, asking, and showing claimed ones.
 - Icons are `symbol:<name>` for a Material Symbol or a URL throughout
   (`icons.ts` `parseIcon`). `styles.css` sets the theme: Web Awesome's
   colour scales overridden with the logo's browns, and the kind colours.
@@ -467,7 +486,8 @@ that print local times, and `wants_due_from` (see
 
 ### Items
 
-Each `SourceItem` has a stable `id`, a `kind` (`ItemKind::Task`, `Issue`,
+Each `SourceItem` has a stable `id` (one not seen before is a new item,
+which can notify the user), a `kind` (`ItemKind::Task`, `Issue`,
 `Patch` or `Review`), `title`, `url`, `modified`, and optional `created`,
 `description`, `due` (a `NaiveDate`), `scheduled` (the `NaiveDate` the user
 means to work on it), `icon` (used instead of the source's icon),
@@ -571,7 +591,8 @@ Declare what else a type's sources can do with
   It returns false for an item that can't store one (e.g. an assigned
   Google task), which then gets the override.
 - `CREATE`: `Source::create` makes an item, with an optional description,
-  due date and scheduled date.
+  due date and scheduled date. It returns the item's id, exactly as `fetch`
+  will give it, so the user isn't notified of an item they made.
 - `RENAME`: `Source::rename` changes an item's title, and its description
   when given. Set `SourceItem::editable_description` to the text the user
   edits, which `description` may show differently.

@@ -44,6 +44,9 @@ prioritised list, so you can see everything you need to do in one place.
   out of the list until they finish.
 - Items can be **snoozed** until a date and time, forever, or, for patches
   you're reviewing, until their author replies.
+- Sources can show **desktop notifications** for new items, items back
+  from a snooze and jobs starting or changing status, through a dashboard
+  open in a browser tab.
 - **Quick actions**, such as completing a task or archiving an email, are
   done straight from the list, and tasks can be created and renamed in
   sources that support it.

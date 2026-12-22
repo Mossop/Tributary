@@ -14,6 +14,7 @@ use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
 use crate::db;
+use crate::notifications::{self, Happened};
 use crate::sources::references::{Described, Reference};
 use crate::sources::{JobStatus, SourceJob};
 
@@ -69,7 +70,10 @@ struct StoredJob {
     job_id: String,
     status: String,
     finished: Option<i64>,
+    hidden: bool,
+    snoozed_until: Option<i64>,
     snoozed_status: Option<String>,
+    notified_status: Option<String>,
 }
 
 /// Stores a fetch's jobs for a source: updating those already stored,
@@ -80,15 +84,27 @@ struct StoredJob {
 /// stored in progress (it was seen finishing), else (first seen finished) its
 /// start. A snooze until the status changes ends when the status differs
 /// from the one it was snoozed in.
+///
+/// If the source notifies, and unless `quiet`, jobs whose status isn't what
+/// the user was last told (new ones included) are logged to notify them of,
+/// except hidden and snoozed ones. The status counts as told either way,
+/// except for snoozed jobs, whose snooze ending compares it, so turning
+/// notifications on doesn't bring up the past.
 pub async fn replace_jobs(
     pool: &SqlitePool,
     source_id: &str,
     jobs: &[SourceJob],
+    quiet: bool,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let notify: bool = sqlx::query_scalar("SELECT notify FROM sources WHERE id = ?1")
+        .bind(source_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let stored: Vec<StoredJob> = sqlx::query_as(
-        "SELECT job_id, status, finished, snoozed_status FROM jobs WHERE source_id = ?1",
+        "SELECT job_id, status, finished, hidden, snoozed_until, snoozed_status, notified_status
+         FROM jobs WHERE source_id = ?1",
     )
     .bind(source_id)
     .fetch_all(&mut *tx)
@@ -129,11 +145,22 @@ pub async fn replace_jobs(
         let snoozed_status = previous
             .and_then(|previous| previous.snoozed_status.as_deref())
             .filter(|status| *status == job.status.as_str());
+        let snoozed = snoozed_status.is_some()
+            || previous
+                .and_then(|previous| previous.snoozed_until)
+                .is_some_and(|until| until > to_ms(now));
+        let told = previous.and_then(|previous| previous.notified_status.as_deref());
+        let notified_status = if snoozed {
+            told
+        } else {
+            Some(job.status.as_str())
+        };
         sqlx::query(
             r#"
             INSERT INTO jobs
-                (source_id, job_id, name, url, icon, status, started, finished, refs, snoozed_status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                (source_id, job_id, name, url, icon, status, started, finished, refs, snoozed_status,
+                 notified_status)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
             ON CONFLICT (source_id, job_id) DO UPDATE SET
                 name = excluded.name,
                 url = excluded.url,
@@ -142,7 +169,8 @@ pub async fn replace_jobs(
                 started = excluded.started,
                 finished = excluded.finished,
                 refs = excluded.refs,
-                snoozed_status = excluded.snoozed_status
+                snoozed_status = excluded.snoozed_status,
+                notified_status = excluded.notified_status
             "#,
         )
         .bind(source_id)
@@ -155,8 +183,17 @@ pub async fn replace_jobs(
         .bind(finished)
         .bind(serde_json::to_string(&job.references).expect("references serialize"))
         .bind(snoozed_status)
+        .bind(notified_status)
         .execute(&mut *tx)
         .await?;
+        let hidden = previous.is_some_and(|previous| previous.hidden);
+        if notify && !quiet && !hidden && notified_status != told {
+            let happened = Happened::JobStatus {
+                source_id,
+                job_id: &job.id,
+            };
+            notifications::log(&mut tx, happened, now).await?;
+        }
     }
     tx.commit().await
 }
@@ -196,10 +233,10 @@ pub async fn snooze(
     Ok(())
 }
 
-/// Ends a job's snooze.
+/// Ends a job's snooze. The user did it, so they've seen its status.
 pub async fn unsnooze(pool: &SqlitePool, source_id: &str, job_id: &str) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE jobs SET snoozed_until = NULL, snoozed_status = NULL
+        "UPDATE jobs SET snoozed_until = NULL, snoozed_status = NULL, notified_status = status
          WHERE source_id = ?1 AND job_id = ?2",
     )
     .bind(source_id)
@@ -357,6 +394,7 @@ mod tests {
                 job("given", JobStatus::Failed, Some(2)),
                 job("seen-finished", JobStatus::Complete, None),
             ],
+            false,
             time(3),
         )
         .await
@@ -374,6 +412,7 @@ mod tests {
                 job("given", JobStatus::Failed, None),
                 job("seen-finished", JobStatus::Complete, None),
             ],
+            false,
             time(5),
         )
         .await
@@ -388,6 +427,7 @@ mod tests {
             &pool,
             "s",
             &[job("running", JobStatus::Complete, None)],
+            false,
             time(7),
         )
         .await
@@ -407,6 +447,7 @@ mod tests {
                 job("recent", JobStatus::Complete, Some(10)),
                 job("old", JobStatus::Complete, Some(1)),
             ],
+            false,
             time(12),
         )
         .await
@@ -434,7 +475,7 @@ mod tests {
         let fetch = |status| {
             let pool = pool.clone();
             async move {
-                replace_jobs(&pool, "s", &[job("j", status, None)], time(1))
+                replace_jobs(&pool, "s", &[job("j", status, None)], false, time(1))
                     .await
                     .unwrap()
             }

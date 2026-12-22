@@ -3,6 +3,7 @@ import type {
   Account,
   AccountProvider,
   AgendaEvent,
+  ClaimedNotification,
   Context,
   Group,
   HiddenEvent,
@@ -15,6 +16,7 @@ import type {
   SourceType,
 } from "./api.ts";
 import { onlyKind, toggleKind, visibleGroups } from "./kinds.ts";
+import * as notifications from "./notifications.ts";
 import { type Route, contextSettings } from "./route.ts";
 import {
   sourcesLeftOutResults,
@@ -167,6 +169,10 @@ export interface StoreOptions {
   connect?: (url: string) => EventSourceLike;
   /** Reloads the page, to pick up a new build of the frontend. */
   reload?: () => void;
+  /** Whether notifications can be shown, and showing them. */
+  notifications?: Pick<typeof notifications, "permission" | "show">;
+  /** Shows a context's items, for a notification that was clicked. */
+  openContext?: (context: string) => void;
 }
 
 /**
@@ -196,6 +202,8 @@ export class Store extends EventTarget {
 
   private connect: (url: string) => EventSourceLike;
   private reload: () => void;
+  private notifications: Pick<typeof notifications, "permission" | "show">;
+  private openContext: (context: string) => void;
   private events: EventSourceLike | null = null;
   /** The delay before opening the event stream again if it closes. */
   private eventsDelay = FIRST_RETRY_MS;
@@ -216,6 +224,7 @@ export class Store extends EventTarget {
   private itemsReload = new Reload(() => this.fetchItems());
   private sourcesReload = new Reload(() => this.fetchSources());
   private settingsReload = new Reload(() => this.fetchSettings());
+  private notificationsClaim = new Reload(() => this.claimAndShow());
   /** Each context's preference changes still being saved, by count. Until
    * they're all saved this tab's preferences are shown, not the server's. */
   private preferencesSaving = new Map<string, number>();
@@ -236,6 +245,10 @@ export class Store extends EventTarget {
     super();
     this.connect = options.connect ?? ((url) => new EventSource(url));
     this.reload = options.reload ?? (() => window.location.reload());
+    this.notifications = options.notifications ?? notifications;
+    this.openContext =
+      options.openContext ??
+      ((context) => this.navigate({ view: "items", context }));
   }
 
   private update(changes: Partial<State>) {
@@ -333,6 +346,8 @@ export class Store extends EventTarget {
         this.catchUp();
       }
       this.eventsOpened = true;
+      // Some may have been waiting since before.
+      this.claimNotifications();
     };
     events.onerror = () => {
       // While the browser is reconnecting by itself the stream is
@@ -892,6 +907,11 @@ export class Store extends EventTarget {
     }
     if (event.type == "missed-events") {
       this.catchUp();
+      this.claimNotifications();
+      return;
+    }
+    if (event.type == "notifications-waiting") {
+      this.claimNotifications();
       return;
     }
     // Groups can have items in any context's sources.
@@ -903,6 +923,27 @@ export class Store extends EventTarget {
     if (this.contextSources().some((s) => s.id == event.source_id)) {
       this.loadItems();
     }
+  }
+
+  /** Claims and shows the notifications waiting, one claim at a time, if
+   * this browser is allowed to show them. */
+  claimNotifications(): Promise<void> {
+    return this.notificationsClaim.run();
+  }
+
+  private async claimAndShow() {
+    // Claiming takes them from every other tab, so only to show them.
+    if (this.notifications.permission() != "granted") {
+      return;
+    }
+    let claimed: ClaimedNotification[];
+    try {
+      claimed = await api.claimNotifications();
+    } catch {
+      // The server says again that they're waiting.
+      return;
+    }
+    this.notifications.show(claimed, this.openContext);
   }
 
   /** Reloads the page if the server has a new build of the frontend, unless

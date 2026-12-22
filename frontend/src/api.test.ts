@@ -47,6 +47,7 @@ describe("settings api", () => {
       name: "PRs",
       contexts: ["work"],
       config: { query: "is:pr" },
+      notify: true,
     };
     let calls = mockFetch({ "GET /api/source-types": [] });
     expect(await api.getSourceTypes()).toEqual([]);
@@ -60,10 +61,22 @@ describe("settings api", () => {
       "DELETE /api/sources/abc",
     ]);
     expect(calls[1].body).toEqual(settings);
+    expect(calls[2].body).toEqual(settings);
   });
 });
 
 describe("api", () => {
+  it("claims notifications", async () => {
+    let claimed = [
+      { title: "A", body: "b", url: null, context: "work", tag: "t" },
+    ];
+    let calls = mockFetch({ "POST /api/notifications/claim": claimed });
+    expect(await api.claimNotifications()).toEqual(claimed);
+    expect(calls).toEqual([
+      { method: "POST", url: "/api/notifications/claim", body: undefined },
+    ]);
+  });
+
   it("fetches groups of items for a context", async () => {
     let groups = [makeGroup()];
     let calls = mockFetch({ "GET /api/contexts/work/items": groups });

@@ -108,6 +108,7 @@ export function makeSource(fields: Partial<Source> = {}): Source {
     contexts: ["work"],
     config: {},
     default_due: null,
+    notify: false,
     status: {
       last_attempt: null,
       last_success: null,

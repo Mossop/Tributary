@@ -527,6 +527,7 @@ async fn unbuildable_sources_report_an_error() {
             contexts: vec!["default".to_string()],
             config: json!({}),
             default_due: None,
+            notify: false,
         },
     )
     .await

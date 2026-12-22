@@ -99,6 +99,7 @@ describe("initialValues", () => {
       dueDays: "",
       businessDays: false,
       dueFrom: "",
+      notify: false,
     });
     expect(initialValues(null, null).contexts).toEqual([]);
   });
@@ -116,6 +117,7 @@ describe("initialValues", () => {
       dueDays: "",
       businessDays: false,
       dueFrom: "",
+      notify: false,
     });
   });
 });
@@ -128,7 +130,18 @@ describe("sourceSettings", () => {
     dueDays: "",
     businessDays: false,
     dueFrom: "",
+    notify: false,
   };
+
+  it("keeps whether the source notifies", () => {
+    for (let notify of [true, false]) {
+      let kept = initialValues(makeSource({ notify }), null);
+      expect(sourceSettings(github, kept, false).notify).toBe(notify);
+      expect(
+        sourceSettings({ ...github, events_only: true }, kept, false).notify,
+      ).toBe(notify);
+    }
+  });
 
   it("builds settings for a new source", () => {
     expect(sourceSettings(github, values, true)).toEqual({
@@ -137,6 +150,7 @@ describe("sourceSettings", () => {
       contexts: ["work"],
       config: { query: "is:pr" },
       default_due: null,
+      notify: false,
     });
   });
 
@@ -300,6 +314,7 @@ describe("accounts", () => {
       dueDays: "",
       businessDays: false,
       dueFrom: "",
+      notify: false,
     };
     expect(sourceSettings(tasks, values, true).config).toEqual({
       account: "a",

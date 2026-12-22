@@ -17,7 +17,7 @@
 //! Each group item is described by its source's [`SourceItem::context`],
 //! saying why it needs the user. Text is written one request at a time in
 //! the background, after any event (a fetch, a join) other than those the
-//! last pass sent itself, so it never holds up storing items: each pass
+//! last pass sent itself and notifications waiting, so it never holds up storing items: each pass
 //! asks for every item's and group's text, which is quick for those already
 //! written, and stores what changed. A request that fails is skipped, to be
 //! tried again next pass; only failing to reach the model's server (when
@@ -203,6 +203,8 @@ pub fn spawn(config: SummariesConfig, pool: SqlitePool, events: &Events) -> Abor
             let mut own = summarizer.sent.swap(0, Ordering::Relaxed);
             loop {
                 match rx.recv().await {
+                    // Nothing to write about.
+                    Ok(Event::NotificationsWaiting) => {}
                     Ok(_) if own > 0 => own -= 1,
                     Ok(_) | Err(RecvError::Lagged(_)) => break,
                     Err(RecvError::Closed) => return,

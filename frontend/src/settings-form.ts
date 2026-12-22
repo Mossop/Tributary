@@ -34,6 +34,7 @@ export interface SourceFormValues {
   /** Days for the default due date, as entered. */
   dueDays: string;
   businessDays: boolean;
+  notify: boolean;
 }
 
 /** Initial form values for a new source, or for editing an existing one. */
@@ -49,6 +50,7 @@ export function initialValues(
       dueDays: "",
       businessDays: false,
       dueFrom: "",
+      notify: false,
     };
   }
   let fields: Record<string, string | boolean> = {};
@@ -63,6 +65,7 @@ export function initialValues(
     dueDays: source.default_due ? String(source.default_due.days) : "",
     businessDays: source.default_due?.business_days ?? false,
     dueFrom: source.default_due?.from ?? "",
+    notify: source.notify,
   };
 }
 
@@ -97,6 +100,7 @@ export function sourceSettings(
     name: values.name.trim(),
     contexts: values.contexts,
     config,
+    notify: values.notify,
   };
   if (creating) {
     settings.type = type.id;

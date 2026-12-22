@@ -242,6 +242,24 @@ impl Source for TestSource {
         ended.unwrap_or(Ok(false)).map_err(SourceError::Message)
     }
 
+    /// Adds an item with the title as its id, last changed on 1 January.
+    async fn create(
+        &self,
+        title: &str,
+        _description: Option<&str>,
+        due: Option<NaiveDate>,
+        scheduled: Option<NaiveDate>,
+    ) -> Result<String, SourceError> {
+        if let Ok(items) = &mut *self.result.lock().unwrap() {
+            items.push(SourceItem {
+                due,
+                scheduled,
+                ..item(title, 1, None)
+            });
+        }
+        Ok(title.to_string())
+    }
+
     async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
         self.set_date(item_id, due, |item| &mut item.due)
     }
@@ -302,9 +320,9 @@ pub fn item_with_action(id: &str, modified: u32) -> SourceItem {
 
 type TestSources = Arc<Mutex<HashMap<String, Arc<TestSource>>>>;
 
-/// A source type (`test`, `test-events` for an unlisted events-only one, or
-/// `test-dates` for an unlisted one that can edit due and scheduled dates) whose
-/// config is `{ "key": "<name>" }`. Each key gets its own [`TestSource`],
+/// A source type (`test`, `test-events` for an unlisted events-only one,
+/// `test-dates` for an unlisted one that can edit due and scheduled dates, or
+/// `test-create` for an unlisted one that can create items) whose config is `{ "key": "<name>" }`. Each key gets its own [`TestSource`],
 /// shared between builds (and both types) so tests can control it.
 fn test_source_type(id: &str, name: &str, sources: TestSources) -> SourceType {
     SourceType::new(
@@ -384,6 +402,11 @@ async fn start_with_sources(
     registry.register(
         test_source_type("test-dates", "Test dates", test_sources.clone())
             .with_capabilities(Capabilities::EDIT_DUE | Capabilities::EDIT_SCHEDULED)
+            .unlisted(),
+    );
+    registry.register(
+        test_source_type("test-create", "Test create", test_sources.clone())
+            .with_capabilities(Capabilities::CREATE)
             .unlisted(),
     );
 

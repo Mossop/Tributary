@@ -12,6 +12,7 @@ use crate::accounts;
 use crate::db::{self, SourceStatus};
 use crate::due::{self, DefaultDue};
 use crate::events::Event;
+use crate::notifications;
 use crate::settings::{self, Context, Section, SourceRecord};
 use crate::sources::{Capabilities, Field, FieldKind, FieldOption, ItemKind, SourceType};
 
@@ -147,6 +148,7 @@ pub async fn delete_context(
         )));
     }
     settings_changed(&ws);
+    notifications::announce(&ws.pool, &ws.events).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -230,6 +232,8 @@ pub struct SourceInfo {
     /// Type specific settings.
     config: Map<String, Value>,
     default_due: Option<DefaultDue>,
+    /// Whether it notifies the user of what it brings.
+    notify: bool,
     status: SourceStatus,
     /// What the source can do, e.g. `edit_due`.
     capabilities: Capabilities,
@@ -249,6 +253,7 @@ fn source_info(ws: &Workspace, record: SourceRecord, status: SourceStatus) -> So
         contexts: record.contexts,
         config,
         default_due: record.default_due,
+        notify: record.notify,
         status,
     }
 }
@@ -289,6 +294,9 @@ pub struct SourceBody {
     /// Absent or null for none.
     #[serde(default)]
     default_due: Option<DefaultDue>,
+    /// Whether to notify the user of what it brings.
+    #[serde(default)]
+    notify: bool,
 }
 
 /// Highest number of days a default due date can be.
@@ -385,6 +393,7 @@ async fn record_from(
         contexts,
         config,
         default_due: body.default_due,
+        notify: body.notify,
     })
 }
 
@@ -392,6 +401,8 @@ async fn save_and_run(ws: &Workspace, record: SourceRecord) -> ApiResult<SourceI
     settings::save_source(&ws.pool, &record).await?;
     ws.run(&record).await;
     settings_changed(ws);
+    // Regrouping can wake groups, here and on deleting.
+    notifications::announce(&ws.pool, &ws.events).await;
     load_source_info(ws, &record.id).await
 }
 
@@ -445,5 +456,6 @@ pub async fn delete_source(
     ws.stop(&id);
     settings::delete_source(&ws.pool, &id).await?;
     settings_changed(&ws);
+    notifications::announce(&ws.pool, &ws.events).await;
     Ok(StatusCode::NO_CONTENT)
 }

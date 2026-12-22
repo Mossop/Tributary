@@ -51,6 +51,16 @@ source contract and how the tests are set up.
   account.
 - The jobs API's mutations send `SourceUpdated` for the job's source,
   deliberately with no event of their own.
+- Notifications wait in a log that tabs claim, rather than being sent over
+  the event stream, as the server can't tell a sleeping tab's open stream
+  from one that will show them, and each should be shown once.
+- `notifications::log` is the seam for Web Push replacing that delivery
+  later: keep what detects something from knowing how it's delivered.
+- Timed snoozes that ran out are cleared by `notifications::sweep`, not just
+  ignored, so each is announced once, across restarts too.
+- Whether a job in progress hides an item is only checked when its
+  notification is claimed, not when it's logged: jobs and items of several
+  sources arrive in any order.
 - Sources take a configurable API base URL so tests can intercept their
   HTTP with wiremock. Those URLs aren't settings fields.
 - Don't use wiremock's scoped mocks (`mount_as_scoped`): in 0.6.5,

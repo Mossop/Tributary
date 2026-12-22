@@ -1,5 +1,5 @@
-//! Items, their groups' state, the agenda's events, jobs, refreshing and
-//! change events.
+//! Items, their groups' state, the agenda's events, jobs, notifications,
+//! refreshing and change events.
 
 use std::convert::Infallible;
 
@@ -20,6 +20,7 @@ use crate::db::{self, Filter, Group};
 use crate::events::Event;
 use crate::groups;
 use crate::jobs::{self, Job, Snooze};
+use crate::notifications::{self, Notification};
 use crate::settings;
 use crate::sources::{Capabilities, EventResponse};
 use crate::{RunningSource, Workspace};
@@ -172,7 +173,10 @@ pub async fn join_groups(
     }
     info!(group, dropped = body.group, "user joined two groups");
     match db::join_groups(&ws.pool, group, body.group, Utc::now()).await? {
-        Some(true) => Ok(state_changed(&ws, group)),
+        Some(true) => {
+            notifications::announce(&ws.pool, &ws.events).await;
+            Ok(state_changed(&ws, group))
+        }
         Some(false) => Err(ApiError::BadRequest(
             "groups in different contexts can't be joined".to_string(),
         )),
@@ -199,6 +203,7 @@ pub async fn remove_from_group(
     let group = db::remove_from_group(&ws.pool, &context, &source, &item, Utc::now())
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("unknown item `{item}`")))?;
+    notifications::announce(&ws.pool, &ws.events).await;
     Ok(state_changed(&ws, group))
 }
 
@@ -502,11 +507,12 @@ pub async fn create_item(
     let running = ws
         .running(&source)
         .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
-    running
+    let id = running
         .source
         .create(title, description, body.due, body.scheduled)
         .await
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    running.handle.created(id);
     running.handle.refresh().await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -686,6 +692,12 @@ pub async fn hide_job(
     find_job(&ws, &source, &job).await?;
     jobs::hide(&ws.pool, &source, &job).await?;
     Ok(job_changed(&ws, source))
+}
+
+/// Takes the notifications waiting to be shown, which no other request then
+/// gets.
+pub async fn claim_notifications(State(ws): State<AppState>) -> ApiResult<Json<Vec<Notification>>> {
+    Ok(Json(notifications::claim(&ws.pool, Utc::now()).await?))
 }
 
 pub async fn activity(State(ws): State<AppState>) -> StatusCode {

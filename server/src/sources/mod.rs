@@ -687,13 +687,15 @@ pub trait Source: Send + Sync {
     /// Creates an item titled `title`, described by `description`, due on
     /// `due` and scheduled for `scheduled` if given. Only called for types
     /// with [`Capabilities::CREATE`]. The source is refreshed afterwards.
+    /// Returns the item's id, the same as [`Source::fetch`] gives it, so the
+    /// user isn't notified of their own item.
     async fn create(
         &self,
         _title: &str,
         _description: Option<&str>,
         _due: Option<NaiveDate>,
         _scheduled: Option<NaiveDate>,
-    ) -> Result<(), SourceError> {
+    ) -> Result<String, SourceError> {
         Err(SourceError::Message(
             "this source can't create items".to_string(),
         ))

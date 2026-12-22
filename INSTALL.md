@@ -356,7 +356,8 @@ connecting failed). Changing a source's account clears a choice the new
 account doesn't have, such as a calendar or task list, so another must be
 chosen before saving. Every source
 has a name, one or more contexts and, optionally, a
-[default due date](#default-due-dates). A source that fails to update,
+[default due date](#default-due-dates) and
+[notifications](#notifications). A source that fails to update,
 whether fetching fails, its service doesn't answer in time (a request
 gets a minute, and fetching as a whole five), what it fetched couldn't
 be stored or Tributary hit an internal error, shows its error on its entry and keeps the items it had, trying again at its next poll. Each
@@ -971,6 +972,56 @@ reply made just before you snoozed that hadn't been fetched yet counts
 too. It also comes back if nothing left in the group can say (the review
 was finished or removed). It replaces a snooze until a time or forever,
 and they replace it.
+
+### Notifications
+
+A source can show desktop notifications, off unless you tick
+Notifications in its settings. (Calendars don't have it, as their events
+don't notify.) You're notified of:
+
+- A new item: one the source didn't return before. An item in several
+  contexts notifies once.
+- A group back from a snooze: its time ran out, the author replied (or
+  nothing left in the group can say) or a new item joined it. One of its
+  items being from a source with notifications on is enough. When a new item
+  brings a group back and notifies itself, the group doesn't as well.
+- A job appearing, whatever its status, and each change of its status.
+
+You're not notified of:
+
+- What a source's first successful update after it's added or its settings
+  are saved (its contexts included) brings, as that's mostly not news.
+  Restarting Tributary isn't saving: what arrived while it was down does
+  notify.
+- Items you create from the dashboard.
+- Groups and jobs you unsnooze yourself.
+- Jobs you hid.
+- Snoozed jobs, until their snooze ends, and then only if their status isn't
+  the one you were last told about.
+
+Items hidden by a context's kind buttons notify all the same.
+
+Notifications are shown by a dashboard open in a browser tab, in a browser
+you've allowed to show them; browsers only offer that for a dashboard on
+`https` or `localhost`. Whichever tab asks first shows them, so each is shown
+once across all your browsers and devices.
+
+Ticking Notifications asks for the browser you're using to be allowed to
+show them. In another browser, Settings shows a line saying it hasn't been
+allowed while any source has notifications on, with an Allow button. If you
+refused, allow notifications for the dashboard in the browser's own site
+settings. A source can have notifications on whatever this browser allows,
+for others to show them.
+
+With no allowed browser showing the dashboard they wait for one, for up to
+7 days. Anything no longer worth showing by then is dropped: what's gone, items snoozed or left out of the list by a
+[job in progress](#jobs), and hidden or snoozed jobs. A job that changed several
+times is shown once, as it is now. Clicking a notification opens the item or
+job in a new tab, or for a group of several items shows its context on the
+dashboard.
+
+A snooze running out is noticed within 30 seconds, so its notification can
+be that late.
 
 ### Refreshing
 

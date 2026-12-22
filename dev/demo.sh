@@ -3,7 +3,8 @@
 # context holding one stub source of the items in demo-items.jq, two of
 # the calendar events in demo-events.jq (one of them hidden) and one,
 # "Try", of the jobs in demo-jobs.jq, once the server is up. A second context, "Planning", shares
-# the items' source with "Demo", with none of the state set below. Run from the repository root against
+# the items' source with "Demo", with none of the state set below. The items'
+# source notifies, to try with a short snooze. Run from the repository root against
 # a fresh database, as `mise run demo` does.
 set -euo pipefail
 
@@ -30,7 +31,7 @@ fi
 request POST /contexts '{"id": "demo", "name": "Demo", "icon": null}' >/dev/null
 request POST /contexts '{"id": "planning", "name": "Planning", "icon": null}' >/dev/null
 jq -n --slurpfile items <(jq -n -f dev/demo-items.jq) \
-  '{type: "stub", name: "Demo", contexts: ["demo", "planning"], config: {items: $items[0]}}' |
+  '{type: "stub", name: "Demo", contexts: ["demo", "planning"], config: {items: $items[0]}, notify: true}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # Two stub calendars of the events in demo-events.jq, for the agenda.

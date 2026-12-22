@@ -22,6 +22,12 @@ the tests are set up.
   open (`toggleTriggerTooltip`), as it would otherwise show again beside
   the menu and take its Escape. `tooltips.ts` has the show delays.
 - Ask before an action with `confirm-dialog`, not `window.confirm`.
+- Only claim notifications where they can be shown (permission is
+  "granted"): claiming deletes them on the server, so no other tab or
+  browser would show them.
+- The server turns a source's `notify` off when it's saved without it, so
+  everything that saves a source sends it, even for a type whose form
+  doesn't show it.
 - Icons from the server are `symbol:<name>` for a Material Symbol, else a
   URL (`parseIcon`). An `<img>` for one has `referrerpolicy="no-referrer"`:
   the URL can be any site's (a web link's favicon), which shouldn't learn
@@ -42,6 +48,11 @@ the tests are set up.
   link's `::after` covering the box where the whole box should open it.
 - Disabled buttons get no mouse events, so a tooltip saying why one is
   disabled goes on a wrapper around it.
+- Vite's proxy holds back the event stream's headers until its first byte,
+  so in development `onopen` can be 15 seconds late (the server's
+  keep-alive), and with it claiming the notifications waiting.
+- Playwright's default headless Chromium always says notifications are
+  denied: launch it with `channel: "chromium"` to try them.
 - `expand_more` isn't in the installed Material Symbols; `chevron_right`
   is rotated instead.
 

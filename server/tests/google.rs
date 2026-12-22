@@ -1500,9 +1500,20 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
     mock_refresh(&google).await;
     mock_lists(&google).await;
     mock_tasks(&google).await;
+    // Created in the default list by the id it's listed with, which items'
+    // ids have.
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/users/@me/lists/@default"))
+        .and(header("authorization", "Bearer access-token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "inbox", "title": "My Tasks" })),
+        )
+        .expect(1)
+        .mount(&google)
+        .await;
     mock_insert_task(
         &google,
-        "@default",
+        "inbox",
         json!({
             "title": "New task",
             "deadline": { "date": { "year": 2026, "month": 3, "day": 4 } },
@@ -1521,6 +1532,75 @@ async fn creates_tasks_with_deadlines_in_the_default_list() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn tasks_created_in_the_default_list_dont_notify() {
+    let google = MockServer::start().await;
+    let app = google_app(&google).await;
+    let account = connect(&app, &google).await;
+    mock_refresh(&google).await;
+    mock_lists(&google).await;
+    let tasks = |tasks: Value| ResponseTemplate::new(200).set_body_json(json!({ "items": tasks }));
+    let inbox = Answer::new(tasks(json!([])));
+    for (list, answer) in [
+        ("inbox", inbox.clone()),
+        ("shop", Answer::new(tasks(json!([])))),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/tasks/v1/lists/{list}/tasks")))
+            .respond_with(answer)
+            .mount(&google)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/tasks/v1/users/@me/lists/@default"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "id": "inbox", "title": "My Tasks" })),
+        )
+        .mount(&google)
+        .await;
+    mock_insert_task(&google, "inbox", json!({ "title": "Mine" })).await;
+    let (status, source) = app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "google-tasks",
+                "name": "Tasks",
+                "contexts": ["default"],
+                "config": { "account": account, "list": "*" },
+                "notify": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{source}");
+    app.refresh("default").await;
+
+    // The one created here, and one added elsewhere meanwhile.
+    inbox.set(tasks(json!([
+        task("dDQ", "Mine", "2026-01-02T00:00:00Z"),
+        task("t9", "Added elsewhere", "2026-01-02T00:00:00Z"),
+    ])));
+    let source = source["id"].as_str().unwrap();
+    let (status, body) = app
+        .request(
+            Method::POST,
+            &format!("/api/sources/{source}/items"),
+            Some(json!({ "title": "Mine" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, notifications) = app
+        .request(Method::POST, "/api/notifications/claim", None)
+        .await;
+    let titles: Vec<&str> = notifications
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Added elsewhere"]);
 }
 
 #[tokio::test]

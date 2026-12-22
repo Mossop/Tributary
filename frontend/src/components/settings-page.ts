@@ -20,6 +20,7 @@ import type {
   SourceType,
 } from "../api.ts";
 import { parseIcon } from "../icons.ts";
+import { permission, requestPermission } from "../notifications.ts";
 import { CONTROL_TOOLTIP_DELAY } from "../tooltips.ts";
 import {
   type SourceFormValues,
@@ -324,6 +325,10 @@ export class SettingsPage extends LitElement {
 
     .callout-message span {
       flex: 1;
+    }
+
+    .notifications {
+      margin-bottom: var(--wa-space-m);
     }
 
     .empty {
@@ -1062,6 +1067,46 @@ export class SettingsPage extends LitElement {
     </section>`;
   }
 
+  private async allowNotifications() {
+    await requestPermission();
+    this.onNotificationPermission();
+  }
+
+  /** The user answered whether this browser may show notifications: updates
+   * the line about it, and shows what was waiting if it now may. */
+  private onNotificationPermission = () => {
+    this.requestUpdate();
+    this.store.claimNotifications();
+  };
+
+  /** Says so when sources notify but this browser can't show it. */
+  private renderNotifications() {
+    let allowed = permission();
+    if (allowed == "granted" || !this.sources.some((s) => s.notify)) {
+      return nothing;
+    }
+    let message = {
+      default: "but this browser hasn't been allowed to show them.",
+      denied:
+        "but this browser is blocking them. Allow them for this site in the browser's settings.",
+      unsupported:
+        "but this browser can't show them here: they need https or localhost.",
+    }[allowed];
+    return html`<wa-callout class="notifications" variant="neutral">
+      <wa-icon slot="icon" name="notifications"></wa-icon>
+      <div class="callout-message">
+        <span>Notifications are on for some sources, ${message}</span>
+        ${
+          allowed == "default"
+            ? html`<wa-button size="small" @click=${this.allowNotifications}
+                >Allow</wa-button
+              >`
+            : nothing
+        }
+      </div>
+    </wa-callout>`;
+  }
+
   /** The red dot marking a tab where something needs fixing. */
   private renderDot(label: string) {
     return html`<span class="dot" role="img" aria-label=${label}></span>`;
@@ -1093,6 +1138,7 @@ export class SettingsPage extends LitElement {
 
   render() {
     return html`
+      ${this.renderNotifications()}
       <wa-tab-group active=${this.activeTab()} @wa-tab-show=${this.onTabShow}>
         ${this.contexts.map((context) => this.renderContextTab(context))}
         <wa-tab slot="nav" panel="accounts">
@@ -1111,7 +1157,9 @@ export class SettingsPage extends LitElement {
         ${this.renderPanel("accounts", () => this.renderAccounts())}
       </wa-tab-group>
       <context-dialog></context-dialog>
-      <source-dialog></source-dialog>
+      <source-dialog
+        @notification-permission=${this.onNotificationPermission}
+      ></source-dialog>
       <confirm-dialog></confirm-dialog>
       <token-account-dialog></token-account-dialog>
     `;

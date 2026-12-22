@@ -41,6 +41,8 @@ export interface Source {
   /** Type specific settings. */
   config: Record<string, unknown>;
   default_due: DefaultDue | null;
+  /** Whether it notifies the user of what it brings. */
+  notify: boolean;
   status: SourceStatus;
   /** What the source can do: `edit_due` if items' due dates are
    * changed and removed in the source rather than overridden, `create` if
@@ -140,6 +142,21 @@ export interface SourceSettings {
   contexts: string[];
   config: Record<string, unknown>;
   default_due?: DefaultDue | null;
+  /** Required, as the server turns it off when it's missing. */
+  notify: boolean;
+}
+
+/** A notification for this browser to show. Not called `Notification`, which
+ * is the browser's own. */
+export interface ClaimedNotification {
+  title: string;
+  body: string;
+  /** What clicking it opens; null to show the dashboard instead. */
+  url: string | null;
+  /** The context to show the dashboard at. */
+  context: string | null;
+  /** The same for every notification about the same thing. */
+  tag: string;
 }
 
 /** Something that can be done to an item from the dashboard. */
@@ -296,6 +313,8 @@ export type ServerEvent =
       hidden_kinds: ItemKind[];
       collapsed_sections: Section[];
     }
+  /** There are notifications to claim. Sent again while any are left. */
+  | { type: "notifications-waiting" }
   /** Sent by the server instead of events this client fell behind on. */
   | { type: "missed-events" };
 
@@ -635,6 +654,12 @@ export function updateSource(id: string, settings: SourceSettings) {
 
 export function deleteSource(id: string) {
   return request<void>("DELETE", sourcePath(id));
+}
+
+/** Takes every notification waiting to be shown. The server forgets them, so
+ * only call this to show them. */
+export function claimNotifications() {
+  return request<ClaimedNotification[]>("POST", "/api/notifications/claim");
 }
 
 /** Creates an item in a source with the `create` capability, resolving once

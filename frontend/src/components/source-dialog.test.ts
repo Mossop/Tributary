@@ -203,6 +203,7 @@ describe("source-dialog", () => {
       dueFrom: "",
       dueDays: "",
       businessDays: false,
+      notify: false,
     };
     dialog.show(tasks, null, [], [], null, async () => {}, null, {
       values,
@@ -322,16 +323,16 @@ describe("source-dialog", () => {
       [...select.querySelectorAll("wa-option")].map((o) => o.textContent),
     ).toEqual(["No", "Counted from request", "Counted from last change"]);
     expect(root.querySelector("wa-input[type='number']")).toBeNull();
-    expect(root.querySelector("wa-checkbox")).toBeNull();
+    let checkboxes = () =>
+      [...root.querySelectorAll("wa-checkbox")].map((c) => c.textContent);
+    expect(checkboxes()).toEqual(["Notifications"]);
 
     // Choosing a time asks for the days.
     select.value = "modified";
     select.dispatchEvent(new Event("change"));
     await dialog.updateComplete;
     expect(root.querySelector("wa-input[type='number']")).not.toBeNull();
-    expect(root.querySelector("wa-checkbox")?.textContent).toBe(
-      "Business days",
-    );
+    expect(checkboxes()).toEqual(["Business days", "Notifications"]);
 
     // And choosing No again hides them.
     select.value = "+none";
@@ -608,5 +609,118 @@ describe("source-dialog", () => {
     expect(
       root.querySelector("wa-select[label='Automatic due date']"),
     ).toBeNull();
+  });
+
+  describe("notifications", () => {
+    let requestPermission: ReturnType<typeof vi.fn>;
+
+    /** The browser's permission is `state`, and `answer` once asked. */
+    function allow(state: string, answer = state) {
+      let fake = {
+        permission: state,
+        requestPermission: vi.fn(async () => (fake.permission = answer)),
+      };
+      requestPermission = fake.requestPermission;
+      vi.stubGlobal("isSecureContext", true);
+      vi.stubGlobal("Notification", fake);
+    }
+
+    /** Edits a source with `notify`. */
+    async function edit(notify: boolean, type: Partial<SourceType> = {}) {
+      let dialog = document.createElement("source-dialog") as SourceDialog;
+      document.body.append(dialog);
+      let save = vi.fn<(settings: SourceSettings) => Promise<void>>(
+        async () => {},
+      );
+      dialog.show(
+        { ...tasks, fields: [], ...type },
+        makeSource({ notify }),
+        [],
+        [],
+        null,
+        save,
+      );
+      await dialog.updateComplete;
+      let root = dialog.shadowRoot!;
+      let checkbox = root.querySelector<HTMLInputElement>(
+        ".notify wa-checkbox",
+      )!;
+      return {
+        dialog,
+        checkbox,
+        note: () => root.querySelector(".note")?.textContent,
+        async tick(checked: boolean) {
+          checkbox.checked = checked;
+          checkbox.dispatchEvent(new Event("change"));
+          await dialog.updateComplete;
+        },
+        async saved() {
+          root
+            .querySelector<HTMLElement>("wa-button[variant='brand']")!
+            .click();
+          await vi.waitFor(() => expect(save).toHaveBeenCalled());
+          return save.mock.calls[0][0].notify;
+        },
+      };
+    }
+
+    it("shows and saves whether the source notifies", async () => {
+      allow("granted");
+      let on = await edit(true);
+      expect(on.checkbox.checked).toBe(true);
+      expect(on.note()).toBeUndefined();
+      expect(await on.saved()).toBe(true);
+
+      let off = await edit(false);
+      expect(off.checkbox.checked).toBe(false);
+      await off.tick(true);
+      expect(requestPermission).not.toHaveBeenCalled();
+      expect(await off.saved()).toBe(true);
+
+      let turnedOff = await edit(true);
+      await turnedOff.tick(false);
+      expect(await turnedOff.saved()).toBe(false);
+    });
+
+    it("asks for permission when ticked", async () => {
+      allow("default", "granted");
+      let { dialog, tick, note } = await edit(false);
+      let answered = vi.fn();
+      dialog.addEventListener("notification-permission", answered);
+      await tick(true);
+      await vi.waitFor(() => expect(answered).toHaveBeenCalledOnce());
+      expect(requestPermission).toHaveBeenCalledOnce();
+      expect(note()).toBeUndefined();
+    });
+
+    it("doesn't ask when unticked", async () => {
+      allow("default");
+      let { tick } = await edit(true);
+      await tick(false);
+      expect(requestPermission).not.toHaveBeenCalled();
+    });
+
+    it("notes that the browser blocks them, once turned on", async () => {
+      allow("default", "denied");
+      let { tick, note, saved } = await edit(false);
+      await tick(true);
+      await vi.waitFor(() => expect(note()).toContain("is blocking"));
+      // Other browsers may show them.
+      expect(await saved()).toBe(true);
+    });
+
+    it("notes that the browser can't show them", async () => {
+      allow("denied");
+      vi.stubGlobal("isSecureContext", false);
+      expect((await edit(false)).note()).toBeUndefined();
+      expect((await edit(true)).note()).toContain("https or localhost");
+    });
+
+    it("isn't offered for calendars, but is kept", async () => {
+      allow("granted");
+      let { checkbox, saved } = await edit(true, { events_only: true });
+      expect(checkbox).toBeNull();
+      expect(await saved()).toBe(true);
+    });
   });
 });

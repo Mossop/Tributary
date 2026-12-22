@@ -56,7 +56,9 @@ import "./settings-page.ts";
 
 @customElement("app-shell")
 export class AppShell extends LitElement {
-  store = new Store();
+  store = new Store({
+    openContext: (context) => this.go({ view: "items", context }),
+  });
   @state() private state: State = this.store.state;
   /** The group whose items the drawer shows, by id, so it's found again
    * when the items are reloaded. */

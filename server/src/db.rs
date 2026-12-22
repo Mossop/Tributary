@@ -11,6 +11,7 @@ use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use tracing::info;
 
 use crate::groups::{self, GroupState};
+use crate::notifications::{self, Happened, Quiet};
 use crate::sources::references::{Described, Reference};
 use crate::sources::{ItemKind, QuickAction, SourceItem, SummarizableString};
 
@@ -753,16 +754,22 @@ fn shown<'a>(
 /// Replaces all stored items for a source, groups them again with the
 /// other sources' of its contexts and records a successful fetch with its
 /// `warning`. `defaulted` holds the ids of items whose due date is the
-/// source's default.
+/// source's default. If the source notifies, items it didn't have before are
+/// logged to notify the user of, except as `quiet` says.
 pub async fn replace_items(
     pool: &SqlitePool,
     source_id: &str,
     items: &[SourceItem],
     defaulted: &HashSet<String>,
     warning: Option<&str>,
+    quiet: &Quiet,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let notify: bool = sqlx::query_scalar("SELECT notify FROM sources WHERE id = ?1")
+        .bind(source_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let before = group_dates(&mut tx).await?;
     let stored: Vec<StoredText> = sqlx::query_as(
         "SELECT item_id, due, scheduled, title, title_original, title_summarizable,
@@ -843,8 +850,22 @@ pub async fn replace_items(
         .bind(item.author_active.map(to_ms))
         .execute(&mut *tx)
         .await?;
+        if notify && !quiet.all && stored.is_none() && !quiet.items.contains(&item.id) {
+            let happened = Happened::NewItem {
+                source_id,
+                item_id: &item.id,
+            };
+            notifications::log(&mut tx, happened, now).await?;
+        }
     }
     groups::regroup(&mut tx, now).await?;
+    // After regrouping, which goes by it too.
+    if quiet.all {
+        sqlx::query("UPDATE sources SET notify_quiet = FALSE WHERE id = ?1")
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     // An item whose date changed counts towards its group's again, except
     // in a group the user said has no date, or when its new due date is the
     // source's default: that moves on its own, and is only a fallback.
@@ -1187,6 +1208,19 @@ mod tests {
 
     fn url(id: &str) -> String {
         format!("https://example.com/{id}")
+    }
+
+    /// Replaces a source's items with nothing to be quiet about.
+    async fn replace_items(
+        pool: &SqlitePool,
+        source_id: &str,
+        items: &[SourceItem],
+        defaulted: &HashSet<String>,
+        warning: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> sqlx::Result<()> {
+        let quiet = Quiet::default();
+        super::replace_items(pool, source_id, items, defaulted, warning, &quiet, now).await
     }
 
     /// Adds sources with these ids, which items must belong to.
@@ -4025,6 +4059,44 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(group, (5, true, true, Some("T".to_string())));
+    }
+
+    #[tokio::test]
+    async fn migration_counts_stored_jobs_as_notified() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(40, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO sources (id, type, name) VALUES ('a', 's', 'A')",
+            "INSERT INTO jobs (source_id, job_id, name, url, status, started, refs)
+             VALUES ('a', 'j', 'J', 'u', 'complete', 1, '[]'),
+                    ('a', 'k', 'K', 'v', 'in_progress', 1, '[]')",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run(&pool).await.unwrap();
+
+        let told: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT job_id, notified_status FROM jobs ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            told,
+            [
+                ("j".to_string(), Some("complete".to_string())),
+                ("k".to_string(), Some("in_progress".to_string()))
+            ]
+        );
+        let source: (bool, bool) = sqlx::query_as("SELECT notify, notify_quiet FROM sources")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(source, (false, true));
     }
 
     #[tokio::test]

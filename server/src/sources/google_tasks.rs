@@ -22,8 +22,9 @@ const COMPLETE: &str = "complete";
 const DELETE: &str = "delete";
 /// The `list` value meaning every list.
 pub const ALL_LISTS: &str = "*";
-/// The id the Tasks API accepts for the account's default list, which
-/// sources showing every list create tasks in.
+/// What the Tasks API accepts as the id of the account's default list, which
+/// sources showing every list create tasks in. It has an id of its own too,
+/// which it's listed with.
 const DEFAULT_LIST: &str = "@default";
 const TASKS_URL: &str = "https://tasks.google.com/";
 
@@ -129,6 +130,12 @@ struct Task {
     /// Present on tasks assigned from a Doc or a Chat space.
     #[serde(rename = "assignmentInfo", default)]
     assignment_info: Option<AssignmentInfo>,
+}
+
+/// What's needed of the task creating one returns.
+#[derive(Deserialize)]
+struct CreatedTask {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -337,6 +344,28 @@ impl TasksClient {
         self.get_all("/users/@me/lists", &[]).await
     }
 
+    /// The id the account's default list is listed with.
+    async fn default_list(&self) -> anyhow::Result<String> {
+        let response = self
+            .accounts
+            .send_google(&self.account, || {
+                self.http
+                    .get(format!("{}/users/@me/lists/{DEFAULT_LIST}", self.api_url))
+            })
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or_default();
+            let message = body["error"]["message"].as_str().unwrap_or_default();
+            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+        }
+        let list: TaskList = response
+            .json()
+            .await
+            .context("unexpected response from Google Tasks")?;
+        Ok(list.id)
+    }
+
     /// A task as the API gives it, whole, for [`Self::update`].
     async fn task(&self, list: &str, task: &str) -> anyhow::Result<Value> {
         let response = self
@@ -433,7 +462,7 @@ impl TasksClient {
     }
 
     /// Creates a task titled `title` in `list`, with `notes`, a `deadline`
-    /// and scheduled for `due` if given.
+    /// and scheduled for `due` if given. Returns its id.
     async fn insert(
         &self,
         list: &str,
@@ -441,7 +470,7 @@ impl TasksClient {
         notes: Option<&str>,
         deadline: Option<NaiveDate>,
         due: Option<NaiveDate>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<String> {
         let mut task = serde_json::json!({ "title": title });
         if let Some(notes) = notes {
             task["notes"] = notes.into();
@@ -466,7 +495,11 @@ impl TasksClient {
             let message = body["error"]["message"].as_str().unwrap_or_default();
             return Err(anyhow!("Google Tasks returned {status}: {message}"));
         }
-        Ok(())
+        let created: CreatedTask = response
+            .json()
+            .await
+            .context("unexpected response from Google Tasks")?;
+        Ok(created.id)
     }
 
     async fn tasks(&self, list: &str) -> anyhow::Result<Vec<Task>> {
@@ -589,21 +622,26 @@ impl GoogleTasksSource {
     }
 
     /// Creates a task in the source's list, or the default list when showing
-    /// every list.
+    /// every list. Returns its item's id.
     async fn create_task(
         &self,
         title: &str,
         notes: Option<&str>,
         deadline: Option<NaiveDate>,
         scheduled: Option<NaiveDate>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<String> {
         let client = &self.client;
         let list = if self.list == ALL_LISTS {
-            DEFAULT_LIST
+            // Items' ids have the id it's listed with. Asked first, so if
+            // that fails there's no task made.
+            client.default_list().await?
         } else {
-            &self.list
+            self.list.clone()
         };
-        client.insert(list, title, notes, deadline, scheduled).await
+        let task = client
+            .insert(&list, title, notes, deadline, scheduled)
+            .await?;
+        Ok(format!("{list}/{task}"))
     }
 
     async fn run_action(&self, item_id: &str, action: &str) -> anyhow::Result<()> {
@@ -684,7 +722,7 @@ impl Source for GoogleTasksSource {
         description: Option<&str>,
         due: Option<NaiveDate>,
         scheduled: Option<NaiveDate>,
-    ) -> Result<(), SourceError> {
+    ) -> Result<String, SourceError> {
         self.create_task(title, description, due, scheduled)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))

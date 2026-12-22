@@ -28,7 +28,7 @@
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -44,6 +44,7 @@ use crate::activity::Activity;
 use crate::drive::Drive;
 use crate::due::DefaultDue;
 use crate::events::{Event, Events};
+use crate::notifications::{self, Quiet};
 use crate::short_links::ShortLinks;
 use crate::sources::{Source, SourceEntry, SourceEvent, SourceItem, SourceJob};
 use crate::{agenda, db, jobs};
@@ -60,9 +61,18 @@ struct Request {
 pub struct SourceHandle {
     tx: mpsc::UnboundedSender<Request>,
     task: AbortHandle,
+    /// Ids of items created from the dashboard that haven't been stored yet.
+    created: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SourceHandle {
+    /// Says an item was created from the dashboard, so the fetch that brings
+    /// it doesn't notify the user of it. Call it before asking for that
+    /// fetch.
+    pub fn created(&self, item_id: String) {
+        self.created.lock().unwrap().insert(item_id);
+    }
+
     /// Stops the task at once, abandoning a fetch in progress (and so
     /// storing nothing more). Requests waiting for a fetch return.
     pub fn stop(&self) {
@@ -135,7 +145,9 @@ pub fn spawn(
     short_links: Arc<ShortLinks>,
 ) -> SourceHandle {
     let (tx, mut rx) = mpsc::unbounded_channel::<Request>();
+    let created = Arc::new(Mutex::new(HashSet::new()));
 
+    let task_created = created.clone();
     let task = tokio::spawn(async move {
         let id = schedule.source_id.as_str();
         let stale_after = schedule.interval / 2;
@@ -227,7 +239,7 @@ pub fn spawn(
                                     source_id: id.to_string(),
                                 });
                             }
-                        } else if store(id, &fetched, &pool, &events).await {
+                        } else if store(id, &fetched, &task_created, &pool, &events).await {
                             stored = Some(fetched);
                         } else {
                             // Try again next time.
@@ -321,6 +333,7 @@ pub fn spawn(
     SourceHandle {
         tx,
         task: task.abort_handle(),
+        created,
     }
 }
 
@@ -390,8 +403,15 @@ type Fetched = (
 );
 
 /// Stores a successful fetch's results and announces them, returning
-/// whether they were stored.
-async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) -> bool {
+/// whether they were stored. `created` holds the ids of items created from
+/// the dashboard, which are forgotten once stored.
+async fn store(
+    id: &str,
+    fetched: &Fetched,
+    created: &Mutex<HashSet<String>>,
+    pool: &SqlitePool,
+    events: &Events,
+) -> bool {
     let (items, agenda_events, fetched_jobs, defaulted, warning) = fetched;
     debug!(
         source = id,
@@ -401,14 +421,24 @@ async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) 
         "fetched"
     );
     let now = Utc::now();
-    let stored = match agenda::replace_events(pool, id, agenda_events).await {
-        Ok(()) => jobs::replace_jobs(pool, id, fetched_jobs, now).await,
-        Err(error) => Err(error),
-    };
-    let stored = match stored {
-        Ok(()) => db::replace_items(pool, id, items, defaulted, warning.as_deref(), now).await,
-        Err(error) => Err(error),
-    };
+    let stored = async {
+        // Read once, so it's the same for the jobs and the items, and a save
+        // meanwhile keeps its own quiet for the next store.
+        let quiet = Quiet {
+            all: notifications::is_quiet(pool, id).await?,
+            items: created.lock().unwrap().clone(),
+        };
+        agenda::replace_events(pool, id, agenda_events).await?;
+        jobs::replace_jobs(pool, id, fetched_jobs, quiet.all, now).await?;
+        db::replace_items(pool, id, items, defaulted, warning.as_deref(), &quiet, now).await
+    }
+    .await;
+    if stored.is_ok() {
+        let mut created = created.lock().unwrap();
+        for item in items {
+            created.remove(&item.id);
+        }
+    }
     if let Err(error) = &stored {
         warn!(source = id, %error, "failed to store fetch result");
         let message = format!("Couldn't store the fetched results: {error}");
@@ -419,5 +449,6 @@ async fn store(id: &str, fetched: &Fetched, pool: &SqlitePool, events: &Events) 
     let _ = events.send(Event::SourceUpdated {
         source_id: id.to_string(),
     });
+    notifications::announce(pool, events).await;
     stored.is_ok()
 }
