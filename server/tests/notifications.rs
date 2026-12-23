@@ -122,6 +122,7 @@ fn job(id: &str, status: JobStatus) -> SourceJob {
         status,
         started: time(1),
         finished: None,
+        keep_finished: None,
         references: vec![bugzilla(1)],
     }
 }

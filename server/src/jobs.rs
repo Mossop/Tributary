@@ -3,7 +3,9 @@
 //!
 //! Each successful fetch updates its source's jobs, keeping the user's state,
 //! and deletes those it no longer returns, state and all; a failed one keeps
-//! them. Jobs aren't items: they aren't grouped and have no dates. While a
+//! them. Finished jobs whose [`keep_finished`](SourceJob::keep_finished) has
+//! passed are deleted too, at the first successful fetch after, though the
+//! source still returns them. Jobs aren't items: they aren't grouped and have no dates. While a
 //! job is in progress and not hidden, the items referring to what it refers
 //! to are left out of the dashboard's list (see [`suppressing_references`]).
 
@@ -76,13 +78,28 @@ struct StoredJob {
     notified_status: Option<String>,
 }
 
+/// The latest time a job can have finished at to be deleted at `now` for its
+/// [`keep_finished`](SourceJob::keep_finished) having passed. None if it's in
+/// progress or kept for as long as it's returned.
+fn expired_by(job: &SourceJob, now: DateTime<Utc>) -> Option<i64> {
+    match job.status {
+        JobStatus::InProgress => None,
+        _ => job.keep_finished.map(|keep| to_ms(now - keep)),
+    }
+}
+
 /// Stores a fetch's jobs for a source: updating those already stored,
 /// keeping the user's state for them, and deleting those not fetched.
 ///
 /// A job's stored `finished` is none while it's in progress, else the
 /// source's if it gave one, else what was stored, else `now` if it was
 /// stored in progress (it was seen finishing), else (first seen finished) its
-/// start. A snooze until the status changes ends when the status differs
+/// start. A job kept for a limited time after that
+/// ([`keep_finished`](SourceJob::keep_finished)) that has passed is treated
+/// as if it wasn't fetched. A source that still returns it doesn't bring it
+/// back: it's then first seen finished, and its start is longer ago still.
+///
+/// A snooze until the status changes ends when the status differs
 /// from the one it was snoozed in.
 ///
 /// If the source notifies, and unless `quiet`, jobs whose status isn't what
@@ -114,7 +131,36 @@ pub async fn replace_jobs(
         .map(|job| (job.job_id.clone(), job))
         .collect();
 
-    let ids: Vec<&str> = jobs.iter().map(|job| job.id.as_str()).collect();
+    let in_progress = JobStatus::InProgress.as_str();
+    // Each job to store and when it finished.
+    let jobs: Vec<(&SourceJob, Option<i64>)> = jobs
+        .iter()
+        .map(|job| {
+            let finished = if job.status == JobStatus::InProgress {
+                None
+            } else if let Some(finished) = job.finished {
+                Some(to_ms(finished))
+            } else {
+                match stored.get(&job.id) {
+                    Some(StoredJob {
+                        status,
+                        finished: Some(finished),
+                        ..
+                    }) if status != in_progress => Some(*finished),
+                    Some(StoredJob { status, .. }) if status == in_progress => Some(to_ms(now)),
+                    _ => Some(to_ms(job.started)),
+                }
+            };
+            (job, finished)
+        })
+        .filter(|(job, finished)| {
+            !finished
+                .zip(expired_by(job, now))
+                .is_some_and(|(finished, expired)| finished <= expired)
+        })
+        .collect();
+
+    let ids: Vec<&str> = jobs.iter().map(|(job, _)| job.id.as_str()).collect();
     sqlx::query(
         "DELETE FROM jobs
          WHERE source_id = ?1 AND job_id NOT IN (SELECT value FROM json_each(?2))",
@@ -124,24 +170,8 @@ pub async fn replace_jobs(
     .execute(&mut *tx)
     .await?;
 
-    let in_progress = JobStatus::InProgress.as_str();
-    for job in jobs {
+    for (job, finished) in jobs {
         let previous = stored.get(&job.id);
-        let finished = if job.status == JobStatus::InProgress {
-            None
-        } else if let Some(finished) = job.finished {
-            Some(to_ms(finished))
-        } else {
-            match previous {
-                Some(StoredJob {
-                    status,
-                    finished: Some(finished),
-                    ..
-                }) if status != in_progress => Some(*finished),
-                Some(StoredJob { status, .. }) if status == in_progress => Some(to_ms(now)),
-                _ => Some(to_ms(job.started)),
-            }
-        };
         let snoozed_status = previous
             .and_then(|previous| previous.snoozed_status.as_deref())
             .filter(|status| *status == job.status.as_str());
@@ -196,6 +226,33 @@ pub async fn replace_jobs(
         }
     }
     tx.commit().await
+}
+
+/// Deletes a source's stored jobs that finished longer ago than their
+/// [`keep_finished`](SourceJob::keep_finished), returning whether there were
+/// any. `jobs` are those last stored: this is for a fetch that returns them
+/// unchanged, which [`replace_jobs`] isn't called for.
+pub async fn prune_finished(
+    pool: &SqlitePool,
+    source_id: &str,
+    jobs: &[SourceJob],
+    now: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let mut pruned = false;
+    for job in jobs {
+        let Some(expired) = expired_by(job, now) else {
+            continue;
+        };
+        let deleted =
+            sqlx::query("DELETE FROM jobs WHERE source_id = ?1 AND job_id = ?2 AND finished <= ?3")
+                .bind(source_id)
+                .bind(&job.id)
+                .bind(expired)
+                .execute(pool)
+                .await?;
+        pruned |= deleted.rows_affected() > 0;
+    }
+    Ok(pruned)
 }
 
 /// Whether a source has a job stored.
@@ -288,6 +345,8 @@ pub async fn list_jobs(
             status: JobStatus::parse(&row.status).unwrap_or(JobStatus::Complete),
             started: from_ms(row.started),
             finished: row.finished.map(from_ms),
+            // Only for storing them.
+            keep_finished: None,
             references: serde_json::from_str(&row.refs).unwrap_or_default(),
         })
         .collect();
@@ -356,6 +415,7 @@ mod tests {
             status,
             started: time(0),
             finished: finished.map(time),
+            keep_finished: None,
             references: vec![bugzilla(1)],
         }
     }
@@ -434,6 +494,75 @@ mod tests {
         .unwrap();
         assert_eq!(finished(&pool, "running").await, Some(time(5)));
         assert!(!has_job(&pool, "s", "given").await.unwrap());
+    }
+
+    /// A job without a finish time from its source, kept for a day after.
+    fn kept_a_day(id: &str, status: JobStatus) -> SourceJob {
+        SourceJob {
+            keep_finished: Some(Duration::days(1)),
+            ..job(id, status, None)
+        }
+    }
+
+    async fn stored_ids(pool: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("SELECT job_id FROM jobs ORDER BY job_id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The ids of the jobs logged to notify of, clearing the log.
+    async fn logged(pool: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("DELETE FROM notifications RETURNING thing_id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn finished_jobs_go_once_kept_long_enough() {
+        let pool = pool().await;
+        sqlx::query("UPDATE sources SET notify = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let store = async |status, hour| {
+            let jobs = [kept_a_day("day", status), job("always", status, None)];
+            replace_jobs(&pool, "s", &jobs, false, time(hour))
+                .await
+                .unwrap();
+            (stored_ids(&pool).await, logged(&pool).await.len())
+        };
+        let both = vec!["always".to_string(), "day".to_string()];
+        // However long it runs for.
+        assert_eq!(store(JobStatus::InProgress, 0).await, (both.clone(), 2));
+        assert_eq!(store(JobStatus::InProgress, 50).await, (both.clone(), 0));
+        // Seen finishing at 60.
+        assert_eq!(store(JobStatus::Complete, 60).await, (both.clone(), 2));
+        assert_eq!(store(JobStatus::Complete, 83).await, (both, 0));
+        let always = vec!["always".to_string()];
+        assert_eq!(store(JobStatus::Complete, 84).await, (always.clone(), 0));
+        // Still returned, but not brought back.
+        assert_eq!(store(JobStatus::Complete, 85).await, (always, 0));
+    }
+
+    #[tokio::test]
+    async fn jobs_first_seen_finished_are_kept_from_their_start() {
+        let pool = pool().await;
+        sqlx::query("UPDATE sources SET notify = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let old = kept_a_day("old", JobStatus::Complete);
+        let recent = SourceJob {
+            started: time(20),
+            ..kept_a_day("recent", JobStatus::Complete)
+        };
+        replace_jobs(&pool, "s", &[old, recent], false, time(30))
+            .await
+            .unwrap();
+        assert_eq!(stored_ids(&pool).await, ["recent"]);
+        assert_eq!(logged(&pool).await, ["recent"]);
     }
 
     #[tokio::test]

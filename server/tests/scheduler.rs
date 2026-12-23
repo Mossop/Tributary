@@ -269,8 +269,52 @@ fn job(status: JobStatus) -> SourceJob {
         status,
         started: common::time(1),
         finished: None,
+        keep_finished: None,
         references: Vec::new(),
     }
+}
+
+#[tokio::test]
+async fn unchanged_fetches_drop_finished_jobs_kept_long_enough() {
+    let app = start().await;
+    let id = app.add_source("a", "default").await;
+    let jobs = |status| {
+        ["recent", "expired"]
+            .map(|id| SourceJob {
+                id: id.to_string(),
+                keep_finished: Some(chrono::Duration::days(1)),
+                ..job(status)
+            })
+            .to_vec()
+    };
+    app.source("a").set_jobs(jobs(JobStatus::InProgress));
+    app.refresh("default").await;
+    app.source("a").set_jobs(jobs(JobStatus::Complete));
+    app.refresh("default").await;
+    let listed = async || {
+        let jobs = app.get("/api/contexts/default/jobs").await;
+        let jobs = jobs.as_array().unwrap().iter();
+        jobs.map(|job| job["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed().await, ["expired", "recent"]);
+
+    // As if one was seen finishing a day ago.
+    sqlx::query("UPDATE jobs SET finished = finished - 86400000 WHERE job_id = 'expired'")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let mut events = app.workspace.events.subscribe();
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 1);
+    assert_eq!(listed().await, ["recent"]);
+    app.refresh("default").await;
+    assert_eq!(updates(&mut events, &id), 0);
+
+    // Nor does storing a changed fetch bring it back.
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("default").await;
+    assert_eq!(listed().await, ["recent"]);
 }
 
 #[tokio::test]

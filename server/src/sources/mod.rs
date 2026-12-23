@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use anyhow::bail;
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use futures::future::BoxFuture;
 use reqwest::{Url, redirect};
@@ -365,6 +365,13 @@ pub struct SourceJob {
     /// works it out (see [`crate::jobs::replace_jobs`]).
     #[serde(default)]
     pub finished: Option<DateTime<Utc>>,
+    /// How long after it finished the job is kept, even if the source goes on
+    /// returning it. None for as long as the source returns it. Counted from
+    /// when it finished as stored (see [`crate::jobs::replace_jobs`]), as a
+    /// source doesn't remember across restarts when it saw a job finish. Not
+    /// part of the API.
+    #[serde(skip)]
+    pub keep_finished: Option<TimeDelta>,
     /// What the job is about (see [`references`]). Unlike items', there's no
     /// reference to the job itself. Not serialized: the API sends them
     /// described, through [`crate::jobs::Job`].
@@ -1203,7 +1210,13 @@ mod tests {
         .unwrap();
         assert_eq!(job.status, JobStatus::InProgress);
         assert_eq!(job.finished, None);
+        assert_eq!(job.keep_finished, None);
         assert!(job.references.is_empty());
+        let kept = SourceJob {
+            keep_finished: Some(TimeDelta::days(1)),
+            ..job
+        };
+        assert_eq!(json!(kept).get("keep_finished"), None);
         for status in [
             JobStatus::InProgress,
             JobStatus::Complete,

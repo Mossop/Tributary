@@ -1,13 +1,16 @@
 # Jobs for the demo's "Try" stub source, for the jobs drawer: try
-# pushes, Phabricator reviews and a landing merging to mozilla-central.
+# pushes, Phabricator reviews and landings, one merging to mozilla-central
+# and one merged.
 # Times are relative to now, so they read the same whenever it's run. The
 # push in progress tests D4242 and bug 263547, and the review in progress
 # is of D5300, which demo items also refer to, so their groups are hidden
 # from the lists while they run. The failed review is of D5310, which is
 # listed. The landing merging to mozilla-central is of D5280 for bug
 # 1989001, which a demo item refers to, so its group is hidden until the
-# job is hidden. The push that finished 30 hours ago is still listed, as
-# finished jobs stay until hidden.
+# job is hidden. The merged one is of D5270 for bug 1943210, which no demo
+# item refers to; unlike a real one, which goes after a day, it stays until
+# hidden, as do all finished jobs here. So the push that finished 30 hours
+# ago is still listed.
 
 def at(hours): (now | floor) + hours * 3600 | todate;
 def bug(id): {source: "bugzilla", id: "\(id)"};
@@ -93,5 +96,15 @@ def push(revision): "https://treeherder.mozilla.org/jobs?repo=firefox-dev&revisi
     status: "in_progress",
     started: at(-3),
     references: [phab(5280), bug(1989001)]
+  },
+  {
+    id: "merge-52809",
+    name: "Merging: Keep muted tabs muted after a restart",
+    url: lando(5270),
+    icon: "symbol:flight_land",
+    status: "complete",
+    started: at(-14),
+    finished: at(-2),
+    references: [phab(5270), bug(1943210)]
   }
 ]

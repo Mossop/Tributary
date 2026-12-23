@@ -44,7 +44,7 @@ for calendar in work team; do
   if [[ $calendar == team ]]; then team=$id; fi
 done
 
-# A stub source of the try pushes, reviews and landing in demo-jobs.jq, for the
+# A stub source of the try pushes, reviews and landings in demo-jobs.jq, for the
 # jobs drawer.
 jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   '{type: "stub", name: "Try", contexts: ["demo"], config: {jobs: $jobs[0]}}' |

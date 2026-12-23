@@ -24,7 +24,9 @@
 //! The memory isn't kept across restarts of the task, so the first fetch
 //! after starting, or after a source is edited, always stores. Every
 //! successful fetch, changed or not, drops the source's hidden events that
-//! are over ([`agenda::prune_hidden`]), and broadcasts if it dropped any.
+//! are over ([`agenda::prune_hidden`]), and one that isn't stored drops its
+//! finished jobs that have been kept long enough ([`jobs::prune_finished`]),
+//! as storing does; it broadcasts if either dropped any.
 
 use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
@@ -234,7 +236,14 @@ pub fn spawn(
                             {
                                 warn!(source = id, %error, "failed to record fetch");
                             }
-                            if pruned {
+                            let jobs_pruned =
+                                jobs::prune_finished(&pool, id, &fetched.2, Utc::now())
+                                    .await
+                                    .unwrap_or_else(|error| {
+                                        warn!(source = id, %error, "failed to drop finished jobs");
+                                        false
+                                    });
+                            if pruned || jobs_pruned {
                                 let _ = events.send(Event::SourceUpdated {
                                     source_id: id.to_string(),
                                 });

@@ -1,8 +1,8 @@
 //! Lists Phabricator revisions: those waiting for my review, or my own open
 //! ones, with my revisions' current reviews and my accepted revisions'
 //! landings in Lando as jobs. Given a GitHub account, my revisions landed on
-//! autoland in the last week are jobs too until they're merged to
-//! mozilla-central.
+//! autoland in the last week are jobs too, in progress until they're merged
+//! to mozilla-central and kept for a day after.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -35,9 +35,10 @@ const AUTOLAND: &str = "firefox-autoland";
 /// The GitHub repository whose `autoland` branch Lando's commit ids are on,
 /// and whose `main` is mozilla-central.
 const FIREFOX: &str = "mozilla-firefox/firefox";
-/// How long after it was last modified a landed revision is followed until
-/// it's merged.
+/// How long after it was last modified a landed revision is followed.
 const MERGE_WINDOW: TimeDelta = TimeDelta::days(7);
+/// How long a landing's job is kept once it's seen merged.
+const KEEP_MERGED: TimeDelta = TimeDelta::days(1);
 
 /// Reviewer statuses meaning a review is still wanted, on a revision that
 /// needs review. A rejection that still stood would make the revision need
@@ -444,8 +445,9 @@ impl PhabricatorSource {
     /// The landing jobs of the accepted revisions: one for each revision's
     /// latest job, shared by the revisions of a stack landed together. With
     /// `github`, also those of the `published` revisions (landed) that are
-    /// on autoland and not yet merged to mozilla-central, as in progress,
-    /// unless one of the job's revisions is `open` again (backed out).
+    /// on autoland, in progress until they're merged to mozilla-central and
+    /// complete after, unless one of the job's revisions is `open` again
+    /// (backed out).
     async fn landings(
         &self,
         lando: &str,
@@ -517,39 +519,49 @@ impl PhabricatorSource {
                     .filter_map(|revision| revision_number(&revision.url))
                     .chain(reporting.iter().copied())
                     .any(|revision| open.contains(&revision));
-                // A job of landed revisions is only of interest while it's on
-                // autoland and not yet merged.
-                let (id, name, icon, status, reporting) = if landed.is_empty() || reopened {
-                    if accepted.is_empty() {
-                        return Ok(None);
-                    }
-                    (
-                        job.to_string(),
-                        "Landing",
-                        "symbol:flight_takeoff",
-                        status,
-                        accepted,
-                    )
-                } else {
-                    let commit = details.commit_id.as_deref().filter(|_| {
-                        lando_status == "LANDED" && details.repository.as_deref() == Some(AUTOLAND)
-                    });
-                    let (Some(github), Some(commit)) = (github, commit) else {
-                        return Ok(None);
+                // A job of landed revisions is only of interest if it landed on
+                // autoland, to follow its merge.
+                let (id, name, icon, status, finished, keep_finished, reporting) =
+                    if landed.is_empty() || reopened {
+                        if accepted.is_empty() {
+                            return Ok(None);
+                        }
+                        (
+                            job.to_string(),
+                            "Landing",
+                            "symbol:flight_takeoff",
+                            status,
+                            (status != JobStatus::InProgress).then_some(details.updated_at),
+                            None,
+                            accepted,
+                        )
+                    } else {
+                        let commit = details.commit_id.as_deref().filter(|_| {
+                            lando_status == "LANDED"
+                                && details.repository.as_deref() == Some(AUTOLAND)
+                        });
+                        let (Some(github), Some(commit)) = (github, commit) else {
+                            return Ok(None);
+                        };
+                        let status = if self.merged(github, commit).await? {
+                            JobStatus::Complete
+                        } else {
+                            JobStatus::InProgress
+                        };
+                        // Not the landing's id, so the user's state for the
+                        // finished landing doesn't carry over.
+                        (
+                            format!("merge-{job}"),
+                            "Merging",
+                            "symbol:flight_land",
+                            status,
+                            // GitHub doesn't say when it was merged, and Lando's
+                            // `updated_at` is when it landed on autoland.
+                            None,
+                            Some(KEEP_MERGED),
+                            landed,
+                        )
                     };
-                    if self.merged(github, commit).await? {
-                        return Ok(None);
-                    }
-                    // Not the landing's id, so the user's state for the
-                    // finished landing doesn't carry over.
-                    (
-                        format!("merge-{job}"),
-                        "Merging",
-                        "symbol:flight_land",
-                        JobStatus::InProgress,
-                        landed,
-                    )
-                };
                 // Lando's tip if it's one of these, else the highest number.
                 let tip = details
                     .revisions
@@ -571,7 +583,8 @@ impl PhabricatorSource {
                     icon: Some(icon.into()),
                     status,
                     started: details.created_at,
-                    finished: (status != JobStatus::InProgress).then_some(details.updated_at),
+                    finished,
+                    keep_finished,
                     references: refs,
                 }))
             })
@@ -1032,6 +1045,7 @@ async fn mine(
                 status,
                 started: timestamp(started),
                 finished,
+                keep_finished: None,
                 references: item.references.clone(),
             };
             Ok(Listed {

@@ -71,7 +71,7 @@ demo starts, with one event in both and one declined, to show the agenda
 merging them, some recurring, one recurring event hidden, to show it in
 Snoozed, and some unanswered or tentative to try
 accepting and declining, which the stub source keeps in memory until the
-server restarts), and a "Try" stub source of the try pushes, two Phabricator reviews and a landing merging to mozilla-central in
+server restarts), and a "Try" stub source of the try pushes, two Phabricator reviews and two landings, one merging to mozilla-central and one merged, in
 `dev/demo-jobs.jq`, for the jobs drawer. Server restarts keep the database. Browse `http://localhost:8080/c/demo`.
 `dev/demo.sh` won't seed a server that already has sources or a "demo"
 context, such as `mise run dev` holding `:8081`.
@@ -216,9 +216,11 @@ registry of source types and the running sources.
   date their default (`due.rs`) and stores them, replacing the source's
   previous items (`db::replace_items`), events
   (`agenda::replace_events`) and jobs (`jobs::replace_jobs`, which keeps
-  the user's state for those still returned). A fetch returning what the
+  the user's state for those still returned, and drops finished ones kept
+  for their `keep_finished`). A fetch returning what the
   task last stored, after one that succeeded, only records the success, so
-  it doesn't regroup or tell browsers to reload. A fetch's warnings are
+  it doesn't regroup or tell browsers to reload, unless it's time to drop
+  finished jobs (`jobs::prune_finished`) or hidden events. A fetch's warnings are
   stored with the source's status, replacing the last success's. A failed
   fetch keeps the previous items, events, jobs and warning and records the
   error.
@@ -273,7 +275,8 @@ registry of source types and the running sources.
 - **Jobs.** Jobs (`jobs.rs`) are what the user is waiting on, such as CI
   runs. They aren't items either: no groups, dates, kinds or summaries,
   but they have the user's state (hidden, snoozed until a time or until
-  their status changes), kept while the source returns them.
+  their status changes), kept while the source returns them, or until a
+  finished one's `keep_finished` has passed.
   `jobs::list_jobs` lists a context's unhidden ones, finished or not, and `db::list_groups` leaves out of the list (not
   the Snoozed view) every group with an item referring to something an
   in-progress, unhidden job of the context's sources refers to.
@@ -570,7 +573,12 @@ job's references in the same form as the items' (e.g.
 `references::bugzilla`). Return finished jobs for as long as the service
 lists them, and no longer: the dashboard shows a finished job until the
 source stops returning it or the user hides it, and a job no longer
-returned loses the user's state for it.
+returned loses the user's state for it. Where the service would list one
+for too long, set `keep_finished` to how long after it finished to keep it
+(else none) and go on returning it: the dashboard removes it once that has
+passed, and doesn't bring it back. Don't time this in the source, which
+doesn't remember across restarts when it saw a job finish. Set it while the
+job is in progress too; it only counts once it's finished.
 
 ### Quick actions
 

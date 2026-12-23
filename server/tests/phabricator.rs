@@ -1392,6 +1392,7 @@ async fn landings_are_jobs() {
             status: JobStatus::Complete,
             started: instant(CREATED),
             finished: Some(instant(UPDATED)),
+            keep_finished: None,
             references: vec![phab(10), bugzilla(10)],
         }]
     );
@@ -1842,6 +1843,7 @@ async fn reviews_of_my_patches_are_jobs() {
         status,
         started: at(started),
         finished: finished.map(at),
+        keep_finished: None,
         references: vec![phab(id), bugzilla(id)],
     };
     assert_eq!(
@@ -2010,7 +2012,7 @@ fn landed(id: u64) -> Value {
 const COMMIT: &str = "c1675cb152301edde5c74515d52eeb341b0f8571";
 
 #[tokio::test]
-async fn landed_patches_are_merging_until_merged() {
+async fn landed_patches_are_merging_then_complete_once_merged() {
     let mut t = Landing::start().await;
     t.add_github().await;
     t.accepted(&[]).await;
@@ -2033,19 +2035,18 @@ async fn landed_patches_are_merging_until_merged() {
     let (items, jobs) = fetch(&*source).await;
     // Landed revisions aren't listed.
     assert!(items.is_empty(), "{items:?}");
-    assert_eq!(
-        jobs,
-        [SourceJob {
-            id: "merge-9".into(),
-            name: "Merging: Change 20".into(),
-            url: format!("{}/D20/", t.lando.uri()),
-            icon: Some("symbol:flight_land".into()),
-            status: JobStatus::InProgress,
-            started: instant(CREATED),
-            finished: None,
-            references: vec![phab(20), bugzilla(20)],
-        }]
-    );
+    let merging = SourceJob {
+        id: "merge-9".into(),
+        name: "Merging: Change 20".into(),
+        url: format!("{}/D20/", t.lando.uri()),
+        icon: Some("symbol:flight_land".into()),
+        status: JobStatus::InProgress,
+        started: instant(CREATED),
+        finished: None,
+        keep_finished: Some(chrono::TimeDelta::days(1)),
+        references: vec![phab(20), bugzilla(20)],
+    };
+    assert_eq!(jobs, std::slice::from_ref(&merging));
     let requests = t.github.received_requests().await.unwrap();
     let compared = requests.last().unwrap();
     assert_eq!(compared.headers["authorization"], "Bearer secret");
@@ -2067,11 +2068,126 @@ async fn landed_patches_are_merging_until_merged() {
     // Their histories aren't needed.
     assert!(histories_asked(&t.conduit).await.is_empty());
 
-    // Merged: no job, and GitHub isn't asked again.
-    assert_eq!(fetch(&*source).await, (vec![], vec![]));
-    assert_eq!(t.comparisons().await, 2);
-    assert_eq!(fetch(&*source).await, (vec![], vec![]));
-    assert_eq!(t.comparisons().await, 2);
+    // Merged: the same job, complete, without saying when. GitHub isn't
+    // asked again.
+    let merged = SourceJob {
+        status: JobStatus::Complete,
+        ..merging
+    };
+    for _ in 0..2 {
+        assert_eq!(fetch(&*source).await, (vec![], vec![merged.clone()]));
+        assert_eq!(t.comparisons().await, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_merged_landing_reopened_is_not_merging() {
+    // D10 and D11 landed together and were merged, then D10 was reopened.
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.nothing_else().await;
+    t.published(vec![landed(11)]).await;
+    t.landings(json!({ "D11": [landing(7, "LANDED")] })).await;
+    t.job_in(
+        7,
+        "LANDED",
+        Some(&[10, 11]),
+        "firefox-autoland",
+        Some(COMMIT),
+    )
+    .await;
+    mock_compare(&t.github, COMMIT, comparison("behind")).await;
+    let mine = Answer::new(page(json!([]), None));
+    Mock::given(path("/api/differential.revision.search"))
+        .and(Params(Box::new(|p| {
+            p["constraints"]["statuses"] == json!(MINE)
+        })))
+        .respond_with(mine.clone())
+        .with_priority(1)
+        .mount(&t.conduit)
+        .await;
+
+    let source = t.source("mine");
+    let (_, jobs) = fetch(&*source).await;
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].id, "merge-7");
+    assert_eq!(jobs[0].status, JobStatus::Complete);
+
+    mine.set(page(json!([revision(10, ME, NEEDS_REVISION, &[])]), None));
+    assert_eq!(fetch(&*source).await, (vec!["D10".to_string()], vec![]));
+}
+
+#[tokio::test]
+async fn merges_notify_once_and_bring_back_their_bugs() {
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    t.accepted(&[]).await;
+    t.published(vec![landed(20)]).await;
+    t.landings(json!({ "D20": [landing(9, "LANDED")] })).await;
+    t.job_in(9, "LANDED", Some(&[20]), "firefox-autoland", Some(COMMIT))
+        .await;
+    let compared = Answer::new(comparison("ahead"));
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/repos/mozilla-firefox/firefox/compare/main...{COMMIT}"
+        )))
+        .respond_with(compared.clone())
+        .mount(&t.github)
+        .await;
+    t.app.add_source("bugs", "default").await;
+    let mut bug = common::item("bug-20", 1, None);
+    bug.references = vec![bugzilla(20)];
+    t.app.source("bugs").set_items(vec![bug]);
+    let (status, body) = t
+        .app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": "phabricator",
+                "name": "Phabricator",
+                "contexts": ["default"],
+                "config": t.config("mine"),
+                "notify": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    t.app.refresh("default").await;
+    let jobs = t.app.get("/api/contexts/default/jobs").await;
+    assert_eq!(jobs[0]["status"], "in_progress", "{jobs}");
+    assert!(t.app.ids("/api/contexts/default/items").await.is_empty());
+
+    compared.set(comparison("behind"));
+    let mut notified = Vec::new();
+    for _ in 0..2 {
+        t.app.refresh("default").await;
+        assert_eq!(last_error(&t.app).await, Value::Null);
+        let jobs = t.app.get("/api/contexts/default/jobs").await;
+        assert_eq!(jobs[0]["id"], "merge-9", "{jobs}");
+        assert_eq!(jobs[0]["status"], "complete");
+        assert_eq!(
+            t.app.ids("/api/contexts/default/items").await,
+            ["bugs/bug-20"]
+        );
+        let (_, claimed) = t
+            .app
+            .request(Method::POST, "/api/notifications/claim", None)
+            .await;
+        for notification in claimed.as_array().unwrap() {
+            notified.push((
+                notification["title"].as_str().unwrap().to_string(),
+                notification["body"].as_str().unwrap().to_string(),
+            ));
+        }
+    }
+    assert_eq!(
+        notified,
+        [(
+            "Merging: Change 20".to_string(),
+            "Phabricator: Complete".to_string()
+        )]
+    );
 }
 
 #[tokio::test]

@@ -56,6 +56,21 @@ a group the user snoozed stays snoozed.
 Left as is, by the owner's decision: the finished review job under
 "Waiting on" is the signal, and stays listed until hidden.
 
+### Some merges to mozilla-central are never notified
+
+A "Merging" job goes a day after it's seen complete (`keep_finished`,
+`jobs.rs`), whether or not it was notified. So one snoozed until later than
+that goes, snooze and all, without notifying, as does one no browser claims
+in time. One first seen already complete counts the day from when its
+landing was requested, so if Tributary was down or the source failing from
+before the landing closed its revision until over a day after the request,
+it's never shown.
+
+Left as is: finished merges are only wanted for a day, by the owner's
+decision. Counting from the end of a snooze would mean keeping that after
+the sweep clears it, and counting from the start is what stops old merges
+coming back once they've gone.
+
 ### A Lando failure stops every patch and review job updating
 
 With an accepted revision in "My patches", Lando being unreachable or

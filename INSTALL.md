@@ -568,9 +568,14 @@ for My patches) follows a landing on to mozilla-central, as landing on
 autoland closes the revision, which otherwise brings its bug back to a
 Bugzilla source's "Bugs assigned to me" until the merge resolves it. Your
 closed revisions modified in the last week whose latest landing landed on
-autoland are each shown as a job named "Merging: _title_", in progress,
+autoland are each shown as a job named "Merging: _title_", in progress
 until GitHub's copy of the Firefox repository (`mozilla-firefox/firefox`)
-has the commit in `main`, then it goes. While it's in progress the bug's
+has the commit in `main`, then complete. A complete one goes at the first
+successful update once a day has passed since Tributary saw the merge
+(GitHub doesn't say when it happened), or earlier if the revision was last
+modified over a week ago by then. One already merged when Tributary first
+sees it counts the day from when the landing was requested, so older ones
+aren't shown. While it's in progress the bug's
 group is left out of the list, as for any job, so the Bugzilla source must
 be in the same context. The rest of the patch's stack stays listed,
 unless something in its row is about the same bug. A backout reopens the
@@ -868,7 +873,8 @@ Jobs are things you're waiting on rather than doing, such as a CI run,
 from sources that report them. A context lists its sources' jobs, most
 recently started first, whether in progress or finished (completed,
 failed or cancelled). A finished job stays listed until its source stops
-returning it or you hide it. A job's finish time is the one its source
+returning it or you hide it, except that a [merge to
+mozilla-central](#phabricator) goes after a day. A job's finish time is the one its source
 gives, else when the dashboard first saw it finished, or its start if it
 was already finished when first seen.
 
@@ -882,8 +888,7 @@ A job can be snoozed until a date and time, or until its status changes
 (e.g. until a run in progress finishes); a snoozed job moves to the
 Snoozed view, saying when it comes back, and still hides the items it
 refers to. A job can also be hidden for good: it's never listed again and
-hides nothing. Snoozes and hiding last as long as the source keeps
-returning the job. Unlike groups' state, they're the job's own, so a job
+hides nothing. Snoozes and hiding last until the job goes. Unlike groups' state, they're the job's own, so a job
 of a source in several contexts is snoozed or hidden in all of them.
 
 When there are jobs, a button in the header, before the Snoozed button,
@@ -1010,6 +1015,8 @@ You're not notified of:
   are saved (its contexts included) brings, as that's mostly not news.
   Restarting Tributary isn't saving: what arrived while it was down does
   notify.
+- A [merge to mozilla-central](#phabricator) first seen over a day after its
+  landing was requested, or snoozed until over a day after it's seen.
 - Items you create from the dashboard.
 - Groups and jobs you unsnooze yourself.
 - Jobs you hid.
@@ -1031,7 +1038,8 @@ settings. A source can have notifications on whatever this browser allows,
 for others to show them.
 
 With no allowed browser showing the dashboard they wait for one, for up to
-7 days. Anything no longer worth showing by then is dropped: what's gone, items snoozed or left out of the list by a
+7 days. Anything no longer worth showing by then is dropped: what's gone (a
+merge to mozilla-central goes after a day), items snoozed or left out of the list by a
 [job in progress](#jobs), and hidden or snoozed jobs. A job that changed several
 times is shown once, as it is now. Clicking a notification opens the item or
 job in a new tab, or for a group of several items shows its context on the

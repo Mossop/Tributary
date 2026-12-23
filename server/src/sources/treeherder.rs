@@ -317,6 +317,7 @@ impl TreeherderSource {
             status,
             started: DateTime::from_timestamp(push.push_timestamp, 0).unwrap_or_default(),
             finished: None,
+            keep_finished: None,
             references: commit_references(&described),
         })
     }
