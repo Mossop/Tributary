@@ -518,6 +518,13 @@ A Phabricator account and which patches to show:
   needing revision, with changes planned, and accepted. On Mozilla's
   Phabricator accepted ones have an "Open in Lando" quick action.
 
+On Mozilla's Phabricator, the listed patches of a stack share a row
+whatever their bugs, along with everything else about those bugs. So a
+review or landing (below) or a Try push in progress of one of them leaves
+the whole row out of the list. Patches that have landed or been abandoned
+still connect a stack, so separate patches on top of one that landed share
+a row too.
+
 Each of your revisions' reviews is shown as a [job](#jobs) under "Waiting
 on", named "Review: _title_", linking to the revision and referring to it
 and its bug:
@@ -565,10 +572,11 @@ autoland are each shown as a job named "Merging: _title_", in progress,
 until GitHub's copy of the Firefox repository (`mozilla-firefox/firefox`)
 has the commit in `main`, then it goes. While it's in progress the bug's
 group is left out of the list, as for any job, so the Bugzilla source must
-be in the same context. A backout reopens the revision, which lists it
-again; while any revision of the landing is open again, there's no
-"Merging" job. Landings of accepted revisions, and to other repositories
-(e.g. uplifts to beta), are shown as before. The account must be a
+be in the same context. The rest of the patch's stack stays listed,
+unless something in its row is about the same bug. A backout reopens the
+revision, which lists it again; while any revision of the landing is open
+again, there's no "Merging" job. Landings of accepted revisions, and to
+other repositories (e.g. uplifts to beta), are shown as before. The account must be a
 github.com one, not GitHub Enterprise; any token works, as only the public
 repository is read. It's an account rather than anonymous requests because
 GitHub allows only 60 of those an hour. If GitHub can't be reached or gives
@@ -901,6 +909,9 @@ patch, then a review, with links to what its items have in common. Its
 title and its "N items" badge open a side drawer listing each item with
 its own dates and quick actions; an item on its own links to the item
 instead.
+
+Patches in one stack on Mozilla's Phabricator are grouped as well, even
+when they're for different bugs (see [Phabricator](#phabricator)).
 
 A GitHub issue and a pull request with the same repository and number are
 the same thing, as GitHub numbers both in one sequence, and repository

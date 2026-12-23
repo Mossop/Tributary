@@ -128,6 +128,19 @@ source contract and how the tests are set up.
   A reviewer's status in `differential.revision.search` doesn't say whether
   their review was of an earlier diff: it stays `accepted` or `rejected`,
   though the web UI shows "Prior Diff".
+  `stackGraph` in `differential.revision.search` is only in Mozilla's fork
+  (Lando relies on it); this was checked in the fork's source, not against
+  a live response. It covers the whole connected graph, ancestors and
+  descendants, including closed revisions and ones the viewer can't see,
+  without saying which those are. `moz-phab submit` adds parents but never
+  removes them, so landed patches keep connecting a stack.
+  Items name their stack by its lowest PHID, which can change as the stack
+  does. That only matters for a stack in both "My patches" and "Patches to
+  review", which is split while the two sources' fetches differ; the owner
+  essentially never expects such a stack, so it's accepted. If it ever
+  matters, the option is a reference for each revision in the stack.
+  Jobs leave the stack out, as a landed patch's "Merging" job would
+  otherwise hide the rest of its stack until it reached mozilla-central.
 - **Lando**: answers reqwest's HTTP/2 requests with a 406 (curl's are
   fine), hence `http1_only` on both clients that talk to it. Its API is
   public, so nothing is sent to authenticate. It leaves `revisions` out

@@ -367,9 +367,8 @@ impl PhabricatorSource {
             let me = conduit.whoami().await?.phid;
             match self.list {
                 List::Review => {
-                    let items = reviews(&conduit, &me, &self.histories, self.due_from).await?;
-                    let items = items.into_iter().map(Listed::from).collect();
-                    Ok((items, Vec::new()))
+                    let listed = reviews(&conduit, &me, &self.histories, self.due_from).await?;
+                    Ok((listed, Vec::new()))
                 }
                 List::Mine => {
                     let listed = mine(&conduit, &me, lando.as_deref(), &self.histories).await?;
@@ -416,7 +415,10 @@ impl PhabricatorSource {
         };
         let mut items = Vec::new();
         let mut reviews = Vec::new();
-        for listed in listed {
+        for mut listed in listed {
+            if let Some(stack) = listed.stack {
+                references::push(&mut listed.item.references, stack);
+            }
             items.push(SourceEntry::Item(listed.item));
             reviews.extend(listed.review.map(SourceEntry::Job));
         }
@@ -696,6 +698,16 @@ fn bug_of(revision: &Revision) -> Option<String> {
         })
 }
 
+/// The stack a revision is in, if it's with others: named by the lowest of
+/// their PHIDs, so each of them gives the same one.
+fn stack_of(revision: &Revision) -> Option<references::Reference> {
+    let stack = revision.fields.stack_graph.as_object()?;
+    if stack.len() < 2 {
+        return None;
+    }
+    stack.keys().min().map(|phid| references::phab_stack(phid))
+}
+
 fn item(revision: &Revision, description: String) -> SourceItem {
     let mut refs = vec![references::phab(revision.id)];
     if let Some(bug) = bug_of(revision) {
@@ -844,7 +856,7 @@ async fn reviews(
     me: &str,
     histories: &Histories,
     due_from: bool,
-) -> Result<Vec<SourceItem>, ConduitError> {
+) -> Result<Vec<Listed>, ConduitError> {
     let projects: Vec<Project> = conduit
         .search(
             "project.search",
@@ -937,25 +949,31 @@ async fn reviews(
                 let asked = review_requested_at(&transactions, reviewer, older, created);
                 item.due_from = Some(timestamp(asked));
             }
-            Ok(item)
+            Ok(Listed::new(item, revision))
         })
         .buffered(ITEM_REQUESTS)
         .try_collect()
         .await
 }
 
-/// A listed revision's item, whether it's one of my accepted ones, and the
-/// job for its current review if it's mine and has one.
+/// A listed revision's item, its stack, whether it's one of my accepted
+/// ones, and the job for its current review if it's mine and has one.
 struct Listed {
     item: SourceItem,
+    /// Kept out of [`item`], which landed patches' "Merging" jobs take their
+    /// references from too, as those would hide the rest of the stack. Only
+    /// added to the item once its own jobs are made, as the jobs drawer
+    /// would list it without a name.
+    stack: Option<references::Reference>,
     accepted: bool,
     review: Option<SourceJob>,
 }
 
-impl From<SourceItem> for Listed {
-    fn from(item: SourceItem) -> Self {
+impl Listed {
+    fn new(item: SourceItem, revision: &Revision) -> Self {
         Self {
             item,
+            stack: stack_of(revision),
             accepted: false,
             review: None,
         }
@@ -986,7 +1004,7 @@ async fn mine(
             let status = revision.fields.status.value.as_str();
             let accepted = status == "accepted";
             if !matches!(status, "needs-review" | "accepted" | "needs-revision") {
-                return Ok(Listed::from(item));
+                return Ok(Listed::new(item, &revision));
             }
             let transactions = history(conduit, histories, &revision).await?;
             let modified = revision.fields.date_modified;
@@ -1017,9 +1035,9 @@ async fn mine(
                 references: item.references.clone(),
             };
             Ok(Listed {
-                item,
                 accepted,
                 review: Some(review),
+                ..Listed::new(item, &revision)
             })
         })
         .buffered(ITEM_REQUESTS)
@@ -1131,6 +1149,7 @@ mod tests {
                 date_modified: 0,
                 date_created: 0,
                 bug_id: None,
+                stack_graph: json!(null),
             },
             attachments: RevisionAttachments {
                 reviewers: Reviewers {
@@ -1293,6 +1312,27 @@ mod tests {
         r.fields.bug_id = Some(json!(""));
         r.fields.title = "No bug here".into();
         assert_eq!(item(&r, String::new()).references, [references::phab(7)]);
+    }
+
+    #[test]
+    fn names_a_stack_by_its_lowest_phid() {
+        let stack = |graph: serde_json::Value| {
+            let mut r = revision(ME, &[]);
+            r.fields.stack_graph = graph;
+            stack_of(&r)
+        };
+        assert_eq!(
+            stack(json!({
+                "PHID-DREV-c": ["PHID-DREV-b"],
+                "PHID-DREV-a": ["PHID-DREV-c"],
+                "PHID-DREV-b": [],
+            })),
+            Some(references::phab_stack("PHID-DREV-a"))
+        );
+        // On its own, without the field, or as PHP writes an empty one.
+        for graph in [json!({ "PHID-DREV-a": [] }), json!(null), json!([])] {
+            assert_eq!(stack(graph), None);
+        }
     }
 
     #[test]

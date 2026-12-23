@@ -210,6 +210,11 @@ pub struct RevisionFields {
     /// Mozilla's field for the revision's bug, a string or null.
     #[serde(rename = "bugzilla.bug-id", default)]
     pub bug_id: Option<serde_json::Value>,
+    /// Mozilla's field for the revision's stack: an object with the PHID of
+    /// every revision in it, this one included, each with its parents'. Any
+    /// JSON is taken, as PHP writes an empty one as `[]`.
+    #[serde(default)]
+    pub stack_graph: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -344,5 +349,27 @@ mod tests {
             revision.attachments.reviewers.reviewers[0].phid,
             "PHID-USER-b"
         );
+        assert_eq!(revision.fields.stack_graph, Value::Null);
+    }
+
+    #[test]
+    fn decodes_revisions_whatever_their_stack() {
+        for stack in [
+            json!({ "PHID-DREV-1": [], "PHID-DREV-2": ["PHID-DREV-1"] }),
+            json!([]),
+            json!(null),
+            json!("unexpected"),
+        ] {
+            let fields: RevisionFields = serde_json::from_value(json!({
+                "title": "Bug 1 - Fix it",
+                "uri": "https://phabricator.services.mozilla.com/D123",
+                "authorPHID": "PHID-USER-a",
+                "status": { "value": "needs-review", "name": "Needs Review", "closed": false },
+                "dateModified": 1700000000,
+                "stackGraph": stack,
+            }))
+            .unwrap();
+            assert_eq!(fields.stack_graph, stack);
+        }
     }
 }

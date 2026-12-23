@@ -15,7 +15,7 @@ use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
 use common::{Answer, TestApp, start};
 use tributary::accounts::Accounts;
-use tributary::sources::references::{bugzilla, phab};
+use tributary::sources::references::{Reference, bugzilla, phab, phab_stack};
 use tributary::sources::{JobStatus, Registry, Source, SourceContext, SourceEntry, SourceJob};
 
 const ME: &str = "PHID-USER-me";
@@ -1266,6 +1266,51 @@ impl Landing {
             .await;
     }
 
+    /// Adds sources showing each of `lists` to the default context, and
+    /// fetches them.
+    async fn show(&self, lists: &[&str]) {
+        for list in lists {
+            let (status, body) = self
+                .app
+                .request(
+                    Method::POST,
+                    "/api/sources",
+                    Some(json!({
+                        "type": "phabricator",
+                        "name": "Phabricator",
+                        "contexts": ["default"],
+                        "config": self.config(list),
+                    })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+        }
+        self.app.refresh("default").await;
+        for source in self.app.get("/api/sources").await.as_array().unwrap() {
+            assert_eq!(source["status"]["last_error"], Value::Null);
+        }
+    }
+
+    /// The ids of the items in each of the default context's rows, sorted.
+    async fn rows(&self) -> Vec<Vec<String>> {
+        let groups = self.app.get("/api/contexts/default/items").await;
+        let mut rows: Vec<Vec<String>> = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let items = group["items"].as_array().unwrap().iter();
+                let mut ids: Vec<String> = items
+                    .map(|item| item["id"].as_str().unwrap().to_string())
+                    .collect();
+                ids.sort();
+                ids
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
     /// How many times GitHub was asked to compare commits.
     async fn comparisons(&self) -> usize {
         let requests = self.github.received_requests().await.unwrap();
@@ -2351,4 +2396,161 @@ async fn github_failures_fail_fetches() {
         }
         assert!(!t.accounts.is_revoked(&t.account));
     }
+}
+
+/// `revision` in a stack of the revisions D`ids`, each on top of the last.
+fn stacked(mut revision: Value, ids: &[u64]) -> Value {
+    let phid = |id: &u64| format!("PHID-DREV-{id}");
+    let mut graph = json!({ phid(&ids[0]): [] });
+    for pair in ids.windows(2) {
+        graph[phid(&pair[1])] = json!([phid(&pair[0])]);
+    }
+    revision["fields"]["stackGraph"] = graph;
+    revision
+}
+
+const DRAFT: (&str, &str) = ("draft", "Draft");
+const NEEDS_REVISION: (&str, &str) = ("needs-revision", "Needs Revision");
+
+#[tokio::test]
+async fn patches_in_a_stack_are_one_row_whatever_their_bugs() {
+    let t = Landing::start().await;
+    let draft = |id| revision(id, ME, DRAFT, &[]);
+    let mut empty = draft(32);
+    empty["fields"]["stackGraph"] = json!([]);
+    t.mine(vec![
+        // D11, between them, isn't listed.
+        stacked(draft(10), &[10, 11, 12]),
+        stacked(draft(12), &[10, 11, 12]),
+        stacked(draft(20), &[20, 21]),
+        stacked(draft(21), &[20, 21]),
+        // On its own, without the field, and with an empty one.
+        stacked(draft(30), &[30]),
+        draft(31),
+        empty,
+    ])
+    .await;
+
+    let entries = t.source("mine").fetch().await.unwrap();
+    let references: Vec<Vec<Reference>> = entries
+        .into_iter()
+        .map(|entry| match entry {
+            SourceEntry::Item(item) => item.references,
+            entry => panic!("not an item: {entry:?}"),
+        })
+        .collect();
+    let in_stack = |id: u64, lowest| vec![phab(id), bugzilla(id), phab_stack(lowest)];
+    let alone = |id: u64| vec![phab(id), bugzilla(id)];
+    assert_eq!(
+        references,
+        [
+            in_stack(10, "PHID-DREV-10"),
+            in_stack(12, "PHID-DREV-10"),
+            in_stack(20, "PHID-DREV-20"),
+            in_stack(21, "PHID-DREV-20"),
+            alone(30),
+            alone(31),
+            alone(32),
+        ]
+    );
+
+    t.show(&["mine"]).await;
+    assert_eq!(
+        t.rows().await,
+        [
+            vec!["D10", "D12"],
+            vec!["D20", "D21"],
+            vec!["D30"],
+            vec!["D31"],
+            vec!["D32"]
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stack_over_both_lists_is_one_row() {
+    let t = Landing::start().await;
+    let review = revision(
+        11,
+        ALICE,
+        ("needs-review", "Needs Review"),
+        &[(ME, "added")],
+    );
+    Mock::given(path("/api/differential.revision.search"))
+        .and(Params(Box::new(|p| {
+            p["constraints"]["reviewerPHIDs"] == json!([ME])
+        })))
+        .respond_with(page(json!([stacked(review, &[10, 11])]), None))
+        .with_priority(1)
+        .mount(&t.conduit)
+        .await;
+    Mock::given(path("/api/user.search"))
+        .respond_with(page(
+            json!([{ "phid": ALICE, "fields": { "username": "alice" } }]),
+            None,
+        ))
+        .mount(&t.conduit)
+        .await;
+    t.mine(vec![stacked(revision(10, ME, DRAFT, &[]), &[10, 11])])
+        .await;
+
+    t.show(&["review", "mine"]).await;
+    assert_eq!(t.rows().await, [["D10", "D11"]]);
+}
+
+#[tokio::test]
+async fn a_landed_patch_merging_leaves_the_rest_of_its_stack_listed() {
+    // D10 landed; D11 needs revision and D12 failed to land.
+    let mut t = Landing::start().await;
+    t.add_github().await;
+    let stack = [10, 11, 12];
+    t.mine(vec![
+        stacked(revision(11, ME, NEEDS_REVISION, &[]), &stack),
+        stacked(revision(12, ME, ("accepted", "Accepted"), &[]), &stack),
+    ])
+    .await;
+    t.published(vec![stacked(landed(10), &stack)]).await;
+    t.landings(json!({ "D10": [landing(9, "LANDED")], "D12": [landing(10, "FAILED")] }))
+        .await;
+    t.job_in(9, "LANDED", Some(&[10]), "firefox-autoland", Some(COMMIT))
+        .await;
+    t.job(10, "FAILED", Some(&[12])).await;
+    mock_compare(&t.github, COMMIT, comparison("ahead")).await;
+
+    // None of the jobs refers to the stack.
+    let (_, jobs) = fetch_all(&*t.source("mine")).await;
+    let jobs: Vec<_> = jobs
+        .into_iter()
+        .map(|job| (job.name, job.status, job.references))
+        .collect();
+    let job = |name: &str, status, id: u64| (name.into(), status, vec![phab(id), bugzilla(id)]);
+    assert_eq!(
+        jobs,
+        [
+            job("Review: Change 11", JobStatus::Failed, 11),
+            job("Review: Change 12", JobStatus::Complete, 12),
+            job("Merging: Change 10", JobStatus::InProgress, 10),
+            job("Landing: Change 12", JobStatus::Failed, 12),
+        ]
+    );
+
+    t.show(&["mine"]).await;
+    assert_eq!(t.rows().await, [["D11", "D12"]]);
+}
+
+#[tokio::test]
+async fn a_review_in_progress_hides_the_whole_stack() {
+    let t = Landing::start().await;
+    t.mine(vec![
+        stacked(
+            revision(10, ME, ("needs-review", "Needs Review"), &[]),
+            &[10, 11],
+        ),
+        stacked(revision(11, ME, NEEDS_REVISION, &[]), &[10, 11]),
+        revision(20, ME, DRAFT, &[]),
+    ])
+    .await;
+
+    t.show(&["mine"]).await;
+    assert_eq!(t.rows().await, [["D20"]]);
 }

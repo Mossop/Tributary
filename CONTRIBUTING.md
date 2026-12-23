@@ -662,6 +662,10 @@ Use the helpers in `server/src/sources/references.rs`:
 
 - `bugzilla` (id `<id>`) and `phab` (id `D<id>`). These always name
   Mozilla's Bugzilla and Phabricator, whichever instance the account is on.
+- `phab_stack`: a stack of Phabricator revisions, id the lowest PHID in it,
+  without a name. It's only for grouping the stack's revisions, so leave it
+  out of jobs, or one in progress for a landed revision hides the rest of
+  its stack.
 - `github_issue` and `github_pr` (id `<owner>/<repo>#<number>`, the owner
   and repository lowercased). These always name github.com, even for an
   Enterprise account. An issue and a pull request share a repository's
@@ -706,7 +710,8 @@ What the current sources reference:
   field, or a title starting "Bug N"). A leading "Bug N", and the
   separator after it (spaces, dashes, or `:`, `,` or `.` before a space:
   "Bug N:", "Bug N -"), is stripped from their titles, unless that's the
-  whole title.
+  whole title. Those in a stack with others also reference the stack
+  (`phab_stack`), on Mozilla's Phabricator.
 - GitHub issues and pull requests reference themselves; pull requests also
   reference the issues they close ("Fixes #12").
 - Google tasks reference themselves and any links (Bugzilla, Phabricator,
@@ -726,6 +731,6 @@ What the current sources reference:
   aren't resolved for jobs.
 - Phabricator landings (jobs) reference each revision reporting the
   landing (`phab`) and its bug, in ascending revision order; merging ones
-  only the landed (closed) revisions.
-- Phabricator reviews (jobs) reference what their revision's item does:
-  the revision and its bug.
+  only the landed (closed) revisions. They don't reference the stack.
+- Phabricator reviews (jobs) reference their revision and its bug, but not
+  its stack.

@@ -34,14 +34,18 @@ Try pushes, Phabricator landings and Phabricator reviews reference the bug
 as well as the revision, so while one runs, a new needinfo or review
 request on the same bug doesn't appear until it finishes. A review can
 wait for days, during which the bug's other items (another patch in the
-stack needing work, a review asked of the user on that bug) are hidden. One
+stack needing work, a review asked of the user on that bug) are hidden. The
+listed patches of a stack are one group whatever their bugs, so any of
+these jobs in progress for one hides everything about all of those bugs. One
 cancelled task also marks a whole push Cancelled, and that's remembered, so
 later failures in the push aren't reported.
 
 Left as is: hiding the bug's work while its job runs is the point of the
 feature, and a job can be hidden by hand. For reviews, by the owner's
 decision: the finished review job shows as complete or failed under
-"Waiting on" until hidden, which is the sign to look again.
+"Waiting on" until hidden, which is the sign to look again. Across the bugs
+of a stack too, by the owner's decision, to be consistent with stacks on
+one bug.
 
 ### A finished review doesn't wake a snoozed patch
 
@@ -76,6 +80,16 @@ groups. "Remove from group" only undoes links made by hand.
 Left as is. Grouping only on references that identify a piece of work, or
 letting "Remove from group" keep an item out for good, were both turned
 down.
+
+### Landed and abandoned patches still connect a stack
+
+A stack is every revision Phabricator links together, closed ones included
+(`phabricator/mod.rs`), so separate branches of work on top of a patch that
+landed or was abandoned long ago are one row, sharing a snooze and dates.
+
+Left as is, by the owner's decision: Phabricator's answer doesn't say which
+revisions are closed, so telling would need another search at each fetch,
+and a stack could split in two when a patch in the middle is closed.
 
 ### An item missing from one successful fetch loses its state
 

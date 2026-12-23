@@ -15,7 +15,9 @@
 //! workspace's host their link has. A Gmail conversation is `gmail`
 //! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
 //! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
-//! links to those, so they only refer to the items themselves. Any other web
+//! links to those, so they only refer to the items themselves. A stack of
+//! Phabricator revisions is `phab_stack` `<PHID of one of them>`, which only
+//! groups them, as nothing links to a stack either. Any other web
 //! link is `web` `<URL>`, without a fragment that's a place on the page (see
 //! [`web`]), in the normal form of the URL parser browsers and the server's
 //! HTTP client use, so that its host, as shown, as checked for shorteners and
@@ -382,6 +384,12 @@ pub fn bugzilla(id: impl std::fmt::Display) -> Reference {
 /// A Phabricator revision, by its number without the `D`.
 pub fn phab(id: impl std::fmt::Display) -> Reference {
     Reference::new("phab", format!("D{id}"))
+}
+
+/// A stack of Phabricator revisions, by the PHID of the revision chosen to
+/// stand for it.
+pub fn phab_stack(phid: &str) -> Reference {
+    Reference::new("phab_stack", phid.to_string())
 }
 
 /// A GitHub issue in `owner/repo`, in any case.
@@ -874,6 +882,11 @@ mod tests {
         assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
         assert_eq!(describe_all(google_task("t1")), (None, None, None));
         assert_eq!(describe_all(slack_todo("t1")), (None, None, None));
+    }
+
+    #[test]
+    fn stacks_have_no_name_or_link() {
+        assert_eq!(describe_all(phab_stack("PHID-DREV-1")), (None, None, None));
     }
 
     #[test]

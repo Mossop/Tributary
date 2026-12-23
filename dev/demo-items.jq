@@ -10,6 +10,8 @@ def date_at(hours): (now | floor) + hours * 3600 | strflocaltime("%Y-%m-%d");
 def on(days): date_at(days * 24);
 def bug(id): {source: "bugzilla", id: "\(id)"};
 def phab(id): {source: "phab", id: "D\(id)"};
+# A stack of revisions, by the lowest of their PHIDs.
+def phab_stack(phid): {source: "phab_stack", id: phid};
 def github_issue(repo; number): {source: "github_issue", id: "\(repo)#\(number)"};
 def github_pr(repo; number): {source: "github_pr", id: "\(repo)#\(number)"};
 def web(url): {source: "web", id: url};
@@ -107,6 +109,27 @@ def gmail(id): {source: "gmail", id: id};
     description: "D5310 · Needs Revision",
     context: "The user's revision D5310 \"Show a source's last error in its settings entry\" needs more work from them (status: Needs Revision).",
     references: [phab(5310), bug(1990002)]
+  },
+  # Two patches for different bugs, grouped as they're in one stack.
+  {
+    id: "stack-bottom",
+    kind: "patch",
+    title: "Move the tab hover preview into its own module",
+    url: "https://phabricator.services.mozilla.com/D5320",
+    modified: at(-9),
+    description: "D5320 · Changes Planned",
+    context: "The user's revision D5320 \"Move the tab hover preview into its own module\" needs more work from them (status: Changes Planned).",
+    references: [phab(5320), bug(1990003), phab_stack("PHID-DREV-demo5320")]
+  },
+  {
+    id: "stack-top",
+    kind: "patch",
+    title: "Show the tab's container in its hover preview",
+    url: "https://phabricator.services.mozilla.com/D5321",
+    modified: at(-8),
+    description: "D5321 · Draft",
+    context: "The user's revision D5321 \"Show the tab's container in its hover preview\" needs more work from them (status: Draft).",
+    references: [phab(5321), bug(1990004), phab_stack("PHID-DREV-demo5320")]
   },
   {
     id: "task-links",
