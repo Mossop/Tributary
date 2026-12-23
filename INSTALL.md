@@ -509,8 +509,9 @@ one of its quick actions.
 A Phabricator account and which patches to show:
 
 - **Patches to review**: revisions needing review where review is asked of
-  you, or of a group you're in. Revisions you've already accepted or
-  requested changes on are left out until they're updated. A group's request
+  you, or of a group you're in. Revisions you've accepted are left out, even
+  if they're updated afterwards; ones you requested changes on are left out
+  until they're back in review. A group's request
   is ignored when another member of that group is a reviewer themselves (and
   hasn't resigned). Your own revisions are left out.
 - **My patches**: your open revisions: drafts, those waiting for review,

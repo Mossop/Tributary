@@ -442,8 +442,8 @@ async fn lists_patches_waiting_for_my_review() {
                 ),
                 // My own.
                 revision(6, ME, needs_review, &[(GROUP, "added")]),
-                // I reviewed an older diff.
-                revision(7, ALICE, needs_review, &[(ME, "accepted-older")]),
+                // I requested changes, and it's back in review.
+                revision(7, ALICE, needs_review, &[(ME, "rejected")]),
             ]),
             None,
         ))

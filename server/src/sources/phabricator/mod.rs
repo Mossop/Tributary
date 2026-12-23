@@ -39,13 +39,16 @@ const FIREFOX: &str = "mozilla-firefox/firefox";
 /// it's merged.
 const MERGE_WINDOW: TimeDelta = TimeDelta::days(7);
 
-/// Reviewer statuses meaning a review is still wanted. `-older` means the
-/// review was of an earlier diff.
+/// Reviewer statuses meaning a review is still wanted, on a revision that
+/// needs review. A rejection that still stood would make the revision need
+/// revision instead, so `rejected` means review was asked for again since
+/// (`rejected-older` is what Phabricator used to call that). Accepting is
+/// final, even if the revision is updated afterwards.
 const PENDING: &[&str] = &[
     "added",
     "blocking",
     "commented",
-    "accepted-older",
+    "rejected",
     "rejected-older",
 ];
 
@@ -922,7 +925,12 @@ async fn reviews(
                     ReviewReason::Direct => {
                         let mine = revision.attachments.reviewers.reviewers.iter();
                         let status = mine.filter(|r| r.phid == me).map(|r| r.status.as_str());
-                        (me, status.into_iter().any(|s| s.ends_with("-older")))
+                        (
+                            me,
+                            status
+                                .into_iter()
+                                .any(|s| s == "rejected" || s.ends_with("-older")),
+                        )
                     }
                     ReviewReason::Group(group) => (group.as_str(), false),
                 };
@@ -1153,7 +1161,7 @@ mod tests {
         for status in PENDING {
             assert_eq!(reason(other, &[(ME, status)]), Some(ReviewReason::Direct));
         }
-        for status in ["accepted", "rejected", "resigned"] {
+        for status in ["accepted", "accepted-older", "resigned"] {
             assert_eq!(reason(other, &[(ME, status)]), None, "{status}");
         }
         // Reviewing directly takes precedence over a group request.

@@ -125,6 +125,9 @@ source contract and how the tests are set up.
   (or in draft, if never published) set the status with no `status`
   transaction. `update` on an accepted, in-review or draft revision doesn't
   change it. Checked in upstream's source and Mozilla's fork.
+  A reviewer's status in `differential.revision.search` doesn't say whether
+  their review was of an earlier diff: it stays `accepted` or `rejected`,
+  though the web UI shows "Prior Diff".
 - **Lando**: answers reqwest's HTTP/2 requests with a 406 (curl's are
   fine), hence `http1_only` on both clients that talk to it. Its API is
   public, so nothing is sent to authenticate. It leaves `revisions` out
