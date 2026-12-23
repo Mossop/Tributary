@@ -169,14 +169,14 @@ async fn new_items_notify_once() {
         [
             json!({
                 "title": "Item 1",
-                "body": "New in Source a",
+                "body": "New",
                 "url": "https://example.com/1",
                 "context": "default",
                 "tag": format!("item:{id}:1"),
             }),
             json!({
                 "title": "Item 2",
-                "body": "New in Source a",
+                "body": "New",
                 "url": "https://example.com/open",
                 "context": "default",
                 "tag": format!("item:{id}:2"),
@@ -251,7 +251,7 @@ async fn the_first_fetch_after_saving_doesnt_notify() {
     // The next one does.
     app.source("a").set_jobs(Vec::new());
     fetch_items(&app, "a", &id, [two, vec![item("3", 1, None)]].concat()).await;
-    assert_eq!(claimed(&app).await, ["Item 3 | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item 3 | New"]);
 }
 
 #[tokio::test]
@@ -264,7 +264,7 @@ async fn what_arrived_while_the_server_was_down_notifies() {
     source.set_items(vec![item("1", 1, None), item("2", 1, None)]);
     let app = app.restart("").await;
     refresh(&app, &id).await;
-    assert_eq!(claimed(&app).await, ["Item 2 | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item 2 | New"]);
 }
 
 #[tokio::test]
@@ -299,7 +299,7 @@ async fn hidden_kinds_notify() {
         .await;
     assert_eq!(status, StatusCode::OK);
     fetch_items(&app, "a", &id, vec![item("1", 1, None)]).await;
-    assert_eq!(claimed(&app).await, ["Item 1 | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item 1 | New"]);
 }
 
 #[tokio::test]
@@ -331,7 +331,7 @@ async fn an_item_two_sources_list_notifies_once() {
     fetch_items(&app, "a", &a, vec![item("1", 1, None)]).await;
     // Listed as the other's copy, as it was changed last.
     fetch_items(&app, "b", &b, vec![item("1", 2, None)]).await;
-    assert_eq!(claimed(&app).await, ["Item 1 | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item 1 | New"]);
 }
 
 #[tokio::test]
@@ -346,7 +346,7 @@ async fn items_created_from_the_dashboard_dont_notify() {
     // It's only forgiven once.
     fetch_items(&app, "a", &id, Vec::new()).await;
     fetch_items(&app, "a", &id, vec![item("mine", 1, None)]).await;
-    assert_eq!(claimed(&app).await, ["Item mine | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item mine | New"]);
 }
 
 #[tokio::test]
@@ -472,7 +472,7 @@ async fn new_items_waking_a_group_notify_once() {
     // From one that does, only the item.
     snooze(&app, &id, "1", json!({ "until": null })).await;
     fetch_items(&app, "a", &id, vec![first, about("2", vec![bugzilla(1)])]).await;
-    assert_eq!(claimed(&app).await, ["Item 2 | New in Source a"]);
+    assert_eq!(claimed(&app).await, ["Item 2 | New"]);
 }
 
 #[tokio::test]
@@ -525,14 +525,14 @@ async fn jobs_notify_of_each_status() {
         claim(&app).await,
         [json!({
             "title": "Job j",
-            "body": "Source a: Started",
+            "body": "Started",
             "url": "https://ci.example/j",
             "context": "default",
             "tag": format!("job:{id}:j"),
         })]
     );
     fetch_jobs(&app, "a", &id, vec![job("j", JobStatus::Failed)]).await;
-    assert_eq!(claimed(&app).await, ["Job j | Source a: Failed"]);
+    assert_eq!(claimed(&app).await, ["Job j | Failed"]);
 
     // One already finished when it appears does too. Several changes before
     // they're claimed are one, of how it is now.
@@ -544,7 +544,7 @@ async fn jobs_notify_of_each_status() {
     }
     assert_eq!(
         claimed(&app).await,
-        ["Job j | Source a: Cancelled", "Job k | Source a: Complete"]
+        ["Job j | Cancelled", "Job k | Complete"]
     );
 
     // Gone before it's claimed.
@@ -582,7 +582,7 @@ async fn jobs_snoozed_until_their_status_changes_notify_when_it_does() {
     fetch_jobs(&app, "a", &id, vec![renamed]).await;
     assert!(claim(&app).await.is_empty());
     fetch_jobs(&app, "a", &id, vec![job("j", JobStatus::Complete)]).await;
-    assert_eq!(claimed(&app).await, ["Job j | Source a: Complete"]);
+    assert_eq!(claimed(&app).await, ["Job j | Complete"]);
 }
 
 #[tokio::test]
@@ -607,13 +607,13 @@ async fn jobs_back_from_a_timed_snooze_notify_if_their_status_changed() {
     assert!(claim(&app).await.is_empty());
 
     assert!(sweep(&app.pool, hours(2)).await.unwrap());
-    assert_eq!(claimed(&app).await, ["Job j | Source a: Complete"]);
+    assert_eq!(claimed(&app).await, ["Job j | Complete"]);
     assert!(!sweep(&app.pool, hours(2)).await.unwrap());
 
     // Having ended, changes notify as they come.
     jobs[1].status = JobStatus::Failed;
     fetch_jobs(&app, "a", &id, jobs).await;
-    assert_eq!(claimed(&app).await, ["Job k | Source a: Failed"]);
+    assert_eq!(claimed(&app).await, ["Job k | Failed"]);
 }
 
 #[tokio::test]
@@ -630,7 +630,7 @@ async fn turning_notifications_on_doesnt_bring_up_the_past() {
         job("k", JobStatus::InProgress),
     ];
     fetch_jobs(&app, "a", &id, jobs).await;
-    assert_eq!(claimed(&app).await, ["Job k | Source a: Started"]);
+    assert_eq!(claimed(&app).await, ["Job k | Started"]);
 }
 
 #[tokio::test]

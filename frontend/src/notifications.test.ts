@@ -32,7 +32,7 @@ function claimed(
 ): ClaimedNotification {
   return {
     title: "Fix the thing",
-    body: "New in GitHub",
+    body: "New",
     url: null,
     context: "work",
     tag: "item:1",
@@ -102,14 +102,8 @@ describe("show", () => {
   it("shows each notification", () => {
     show([claimed(), claimed({ title: "Other", tag: "item:2" })], vi.fn());
     expect(shown.map((n) => [n.title, n.options])).toEqual([
-      [
-        "Fix the thing",
-        { body: "New in GitHub", tag: "item:1", icon: "/tributary.svg" },
-      ],
-      [
-        "Other",
-        { body: "New in GitHub", tag: "item:2", icon: "/tributary.svg" },
-      ],
+      ["Fix the thing", { body: "New", tag: "item:1", icon: "/tributary.svg" }],
+      ["Other", { body: "New", tag: "item:2", icon: "/tributary.svg" }],
     ]);
   });
 

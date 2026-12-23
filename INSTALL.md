@@ -1009,6 +1009,9 @@ don't notify.) You're notified of:
   brings a group back and notifies itself, the group doesn't as well.
 - A job appearing, whatever its status, and each change of its status.
 
+A notification has the title of the item, group or job, with “New”, “Back from
+snooze” or the job's status under it.
+
 You're not notified of:
 
 - What a source's first successful update after it's added or its settings

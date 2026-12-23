@@ -2183,10 +2183,7 @@ async fn merges_notify_once_and_bring_back_their_bugs() {
     }
     assert_eq!(
         notified,
-        [(
-            "Merging: Change 20".to_string(),
-            "Phabricator: Complete".to_string()
-        )]
+        [("Merging: Change 20".to_string(), "Complete".to_string())]
     );
 }
 

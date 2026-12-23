@@ -1248,7 +1248,7 @@ describe("Store", () => {
     let claimUrl = "/api/notifications/claim";
     let claimed: ClaimedNotification = {
       title: "Fix the thing",
-      body: "New in GitHub",
+      body: "New",
       url: null,
       context: "home",
       tag: "t",

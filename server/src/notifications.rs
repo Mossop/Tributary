@@ -205,7 +205,7 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
                 };
                 notifications.push(Notification {
                     title: job.job.name.clone(),
-                    body: format!("{}: {status}", source.name),
+                    body: status.to_string(),
                     url: Some(job.job.url.clone()),
                     context: source.contexts.first().cloned(),
                     tag: format!("job:{}:{}", row.source_id, row.thing_id),
@@ -252,7 +252,7 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
         {
             notifications.push(Notification {
                 title,
-                body: format!("New in {}", source.name),
+                body: "New".to_string(),
                 url: Some(link.unwrap_or(url)),
                 context: Some(context.to_string()),
                 tag: format!("item:{}:{}", row.source_id, row.thing_id),
