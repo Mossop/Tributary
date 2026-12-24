@@ -143,6 +143,8 @@ tests in `server/tests/` drive the whole server through its API:
   it through the API and `source(key)` returns its controllable
   `TestSource` (`set_items`, `set_events`, `set_jobs`, `set_error`,
   `fetches`, `performed`, `set_series_ended` and `series_checked`…).
+  `claim(context)` claims notifications, as a browser showing the context
+  does; claim once before adding sources, as the first only starts watching.
   `start_with(toml, pool)` takes configuration, e.g. a `[server] timezone`,
   and `start_polling(active, idle)` polling intervals.
 - `common::time(day)` is an instant and `common::date(day)` a date, both in
@@ -295,13 +297,22 @@ registry of source types and the running sources.
   to the `notifications` table: `db::replace_items` a new item,
   `jobs::replace_jobs` a job whose status isn't its `notified_status` (what
   the user was last told), `groups::regroup` a group it wakes, and
-  `notifications::sweep`, run every 30 seconds, the groups and jobs whose
-  timed snooze ran out, which it clears. A saved source is quiet
-  (`notify_quiet`) until its next store is done, and
+  `notifications::sweep`, run every 30 seconds and before each claim, the
+  groups and jobs whose timed snooze ran out, which it clears. A saved
+  source is quiet (`notify_quiet`) until its next successful fetch, and
   `SourceHandle::created` keeps an item created from the dashboard from
-  being logged. `POST /api/notifications/claim` deletes everything logged
-  and returns what's still worth showing as `{title, body, url, context,
-  tag}`, worked out from what's stored then.
+  being logged. `POST /api/contexts/{context}/notifications/claim` deletes
+  what's logged for the context (its groups, and the items and jobs of its
+  sources) and returns what's still worth showing in it as `{title, body, url,
+  context, tag}`, worked out from what's stored then. It also notes the time
+  in the context's `watched`: each browser claims for the context it shows
+  every minute, so one claimed for within 5 minutes (`KEEP`, also how long
+  what's logged is kept) is being watched. A claim for one that isn't starts
+  afresh instead: it returns nothing, drops what's logged and makes the
+  context's sources quiet, leaving those in another watched context alone.
+  `PUT /api/contexts/{context}/muted` turns a context's notifications off and
+  on, clearing `watched` so that unmuting starts afresh; claims for a muted
+  context do nothing.
 - **Settings** (`settings.rs`) are the contexts and sources (each in one
   or more contexts), stored in SQLite and changed at runtime;
   `Workspace::run`/`stop` start and stop sources as they change, aborting
@@ -314,9 +325,10 @@ registry of source types and the running sources.
   (502 when a source's service failed). Changes are broadcast (`events.rs`)
   and streamed to browsers over SSE at `/api/events` as `source-updated`,
   `group-state-changed`, `settings-changed`, `preferences-changed`
-  (a context's hidden kinds and collapsed sections, with their new values,
-  which browsers apply without reloading) and `notifications-waiting` (there
-  are notifications to claim, sent again while some are left unclaimed); a
+  (a context's hidden kinds, collapsed sections and whether it's muted, with
+  their new values, which browsers apply without reloading) and
+  `notifications-waiting` (there are notifications to claim, in whichever
+  context, sent again while some are left unclaimed); a
   browser that falls
   behind gets `missed-events` instead of what it missed, and reloads
   everything as it does when the stream opens again. The routes are all listed
@@ -337,8 +349,11 @@ A single page app of Lit components with no framework beyond that.
   the sources and the settings each run one at a time: those asked for
   while one runs make one more run after it, except that navigating loads
   the new route's items at once. It also claims and shows the notifications
-  waiting when the stream opens, when it missed events and on
-  `notifications-waiting`, if the browser allows notifications. `route.ts` maps `/c/<context>[/snoozed]`,
+  waiting for the context shown (in settings, the last one viewed), if the
+  browser allows notifications: on loading, before asking for a refresh, on
+  moving to another context, when the stream opens, when it missed events, on
+  `notifications-waiting`, on unmuting, and every minute even while the page
+  is hidden. `route.ts` maps `/c/<context>[/snoozed]`,
   `/settings/c/<context>` and `/settings/accounts`.
 - `components/app-shell.ts` is the page: the header and kind filter, the
   Today and Everything else sections of `item-row`s (one per group), the

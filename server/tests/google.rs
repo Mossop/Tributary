@@ -1561,6 +1561,7 @@ async fn tasks_created_in_the_default_list_dont_notify() {
         .mount(&google)
         .await;
     mock_insert_task(&google, "inbox", json!({ "title": "Mine" })).await;
+    app.claim("default").await;
     let (status, source) = app
         .request(
             Method::POST,
@@ -1591,12 +1592,8 @@ async fn tasks_created_in_the_default_list_dont_notify() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    let (_, notifications) = app
-        .request(Method::POST, "/api/notifications/claim", None)
-        .await;
+    let notifications = app.claim("default").await;
     let titles: Vec<&str> = notifications
-        .as_array()
-        .unwrap()
         .iter()
         .map(|n| n["title"].as_str().unwrap())
         .collect();

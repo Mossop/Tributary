@@ -767,6 +767,9 @@ why. Removing a context takes it out of its other sources' contexts, and
 its groups' snoozes, dates and titles go with it, as its confirmation
 warns.
 
+A context whose sources have [notifications](#notifications) on has a bell
+button in its header, which [mutes](#muting-a-context) them.
+
 ### The list
 
 Items are sorted by the later of their due and scheduled dates (or the one
@@ -1001,12 +1004,14 @@ A source can show desktop notifications, off unless you tick
 Notifications in its settings. (Calendars don't have it, as their events
 don't notify.) You're notified of:
 
-- A new item: one the source didn't return before. An item in several
-  contexts notifies once.
+- A new item: one the source didn't return before, unless the context being
+  shown leaves it out of its list. An item in several contexts notifies once,
+  in one of those a browser is showing.
 - A group back from a snooze: its time ran out, the author replied (or
   nothing left in the group can say) or a new item joined it. One of its
   items being from a source with notifications on is enough. When a new item
-  brings a group back and notifies itself, the group doesn't as well.
+  brings a group back and notifies itself, the group doesn't as well, though
+  in another context being shown, where it's a group of its own, it may.
 - A job appearing, whatever its status, and each change of its status.
 
 A notification has the title of the item, group or job, with “New”, “Back from
@@ -1015,9 +1020,12 @@ snooze” or the job's status under it.
 You're not notified of:
 
 - What a source's first successful update after it's added or its settings
-  are saved (its contexts included) brings, as that's mostly not news.
-  Restarting Tributary isn't saving: what arrived while it was down does
-  notify.
+  are saved (its contexts included) brings, nor of a group that brings back,
+  as that's mostly not news.
+  Restarting Tributary isn't saving: what arrived while it was down for a
+  few minutes does notify.
+- What happened while no browser was showing the context, or while it was
+  [muted](#muting-a-context).
 - A [merge to mozilla-central](#phabricator) first seen over a day after its
   landing was requested, or snoozed until over a day after it's seen.
 - Items you create from the dashboard.
@@ -1030,8 +1038,12 @@ Items hidden by a context's kind buttons notify all the same.
 
 Notifications are shown by a dashboard open in a browser tab, in a browser
 you've allowed to show them; browsers only offer that for a dashboard on
-`https` or `localhost`. Whichever tab asks first shows them, so each is shown
-once across all your browsers and devices.
+`https` or `localhost`. A tab only shows those of the context it's on (in
+settings, of the context you last viewed in it), even while it's in the
+background. So with work and home open in a browser each, each browser
+notifies you of its own. When several tabs, browsers or devices show a
+context, or contexts sharing a source, whichever asks first takes a
+notification, so none is shown twice.
 
 Ticking Notifications asks for the browser you're using to be allowed to
 show them. In another browser, Settings shows a line saying it hasn't been
@@ -1040,16 +1052,38 @@ refused, allow notifications for the dashboard in the browser's own site
 settings. A source can have notifications on whatever this browser allows,
 for others to show them.
 
-With no allowed browser showing the dashboard they wait for one, for up to
-7 days. Anything no longer worth showing by then is dropped: what's gone (a
-merge to mozilla-central goes after a day), items snoozed or left out of the list by a
-[job in progress](#jobs), and hidden or snoozed jobs. A job that changed several
-times is shown once, as it is now. Clicking a notification opens the item or
-job in a new tab, or for a group of several items shows its context on the
-dashboard.
+With no allowed browser showing a context, its notifications are lost:
+close work's browser in the evening and you hear nothing from work until you
+open it again, and nothing then of what you missed. A context counts as
+shown until 5 minutes after a browser last asked for its notifications,
+which it does every minute, so reloading the page or restarting Tributary or
+the browser loses nothing. After longer than that the context starts afresh:
+its waiting notifications are dropped, and the next successful update of
+each of its sources notifies of nothing, as it's catching up: anything that
+arrives just before that update is taken for missed too. (Except a
+source also in another context that was being shown all along, which goes on
+notifying.) A tab the browser has put to sleep to save memory doesn't count
+as showing its context, nor does a computer that's asleep.
+
+Anything no longer worth showing once a browser asks is dropped: what's gone,
+items snoozed or left out of the list by a [job in progress](#jobs) in the
+context it's showing, even if another context lists them, and hidden or
+snoozed jobs. A job that changed several times is shown once, as it
+is now. Clicking a notification opens the item or job in a new tab, or for a
+group of several items shows its context on the dashboard.
 
 A snooze running out is noticed within 30 seconds, so its notification can
 be that late.
+
+#### Muting a context
+
+The bell button in the header turns the notifications of the context you're
+viewing off, in every browser, until you press it again; it's crossed out
+while they're off. It's there when one of the context's sources has
+notifications on, and while the context is muted. Notifications from while
+it was muted are lost, however briefly that was, and after unmuting it
+starts afresh as above. Muting a context doesn't affect the others: a source
+that's also in another one still notifies there.
 
 ### Refreshing
 

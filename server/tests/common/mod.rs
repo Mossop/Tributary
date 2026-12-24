@@ -555,6 +555,16 @@ impl TestApp {
         assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
+    /// Claims a context's notifications, as a browser showing it does. The
+    /// first claim only starts watching it: claim once before adding the
+    /// sources whose notifications a test checks.
+    pub async fn claim(&self, context: &str) -> Vec<Value> {
+        let path = format!("/api/contexts/{context}/notifications/claim");
+        let (status, body) = self.request(Method::POST, &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.as_array().unwrap().clone()
+    }
+
     /// The items of the groups returned by a list endpoint, in order.
     pub async fn items_at(&self, uri: &str) -> Value {
         self.get(uri)

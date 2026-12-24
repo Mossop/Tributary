@@ -2,12 +2,14 @@
 //! the sources they turned them on for.
 //!
 //! What notices something (a fetch being stored, a group waking, a snooze
-//! running out) hands it to [`log`], which keeps it until a browser tab asks
-//! for what's waiting with [`claim`] and shows it. Only what happened is
-//! logged: what to say, and whether there's still anything to say, is worked
-//! out from what's stored when it's claimed.
+//! running out) hands it to [`log`], which keeps it until a browser tab
+//! showing a context it's in asks for that context's with [`claim`] and shows
+//! it. A context is watched while a browser keeps asking, and what happens
+//! while it isn't is never shown. Only what happened is logged: what to say,
+//! and whether there's still anything to say, is worked out from what's
+//! stored when it's claimed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -22,8 +24,10 @@ use crate::events::{Event, Events};
 use crate::sources::JobStatus;
 use crate::{jobs, settings};
 
-/// How long a notification waits to be claimed.
-const KEEP: TimeDelta = TimeDelta::days(7);
+/// How long a notification waits to be claimed, and a context counts as
+/// watched after a claim. Browsers claim every minute, so this gets one past
+/// a restart of the server or a page load.
+const KEEP: TimeDelta = TimeDelta::minutes(5);
 
 /// How often to look for snoozes that have run out.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
@@ -50,7 +54,8 @@ pub(crate) enum Happened<'a> {
 /// What a fetch being stored shouldn't notify about.
 #[derive(Debug, Clone, Default)]
 pub struct Quiet {
-    /// Anything: it's the source's first since it was saved.
+    /// Anything: it's the source's first since it was saved, or since a
+    /// browser came back to its context (see [`claim`]).
     pub all: bool,
     /// Items created from the dashboard, by id.
     pub items: HashSet<String>,
@@ -137,46 +142,95 @@ struct Row {
     context_id: Option<String>,
 }
 
-/// Takes every notification waiting, so no other claim gets them, and
-/// returns those still worth showing as things are now. Left out are
-/// anything that's gone, items and groups not in the main list of any of
-/// their contexts (snoozed, or with a job in progress), hidden and snoozed
-/// jobs, and groups with a new item that's being notified of itself. Each
-/// item, group and job is notified of once.
-pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<Notification>> {
-    let mut rows: Vec<Row> = sqlx::query_as(
-        "DELETE FROM notifications RETURNING id, kind, source_id, thing_id, context_id",
-    )
-    .fetch_all(pool)
-    .await?;
+/// Notes that `context` is being watched and takes its notifications
+/// waiting: its groups', and its sources' items' and jobs', whichever other
+/// contexts those are in. Nothing if it's muted, which isn't watching it. The
+/// first claim in over [`KEEP`] starts afresh: it drops them, and keeps what
+/// the next fetch of each source brings quiet, as that's what was missed.
+/// Sources in another context being watched are left alone, as they've gone
+/// on notifying there.
+async fn take(pool: &SqlitePool, context: &str, now: DateTime<Utc>) -> sqlx::Result<Vec<Row>> {
+    let watched_since = (now - KEEP).timestamp_millis();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let unmuted: Option<(Option<i64>,)> =
+        sqlx::query_as("SELECT watched FROM contexts WHERE id = ?1 AND NOT muted")
+            .bind(context)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((watched,)) = unmuted else {
+        return Ok(Vec::new());
+    };
+    sqlx::query("UPDATE contexts SET watched = ?1 WHERE id = ?2")
+        .bind(now.timestamp_millis())
+        .bind(context)
+        .execute(&mut *tx)
+        .await?;
+    let rows = if watched.is_some_and(|watched| watched >= watched_since) {
+        sqlx::query_as(
+            "DELETE FROM notifications
+             WHERE context_id = ?1
+                OR (context_id IS NULL
+                    AND source_id IN (SELECT source_id FROM source_contexts WHERE context_id = ?1))
+             RETURNING id, kind, source_id, thing_id, context_id",
+        )
+        .bind(context)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        let quieted: Vec<String> = sqlx::query_scalar(
+            "UPDATE sources SET notify_quiet = TRUE
+             WHERE id IN (SELECT source_id FROM source_contexts WHERE context_id = ?1)
+               AND NOT EXISTS (
+                   SELECT 1 FROM source_contexts sc JOIN contexts c ON c.id = sc.context_id
+                   WHERE sc.source_id = sources.id AND c.id != ?1
+                     AND NOT c.muted AND c.watched >= ?2)
+             RETURNING id",
+        )
+        .bind(context)
+        .bind(watched_since)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM notifications
+             WHERE context_id = ?1
+                OR (context_id IS NULL AND source_id IN (SELECT value FROM json_each(?2)))",
+        )
+        .bind(context)
+        .bind(serde_json::to_string(&quieted).expect("ids serialize"))
+        .execute(&mut *tx)
+        .await?;
+        Vec::new()
+    };
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Takes the notifications waiting for a context (see [`take`]), so no
+/// other claim gets them, and returns those still worth showing as things
+/// are now. Left out are anything that's gone, items and groups not in the
+/// context's main list (snoozed, or with a job in progress), even if another
+/// context lists them, hidden and snoozed jobs, and groups with a new item
+/// that's being notified of itself. Each item, group and job is notified of
+/// once.
+pub async fn claim(
+    pool: &SqlitePool,
+    context: &str,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Vec<Notification>> {
+    let mut rows = take(pool, context, now).await?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
     // Items first, as they decide which groups are left out.
     rows.sort_by_key(|row| (row.kind != "item", row.id));
 
-    let sources: HashMap<String, settings::SourceRecord> = settings::list_sources(pool)
-        .await?
-        .into_iter()
-        .map(|source| (source.id.clone(), source))
-        .collect();
-    let source_ids: Vec<&str> = sources.keys().map(String::as_str).collect();
+    let source_ids = settings::context_source_ids(pool, context).await?;
+    let source_ids: Vec<&str> = source_ids.iter().map(String::as_str).collect();
     let jobs = jobs::list_jobs(pool, &source_ids, now).await?;
-    // Each context's main list.
-    let mut lists: HashMap<String, Vec<Group>> = HashMap::new();
-    for context in settings::list_contexts(pool).await? {
-        let source_ids: Vec<&str> = sources
-            .values()
-            .filter(|source| source.contexts.contains(&context.id))
-            .map(|source| source.id.as_str())
-            .collect();
-        let groups = db::list_groups(pool, &context.id, &source_ids, Filter::Active, now).await?;
-        lists.insert(context.id, groups);
-    }
+    let groups = db::list_groups(pool, context, &source_ids, Filter::Active, now).await?;
     // By URL, as the list has only one source's copy of an item.
-    let group_of = |context: &str, url: &str| {
-        lists
-            .get(context)?
+    let group_of = |url: &str| {
+        groups
             .iter()
             .find(|group| group.items.iter().any(|item| item.url == url))
     };
@@ -186,9 +240,6 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
     let mut groups_seen: HashSet<i64> = HashSet::new();
     let mut jobs_seen: HashSet<(String, String)> = HashSet::new();
     for row in rows {
-        let Some(source) = sources.get(&row.source_id) else {
-            continue;
-        };
         if row.kind == "job" {
             let job = jobs
                 .iter()
@@ -207,7 +258,7 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
                     title: job.job.name.clone(),
                     body: status.to_string(),
                     url: Some(job.job.url.clone()),
-                    context: source.contexts.first().cloned(),
+                    context: Some(context.to_string()),
                     tag: format!("job:{}:{}", row.source_id, row.thing_id),
                 });
             }
@@ -224,10 +275,11 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
         let Some((title, url, link)) = item else {
             continue;
         };
-        if let Some(context) = row.context_id {
-            if let Some(group) = group_of(&context, &url)
-                && groups_seen.insert(group.id)
-            {
+        let Some(group) = group_of(&url) else {
+            continue;
+        };
+        if row.context_id.is_some() {
+            if groups_seen.insert(group.id) {
                 notifications.push(Notification {
                     title: group_title(group).to_string(),
                     body: "Back from snooze".to_string(),
@@ -236,20 +288,13 @@ pub async fn claim(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<Vec<No
                         _ => None,
                     },
                     tag: format!("group:{context}:{}", group.id),
-                    context: Some(context),
+                    context: Some(context.to_string()),
                 });
             }
             continue;
         }
-        let listed: Vec<(&String, &Group)> = source
-            .contexts
-            .iter()
-            .filter_map(|context| Some((context, group_of(context, &url)?)))
-            .collect();
-        groups_seen.extend(listed.iter().map(|(_, group)| group.id));
-        if let Some((context, _)) = listed.first()
-            && items_seen.insert(url.clone())
-        {
+        groups_seen.insert(group.id);
+        if items_seen.insert(url.clone()) {
             notifications.push(Notification {
                 title,
                 body: "New".to_string(),

@@ -49,6 +49,11 @@ pub fn router(workspace: AppState) -> Router {
             "/contexts/{context}/collapsed-sections",
             put(settings_api::set_collapsed_sections),
         )
+        .route("/contexts/{context}/muted", put(settings_api::set_muted))
+        .route(
+            "/contexts/{context}/notifications/claim",
+            post(items::claim_notifications),
+        )
         .route("/contexts/{context}/items", get(items::context_items))
         .route("/contexts/{context}/snoozed", get(items::context_snoozed))
         .route("/contexts/{context}/agenda", get(items::context_agenda))
@@ -116,7 +121,6 @@ pub fn router(workspace: AppState) -> Router {
             put(items::snooze_job).delete(items::unsnooze_job),
         )
         .route("/jobs/{source}/{job}/hide", post(items::hide_job))
-        .route("/notifications/claim", post(items::claim_notifications))
         .route("/activity", post(items::activity))
         .route("/events", get(items::events))
         .fallback(|| async { ApiError::NotFound("not found".to_string()) });

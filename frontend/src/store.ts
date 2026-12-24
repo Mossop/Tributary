@@ -34,7 +34,8 @@ export function eventKey(event: AgendaEvent): string {
   return `${event.source_id}/${event.id}`;
 }
 
-/** How often to tell the server we're active and reload while visible. */
+/** How often to claim notifications, and while visible tell the server we're
+ * active and reload. */
 export const ACTIVITY_INTERVAL_MS = 60_000;
 
 /** How long to wait before trying again to load the dashboard or to open
@@ -284,6 +285,9 @@ export class Store extends EventTarget {
   async start(route: Route) {
     this.openEvents();
     this.timer = setInterval(() => {
+      // Even while hidden: it's how the server knows a browser is open to
+      // show the context's notifications.
+      this.claimNotifications();
       if (document.visibilityState == "visible") {
         this.tick();
       }
@@ -329,6 +333,9 @@ export class Store extends EventTarget {
     }
     await this.navigate(route);
     this.update({ loaded: true });
+    // First, so the server knows that what the refresh brings was missed, if
+    // no browser was showing the context.
+    await this.claimNotifications();
     await this.refresh(true);
   }
 
@@ -502,7 +509,9 @@ export class Store extends EventTarget {
   /** Shows a context's changed preferences. */
   private setPreferences(
     id: string,
-    changes: Partial<Pick<Context, "hidden_kinds" | "collapsed_sections">>,
+    changes: Partial<
+      Pick<Context, "hidden_kinds" | "collapsed_sections" | "muted">
+    >,
   ) {
     this.preferenceChanges++;
     this.preferencesChanged.set(id, this.preferenceChanges);
@@ -557,6 +566,37 @@ export class Store extends EventTarget {
     }
   }
 
+  /** Whether the current context's notifications are off. */
+  muted(): boolean {
+    let context = this.state.contexts.find(
+      (c) => c.id == this.state.route.context,
+    );
+    return context?.muted ?? false;
+  }
+
+  /** Turns the current context's notifications off or on. The change is
+   * shown straight away and saved in the background. */
+  async toggleMuted() {
+    let id = this.state.route.context;
+    if (id == null) {
+      return;
+    }
+    this.clearError();
+    let before = this.muted();
+    this.setPreferences(id, { muted: !before });
+    try {
+      await this.savePreferences(id, api.setMuted(id, !before));
+    } catch (error) {
+      this.setPreferences(id, { muted: before });
+      this.fail(error);
+      return;
+    }
+    // Once unmuted they start with the next claim.
+    if (before) {
+      this.claimNotifications();
+    }
+  }
+
   /** The sources shown in the current context. */
   contextSources(): Source[] {
     let context = this.state.route.context;
@@ -597,6 +637,7 @@ export class Store extends EventTarget {
     // loads.
     let keep = route.context == null || route.context == this.lastContext;
     let snoozed = keep ? this.state.snoozed : [];
+    let claimedFor = this.claimContext();
     if (route.context != null) {
       this.setLastContext(route.context);
     }
@@ -610,6 +651,10 @@ export class Store extends EventTarget {
       hiddenEvents: [],
       itemsLoaded: false,
     });
+    // `load` claims once it's done.
+    if (this.state.loaded && this.claimContext() != claimedFor) {
+      this.claimNotifications();
+    }
     // Not after a load that's running, which was for the old route.
     await this.itemsReload.now();
   }
@@ -865,6 +910,7 @@ export class Store extends EventTarget {
               ...context,
               hidden_kinds: shown.hidden_kinds,
               collapsed_sections: shown.collapsed_sections,
+              muted: shown.muted,
             }
           : context;
       });
@@ -901,6 +947,7 @@ export class Store extends EventTarget {
         this.setPreferences(event.context, {
           hidden_kinds: event.hidden_kinds,
           collapsed_sections: event.collapsed_sections,
+          muted: event.muted,
         });
       }
       return;
@@ -925,22 +972,31 @@ export class Store extends EventTarget {
     }
   }
 
-  /** Claims and shows the notifications waiting, one claim at a time, if
-   * this browser is allowed to show them. */
+  /** The context to claim notifications for: the one shown, or in settings
+   * the last one viewed. */
+  private claimContext(): string | null {
+    let id = this.state.route.context ?? this.lastContext;
+    return this.state.contexts.find((c) => c.id == id)?.id ?? null;
+  }
+
+  /** Claims and shows the context's notifications waiting, one claim at a
+   * time, if this browser is allowed to show them. */
   claimNotifications(): Promise<void> {
     return this.notificationsClaim.run();
   }
 
   private async claimAndShow() {
-    // Claiming takes them from every other tab, so only to show them.
-    if (this.notifications.permission() != "granted") {
+    // Claiming takes them from every other tab, and says that this one is
+    // there to show them, so only if it can.
+    let context = this.claimContext();
+    if (context == null || this.notifications.permission() != "granted") {
       return;
     }
     let claimed: ClaimedNotification[];
     try {
-      claimed = await api.claimNotifications();
+      claimed = await api.claimNotifications(context);
     } catch {
-      // The server says again that they're waiting.
+      // Tried again within a minute.
       return;
     }
     this.notifications.show(claimed, this.openContext);

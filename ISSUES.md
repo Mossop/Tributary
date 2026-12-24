@@ -60,16 +60,46 @@ Left as is, by the owner's decision: the finished review job under
 
 A "Merging" job goes a day after it's seen complete (`keep_finished`,
 `jobs.rs`), whether or not it was notified. So one snoozed until later than
-that goes, snooze and all, without notifying, as does one no browser claims
-in time. One first seen already complete counts the day from when its
-landing was requested, so if Tributary was down or the source failing from
-before the landing closed its revision until over a day after the request,
-it's never shown.
+that goes, snooze and all, without notifying. One first seen already
+complete counts the day from when its landing was requested, so if Tributary
+was down or the source failing from before the landing closed its revision
+until over a day after the request, it's never shown.
 
 Left as is: finished merges are only wanted for a day, by the owner's
 decision. Counting from the end of a snooze would mean keeping that after
 the sweep clears it, and counting from the start is what stops old merges
 coming back once they've gone.
+
+### Contexts sharing a source that notifies don't share its notifications well
+
+A claim takes the new items of all the context's sources
+(`notifications::claim`), so one the claiming context doesn't list, being
+snoozed or hidden by a job there, is dropped, and a browser showing another
+context that does list it never hears of it. A new item waking a snoozed
+group in both contexts can show as new in one and as the group being back in
+the other.
+
+Left as is: it takes a source that notifies and is in several contexts, both
+being shown, and handling it would need contexts to coordinate their claims.
+
+### News just after a context starts afresh is silent
+
+When a context is opened after a while, or unmuted, each of its sources is
+quiet until its next successful fetch (`notify_quiet`), so real news that
+arrives before then doesn't notify either. For a source fetched just before,
+that's up to a polling interval.
+
+Left as is: a fetch can't tell what was missed from what has just arrived.
+Asking for a refresh at once would shorten it.
+
+### A fetch finishing as its source is saved can end the new quiet
+
+`save_and_run` saves a source, making it quiet, before stopping its old
+polling task. If that task finishes an unchanged fetch in between, it clears
+the quiet the save just set, as `db::record_success` always does, and what
+the changed settings bring notifies.
+
+Left as is: the window is tiny, and the result is a few extra notifications.
 
 ### A Lando failure stops every patch and review job updating
 

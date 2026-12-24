@@ -83,7 +83,14 @@ let tasks: SourceType = {
 };
 
 function context(id: string, name: string): Context {
-  return { id, name, icon: null, hidden_kinds: [], collapsed_sections: [] };
+  return {
+    id,
+    name,
+    icon: null,
+    hidden_kinds: [],
+    collapsed_sections: [],
+    muted: false,
+  };
 }
 
 let work = context("work", "Work");

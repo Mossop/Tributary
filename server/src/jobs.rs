@@ -102,7 +102,8 @@ fn expired_by(job: &SourceJob, now: DateTime<Utc>) -> Option<i64> {
 /// A snooze until the status changes ends when the status differs
 /// from the one it was snoozed in.
 ///
-/// If the source notifies, and unless `quiet`, jobs whose status isn't what
+/// If the source notifies, and unless `quiet` or it's been made quiet since
+/// that was read, jobs whose status isn't what
 /// the user was last told (new ones included) are logged to notify them of,
 /// except hidden and snoozed ones. The status counts as told either way,
 /// except for snoozed jobs, whose snooze ending compares it, so turning
@@ -115,10 +116,11 @@ pub async fn replace_jobs(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let notify: bool = sqlx::query_scalar("SELECT notify FROM sources WHERE id = ?1")
-        .bind(source_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let notify: bool =
+        sqlx::query_scalar("SELECT notify AND NOT notify_quiet FROM sources WHERE id = ?1")
+            .bind(source_id)
+            .fetch_one(&mut *tx)
+            .await?;
     let stored: Vec<StoredJob> = sqlx::query_as(
         "SELECT job_id, status, finished, hidden, snoozed_until, snoozed_status, notified_status
          FROM jobs WHERE source_id = ?1",
@@ -522,7 +524,7 @@ mod tests {
     #[tokio::test]
     async fn finished_jobs_go_once_kept_long_enough() {
         let pool = pool().await;
-        sqlx::query("UPDATE sources SET notify = 1")
+        sqlx::query("UPDATE sources SET notify = 1, notify_quiet = 0")
             .execute(&pool)
             .await
             .unwrap();
@@ -547,9 +549,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_source_made_quiet_meanwhile_logs_nothing() {
+        let pool = pool().await;
+        sqlx::query("UPDATE sources SET notify = 1, notify_quiet = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let jobs = [job("j", JobStatus::Failed, None)];
+        replace_jobs(&pool, "s", &jobs, false, time(1))
+            .await
+            .unwrap();
+        assert_eq!(stored_ids(&pool).await, ["j"]);
+        assert!(logged(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn jobs_first_seen_finished_are_kept_from_their_start() {
         let pool = pool().await;
-        sqlx::query("UPDATE sources SET notify = 1")
+        sqlx::query("UPDATE sources SET notify = 1, notify_quiet = 0")
             .execute(&pool)
             .await
             .unwrap();

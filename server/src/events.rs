@@ -18,15 +18,18 @@ pub enum Event {
     GroupStateChanged { group_id: i64 },
     /// Contexts or sources were added, changed or removed.
     SettingsChanged,
-    /// A context's hidden kinds or collapsed sections changed. Sent
-    /// instead of `SettingsChanged` with the new values, so browsers can
-    /// apply them without loading the settings and items again.
+    /// A context's hidden kinds or collapsed sections changed, or it was
+    /// muted or unmuted. Sent instead of `SettingsChanged` with the new
+    /// values, so browsers can apply them without loading the settings and
+    /// items again.
     PreferencesChanged {
         context: String,
         hidden_kinds: Vec<ItemKind>,
         collapsed_sections: Vec<Section>,
+        muted: bool,
     },
-    /// There are notifications for a browser to claim and show.
+    /// There are notifications for a browser to claim and show, in whichever
+    /// context.
     NotificationsWaiting,
 }
 

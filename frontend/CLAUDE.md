@@ -23,8 +23,14 @@ the tests are set up.
   the menu and take its Escape. `tooltips.ts` has the show delays.
 - Ask before an action with `confirm-dialog`, not `window.confirm`.
 - Only claim notifications where they can be shown (permission is
-  "granted"): claiming deletes them on the server, so no other tab or
-  browser would show them.
+  "granted"), and only for the context the tab is on: claiming deletes them
+  on the server, so no other tab or browser would show them, and tells it
+  that a browser is showing the context.
+- Claiming goes on every minute while the page is hidden, unlike the rest of
+  the tick: the server takes a context nobody claims for as closed and drops
+  its notifications, and a tab in the background is when they matter most.
+  Activity pings must still only be sent while visible, as they set how often
+  sources are polled.
 - The server turns a source's `notify` off when it's saved without it, so
   everything that saves a source sends it, even for a type whose form
   doesn't show it.
@@ -50,7 +56,7 @@ the tests are set up.
   disabled goes on a wrapper around it.
 - Vite's proxy holds back the event stream's headers until its first byte,
   so in development `onopen` can be 15 seconds late (the server's
-  keep-alive), and with it claiming the notifications waiting.
+  keep-alive).
 - Playwright's default headless Chromium always says notifications are
   denied: launch it with `channel: "chromium"` to try them.
 - `expand_more` isn't in the installed Material Symbols; `chevron_right`

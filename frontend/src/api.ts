@@ -19,6 +19,8 @@ export interface Context extends ContextSettings {
   hidden_kinds: ItemKind[];
   /** Sections of the items view shown collapsed. */
   collapsed_sections: Section[];
+  /** Its notifications are off. */
+  muted: boolean;
 }
 
 export interface SourceStatus {
@@ -306,14 +308,17 @@ export type ServerEvent =
   | { type: "source-updated"; source_id: string }
   | { type: "group-state-changed"; group_id: number }
   | { type: "settings-changed" }
-  /** A context's hidden kinds or collapsed sections, as they are now. */
+  /** A context's hidden kinds, collapsed sections and whether it's muted,
+   * as they are now. */
   | {
       type: "preferences-changed";
       context: string;
       hidden_kinds: ItemKind[];
       collapsed_sections: Section[];
+      muted: boolean;
     }
-  /** There are notifications to claim. Sent again while any are left. */
+  /** There are notifications to claim, in whichever context. Sent again
+   * while any are left. */
   | { type: "notifications-waiting" }
   /** Sent by the server instead of events this client fell behind on. */
   | { type: "missed-events" };
@@ -576,6 +581,11 @@ export function setCollapsedSections(context: string, sections: Section[]) {
   );
 }
 
+/** Turns a context's notifications off or on. */
+export function setMuted(context: string, muted: boolean) {
+  return request<Context>("PUT", `${contextPath(context)}/muted`, muted);
+}
+
 export function deleteContext(id: string) {
   return request<void>("DELETE", contextPath(id));
 }
@@ -656,10 +666,14 @@ export function deleteSource(id: string) {
   return request<void>("DELETE", sourcePath(id));
 }
 
-/** Takes every notification waiting to be shown. The server forgets them, so
- * only call this to show them. */
-export function claimNotifications() {
-  return request<ClaimedNotification[]>("POST", "/api/notifications/claim");
+/** Takes a context's notifications waiting to be shown, telling the server
+ * that a browser is showing it. The server forgets them, so only call this
+ * to show them. */
+export function claimNotifications(context: string) {
+  return request<ClaimedNotification[]>(
+    "POST",
+    `${contextPath(context)}/notifications/claim`,
+  );
 }
 
 /** Creates an item in a source with the `create` capability, resolving once

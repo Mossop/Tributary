@@ -92,6 +92,7 @@ let context: Context = {
   icon: null,
   hidden_kinds: [],
   collapsed_sections: [],
+  muted: false,
 };
 
 /** A Wednesday afternoon, local time. */
@@ -1360,6 +1361,117 @@ describe("app-shell contexts", () => {
     expect(push).toHaveBeenCalledOnce();
     expect(switcherItem(shell, "home").checked).toBe(true);
     expect(switcherItem(shell, "work").checked).toBe(false);
+  });
+});
+
+describe("app-shell mute button", () => {
+  /** Shows the shell at `path` with the context muted or not, and its
+   * source notifying or not. */
+  async function show(muted: boolean, notify: boolean, path = "/c/work") {
+    let [shell, calls] = await render(path, [rest], [rest]);
+    shell.store.state = {
+      ...shell.store.state,
+      contexts: [{ ...context, muted }],
+      sources: [
+        makeSource({ contexts: ["work"], notify }),
+        makeSource({ id: "other", contexts: ["home"], notify: true }),
+      ],
+    };
+    shell.store.dispatchEvent(new Event("change"));
+    await shell.updateComplete;
+    calls.length = 0;
+    return { shell, calls };
+  }
+
+  let button = (shell: AppShell) =>
+    shell.shadowRoot!.querySelector<HTMLElement>("#mute");
+
+  /** The button's tooltip, icon, label and whether it's pressed. */
+  function look(shell: AppShell) {
+    let icon = button(shell)!.querySelector("wa-icon")!;
+    return [
+      tooltipText(button(shell)!),
+      icon.getAttribute("name"),
+      icon.getAttribute("label"),
+      button(shell)!.getAttribute("aria-pressed"),
+    ];
+  }
+
+  let unmuted = [
+    "Mute notifications",
+    "notifications",
+    "Mute notifications",
+    "false",
+  ];
+  let muted = [
+    "Unmute notifications",
+    "notifications_off",
+    "Unmute notifications",
+    "true",
+  ];
+
+  it("is shown when one of the context's sources notifies", async () => {
+    let { shell } = await show(false, true);
+    expect(look(shell)).toEqual(unmuted);
+    document.body.replaceChildren();
+    ({ shell } = await show(false, true, "/c/work/snoozed"));
+    expect(look(shell)).toEqual(unmuted);
+    document.body.replaceChildren();
+    ({ shell } = await show(false, false));
+    expect(button(shell)).toBeNull();
+  });
+
+  it("is shown while muted whether or not any does", async () => {
+    let { shell } = await show(true, false);
+    expect(look(shell)).toEqual(muted);
+  });
+
+  it("mutes and unmutes the context", async () => {
+    let { shell, calls } = await show(false, true);
+    for (let [after, body] of [
+      [muted, true],
+      [unmuted, false],
+    ]) {
+      calls.length = 0;
+      button(shell)!.click();
+      await shell.updateComplete;
+      expect(look(shell)).toEqual(after);
+      await vi.waitFor(() =>
+        expect(changes(calls)).toEqual([
+          { method: "PUT", url: "/api/contexts/work/muted", body },
+        ]),
+      );
+    }
+  });
+
+  it("goes back, saying why, when it can't be saved", async () => {
+    let { shell } = await show(false, true);
+    mockFetch({
+      "PUT /api/contexts/work/muted": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    button(shell)!.click();
+    await vi.waitFor(() =>
+      expect(
+        shell.shadowRoot!.querySelector("wa-callout")?.textContent,
+      ).toContain("database error"),
+    );
+    expect(look(shell)).toEqual(unmuted);
+  });
+
+  it("follows a change made in another tab", async () => {
+    let { shell } = await show(false, true);
+    shell.store.handleEvent({
+      type: "preferences-changed",
+      context: "work",
+      hidden_kinds: [],
+      collapsed_sections: [],
+      muted: true,
+    });
+    await shell.updateComplete;
+    expect(look(shell)).toEqual(muted);
   });
 });
 

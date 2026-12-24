@@ -278,11 +278,18 @@ impl From<StateRow> for GroupState {
 /// last fetch hadn't seen.
 ///
 /// A group that wakes is logged to notify the user of if one of its items is
-/// from a source that notifies, other than one yet to store a fetch since it
-/// was saved, whose items aren't news. So is a new group made from one whose
+/// from a source that notifies, other than one kept quiet until its next
+/// fetch, whose items aren't news. So is a new group made from one whose
 /// snooze ran out before [`notifications::sweep`] saw it, as the new one has
-/// no snooze to tell it by. (A group that's kept still has its own.)
-pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::Result<()> {
+/// no snooze to tell it by. (A group that's kept still has its own.) With
+/// `quiet`, for a store that isn't to notify of anything, none are: what
+/// woke them isn't news, even if another of their items is from a source
+/// that's done being quiet.
+pub async fn regroup(
+    conn: &mut SqliteConnection,
+    quiet: bool,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let rows: Vec<ItemRow> = sqlx::query_as(
         "SELECT sc.context_id, i.url, i.refs, i.author_active, i.source_id, i.item_id,
                 s.notify AND NOT s.notify_quiet AS notifies
@@ -527,7 +534,9 @@ pub async fn regroup(conn: &mut SqliteConnection, now: DateTime<Utc>) -> sqlx::R
                 (id, woken || replied || ran_out)
             }
         };
-        if back && let Some((source_id, item_id)) = group.iter().find_map(|&index| notifying[index])
+        if back
+            && !quiet
+            && let Some((source_id, item_id)) = group.iter().find_map(|&index| notifying[index])
         {
             let happened = Happened::GroupBack {
                 context,
@@ -611,7 +620,7 @@ pub async fn join(
     .bind(other)
     .execute(&mut *conn)
     .await?;
-    regroup(conn, now).await?;
+    regroup(conn, false, now).await?;
     sqlx::query(
         "UPDATE groups SET scheduled_override = ?3, title = COALESCE(?4, title)
          WHERE id = (SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2)",
@@ -647,7 +656,7 @@ pub async fn ungroup(
         .bind(url)
         .execute(&mut *conn)
         .await?;
-    regroup(conn, now).await
+    regroup(conn, false, now).await
 }
 
 #[cfg(test)]

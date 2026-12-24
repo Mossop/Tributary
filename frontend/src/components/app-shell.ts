@@ -760,6 +760,7 @@ export class AppShell extends LitElement {
               }
             </wa-button>`
       }
+      ${this.renderMuteButton()}
       <wa-button
         id="refresh"
         appearance="filled"
@@ -777,6 +778,32 @@ export class AppShell extends LitElement {
       >
       ${this.renderSettingsButton()}
     </header>`;
+  }
+
+  /** Turns the context's notifications off and on, when one of its sources
+   * has them on. */
+  private renderMuteButton() {
+    let muted = this.store.muted();
+    // A muted context always has it, so it can be unmuted.
+    if (!muted && !this.store.contextSources().some((s) => s.notify)) {
+      return nothing;
+    }
+    let label = muted ? "Unmute notifications" : "Mute notifications";
+    return html`<wa-button
+        id="mute"
+        appearance="filled"
+        variant="neutral"
+        aria-pressed=${muted ? "true" : "false"}
+        @click=${() => this.store.toggleMuted()}
+      >
+        <wa-icon
+          name=${muted ? "notifications_off" : "notifications"}
+          label=${label}
+        ></wa-icon>
+      </wa-button>
+      <wa-tooltip trigger="hover" for="mute" show-delay=${CONTROL_TOOLTIP_DELAY}
+        >${label}</wa-tooltip
+      >`;
   }
 
   private renderSettingsButton() {

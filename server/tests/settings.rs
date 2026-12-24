@@ -17,7 +17,7 @@ async fn creates_default_context() {
     let app = start().await;
     assert_eq!(
         app.get("/api/contexts").await,
-        json!([{ "id": "default", "name": "Default", "icon": null, "hidden_kinds": [], "collapsed_sections": [] }])
+        json!([{ "id": "default", "name": "Default", "icon": null, "hidden_kinds": [], "collapsed_sections": [], "muted": false }])
     );
 }
 
@@ -34,7 +34,7 @@ async fn creates_and_updates_contexts() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
         body,
-        json!({ "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [] })
+        json!({ "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [], "muted": false })
     );
 
     let (status, _) = app
@@ -49,10 +49,37 @@ async fn creates_and_updates_contexts() {
     assert_eq!(
         app.get("/api/contexts").await,
         json!([
-            { "id": "personal", "name": "Personal", "icon": null, "hidden_kinds": [], "collapsed_sections": [] },
-            { "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [] },
+            { "id": "personal", "name": "Personal", "icon": null, "hidden_kinds": [], "collapsed_sections": [], "muted": false },
+            { "id": "work", "name": "Work", "icon": "work", "hidden_kinds": [], "collapsed_sections": [], "muted": false },
         ])
     );
+}
+
+#[tokio::test]
+async fn contexts_can_be_muted() {
+    let app = start().await;
+    let mut events = app.workspace.events.subscribe();
+    let path = "/api/contexts/default/muted";
+    for muted in [true, false] {
+        let (status, body) = app.request(Method::PUT, path, Some(json!(muted))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["muted"], muted);
+        assert_eq!(app.get("/api/contexts").await[0]["muted"], muted);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            tributary::events::Event::PreferencesChanged {
+                context: "default".to_string(),
+                hidden_kinds: Vec::new(),
+                collapsed_sections: Vec::new(),
+                muted,
+            }
+        );
+    }
+
+    let (status, _) = app
+        .request(Method::PUT, "/api/contexts/nope/muted", Some(json!(true)))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -76,6 +103,7 @@ async fn contexts_remember_hidden_kinds() {
             context: "default".to_string(),
             hidden_kinds: vec![ItemKind::Patch, ItemKind::Task],
             collapsed_sections: Vec::new(),
+            muted: false,
         }
     );
     assert!(events.try_recv().is_err());
@@ -85,7 +113,7 @@ async fn contexts_remember_hidden_kinds() {
         .request(
             Method::PUT,
             "/api/contexts/default",
-            Some(json!({ "id": "default", "name": "Home", "hidden_kinds": [], "collapsed_sections": [] })),
+            Some(json!({ "id": "default", "name": "Home", "hidden_kinds": [], "collapsed_sections": [], "muted": false })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -132,6 +160,7 @@ async fn contexts_remember_collapsed_sections() {
             context: "default".to_string(),
             hidden_kinds: Vec::new(),
             collapsed_sections: vec![Section::Today, Section::Rest],
+            muted: false,
         }
     );
     assert!(events.try_recv().is_err());
@@ -141,7 +170,7 @@ async fn contexts_remember_collapsed_sections() {
         .request(
             Method::PUT,
             "/api/contexts/default",
-            Some(json!({ "id": "default", "name": "Home", "collapsed_sections": [] })),
+            Some(json!({ "id": "default", "name": "Home", "collapsed_sections": [], "muted": false })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);

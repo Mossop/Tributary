@@ -18,9 +18,9 @@
 //!
 //! The task remembers what it last stored. A successful fetch returning the
 //! same items, events, jobs and default due dates, after a fetch that
-//! succeeded, only records the success: nothing is stored, regrouped or
-//! broadcast. (So a job's status change, which makes the fetch differ, is
-//! always stored.)
+//! succeeded, only records the success (which also ends the source's quiet,
+//! see [`Quiet`]): nothing is stored, regrouped or broadcast. (So a job's
+//! status change, which makes the fetch differ, is always stored.)
 //! The memory isn't kept across restarts of the task, so the first fetch
 //! after starting, or after a source is edited, always stores. Every
 //! successful fetch, changed or not, drops the source's hidden events that
@@ -432,7 +432,8 @@ async fn store(
     let now = Utc::now();
     let stored = async {
         // Read once, so it's the same for the jobs and the items, and a save
-        // meanwhile keeps its own quiet for the next store.
+        // or a claim meanwhile keeps its own quiet for the next store. Each
+        // also looks for one meanwhile, to log nothing then.
         let quiet = Quiet {
             all: notifications::is_quiet(pool, id).await?,
             items: created.lock().unwrap().clone(),

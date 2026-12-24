@@ -53,7 +53,16 @@ source contract and how the tests are set up.
   deliberately with no event of their own.
 - Notifications wait in a log that tabs claim, rather than being sent over
   the event stream, as the server can't tell a sleeping tab's open stream
-  from one that will show them, and each should be shown once.
+  from one that will show them, and each should be shown once. For the same
+  reason, whether a browser is showing a context is told from its claims
+  (`contexts.watched`), not from its event stream, which doesn't say which
+  context it's for or whether the tab may show notifications either.
+- Notifications of a context no browser is showing are lost, by the owner's
+  choice, and coming back to it doesn't bring up what was missed. A schedule
+  of work hours was ruled out, as theirs aren't fixed.
+- `notify_quiet` can be set on a running source, so every successful fetch
+  must clear it, including one that finds nothing changed and isn't stored;
+  a failed one mustn't.
 - `notifications::log` is the seam for Web Push replacing that delivery
   later: keep what detects something from knowing how it's delivered.
 - Timed snoozes that ran out are cleared by `notifications::sweep`, not just

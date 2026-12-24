@@ -70,10 +70,20 @@ describe("api", () => {
     let claimed = [
       { title: "A", body: "b", url: null, context: "work", tag: "t" },
     ];
-    let calls = mockFetch({ "POST /api/notifications/claim": claimed });
-    expect(await api.claimNotifications()).toEqual(claimed);
+    let url = "/api/contexts/work/notifications/claim";
+    let calls = mockFetch({ [`POST ${url}`]: claimed });
+    expect(await api.claimNotifications("work")).toEqual(claimed);
+    expect(calls).toEqual([{ method: "POST", url, body: undefined }]);
+  });
+
+  it("mutes and unmutes contexts", async () => {
+    let calls = mockFetch();
+    await api.setMuted("work", true);
+    await api.setMuted("work", false);
+    let url = "/api/contexts/work/muted";
     expect(calls).toEqual([
-      { method: "POST", url: "/api/notifications/claim", body: undefined },
+      { method: "PUT", url, body: true },
+      { method: "PUT", url, body: false },
     ]);
   });
 

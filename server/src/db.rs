@@ -555,7 +555,7 @@ pub async fn list_groups(
 /// Groups every stored item again, as after a fetch.
 pub async fn regroup(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    groups::regroup(&mut tx, now).await?;
+    groups::regroup(&mut tx, false, now).await?;
     tx.commit().await
 }
 
@@ -755,7 +755,9 @@ fn shown<'a>(
 /// other sources' of its contexts and records a successful fetch with its
 /// `warning`. `defaulted` holds the ids of items whose due date is the
 /// source's default. If the source notifies, items it didn't have before are
-/// logged to notify the user of, except as `quiet` says.
+/// logged to notify the user of, except as `quiet` says, or if the source has
+/// been made quiet since that was read. Then it stays quiet for the next
+/// store too, as this one may not have what was missed.
 pub async fn replace_items(
     pool: &SqlitePool,
     source_id: &str,
@@ -766,10 +768,12 @@ pub async fn replace_items(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let notify: bool = sqlx::query_scalar("SELECT notify FROM sources WHERE id = ?1")
-        .bind(source_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (notify, made_quiet): (bool, bool) =
+        sqlx::query_as("SELECT notify, notify_quiet FROM sources WHERE id = ?1")
+            .bind(source_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let silent = quiet.all || made_quiet;
     let before = group_dates(&mut tx).await?;
     let stored: Vec<StoredText> = sqlx::query_as(
         "SELECT item_id, due, scheduled, title, title_original, title_summarizable,
@@ -850,7 +854,7 @@ pub async fn replace_items(
         .bind(item.author_active.map(to_ms))
         .execute(&mut *tx)
         .await?;
-        if notify && !quiet.all && stored.is_none() && !quiet.items.contains(&item.id) {
+        if notify && !silent && stored.is_none() && !quiet.items.contains(&item.id) {
             let happened = Happened::NewItem {
                 source_id,
                 item_id: &item.id,
@@ -858,8 +862,7 @@ pub async fn replace_items(
             notifications::log(&mut tx, happened, now).await?;
         }
     }
-    groups::regroup(&mut tx, now).await?;
-    // After regrouping, which goes by it too.
+    groups::regroup(&mut tx, silent, now).await?;
     if quiet.all {
         sqlx::query("UPDATE sources SET notify_quiet = FALSE WHERE id = ?1")
             .bind(source_id)
@@ -925,13 +928,19 @@ pub async fn replace_items(
 }
 
 /// Records a successful fetch whose results needn't be stored, as they're
-/// what was stored before, with its `warning`.
+/// what was stored before, with its `warning`. It ends the source's quiet
+/// like a store does, or the next fetch to bring something new would be
+/// kept quiet instead.
 pub async fn record_success(
     pool: &SqlitePool,
     source_id: &str,
     warning: Option<&str>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    sqlx::query("UPDATE sources SET notify_quiet = FALSE WHERE id = ?1")
+        .bind(source_id)
+        .execute(pool)
+        .await?;
     save_success(pool, source_id, warning, now).await
 }
 
@@ -4097,6 +4106,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(source, (false, true));
+    }
+
+    #[tokio::test]
+    async fn a_source_made_quiet_meanwhile_logs_nothing() {
+        let pool = pool().await;
+        sqlx::query("UPDATE sources SET notify = 1, notify_quiet = (id = 'a')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let about = |id: &str| SourceItem {
+            references: vec![crate::sources::references::bugzilla(1)],
+            ..item(id, 1, None)
+        };
+        let store = async |source, id| {
+            replace_items(&pool, source, &[about(id)], &HashSet::new(), None, time(1))
+                .await
+                .unwrap();
+            sqlx::query_scalar::<_, String>("DELETE FROM notifications RETURNING thing_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(store("b", "one").await, ["one"]);
+        let one = group(&pool, "one").await;
+        set_snooze(&pool, one, None).await.unwrap();
+        // Neither the new item nor the group it wakes.
+        assert!(store("a", "two").await.is_empty());
+        assert_eq!(ids(&pool, &["a", "b"], Filter::Active, 1).await.len(), 2);
+        // Still quiet for the next store.
+        assert!(crate::notifications::is_quiet(&pool, "a").await.unwrap());
     }
 
     #[tokio::test]

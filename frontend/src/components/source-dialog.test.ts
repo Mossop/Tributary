@@ -234,6 +234,7 @@ describe("source-dialog", () => {
       icon: null,
       hidden_kinds: [],
       collapsed_sections: [],
+      muted: false,
     }));
 
     /** Opens the dialog to add a source from the home tab. */

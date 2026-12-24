@@ -2138,6 +2138,7 @@ async fn merges_notify_once_and_bring_back_their_bugs() {
     let mut bug = common::item("bug-20", 1, None);
     bug.references = vec![bugzilla(20)];
     t.app.source("bugs").set_items(vec![bug]);
+    t.app.claim("default").await;
     let (status, body) = t
         .app
         .request(
@@ -2170,11 +2171,7 @@ async fn merges_notify_once_and_bring_back_their_bugs() {
             t.app.ids("/api/contexts/default/items").await,
             ["bugs/bug-20"]
         );
-        let (_, claimed) = t
-            .app
-            .request(Method::POST, "/api/notifications/claim", None)
-            .await;
-        for notification in claimed.as_array().unwrap() {
+        for notification in t.app.claim("default").await {
             notified.push((
                 notification["title"].as_str().unwrap().to_string(),
                 notification["body"].as_str().unwrap().to_string(),

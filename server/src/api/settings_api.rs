@@ -26,6 +26,7 @@ fn preferences_changed(ws: &Workspace, context: Context) -> Json<Context> {
         context: context.id.clone(),
         hidden_kinds: context.hidden_kinds.clone(),
         collapsed_sections: context.collapsed_sections.clone(),
+        muted: context.muted,
     });
     Json(context)
 }
@@ -50,10 +51,11 @@ fn validate_context(body: Context) -> ApiResult<Context> {
             .icon
             .map(|i| i.trim().to_string())
             .filter(|i| !i.is_empty()),
-        // Set separately, with `set_hidden_kinds` and
-        // `set_collapsed_sections`.
+        // Set separately, with `set_hidden_kinds`,
+        // `set_collapsed_sections` and `set_muted`.
         hidden_kinds: Vec::new(),
         collapsed_sections: Vec::new(),
+        muted: false,
     };
     if !valid_slug(&context.id) {
         return Err(ApiError::BadRequest(
@@ -127,6 +129,17 @@ pub async fn set_collapsed_sections(
     sections.sort();
     sections.dedup();
     settings::set_collapsed_sections(&ws.pool, &id, &sections).await?;
+    Ok(preferences_changed(&ws, find_context(&ws, &id).await?))
+}
+
+/// Turns a context's notifications off or on.
+pub async fn set_muted(
+    State(ws): State<AppState>,
+    Path(id): Path<String>,
+    Json(muted): Json<bool>,
+) -> ApiResult<Json<Context>> {
+    find_context(&ws, &id).await?;
+    settings::set_muted(&ws.pool, &id, muted).await?;
     Ok(preferences_changed(&ws, find_context(&ws, &id).await?))
 }
 

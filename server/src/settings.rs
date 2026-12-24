@@ -26,6 +26,10 @@ pub struct Context {
     #[serde(default)]
     #[sqlx(json)]
     pub collapsed_sections: Vec<Section>,
+    /// Whether the context's notifications are off. Changed with
+    /// [`set_muted`]; ignored when creating or updating a context.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// A section of a context's items view.
@@ -62,7 +66,7 @@ pub struct SourceRecord {
 
 pub async fn list_contexts(pool: &SqlitePool) -> sqlx::Result<Vec<Context>> {
     sqlx::query_as(
-        "SELECT id, name, icon, hidden_kinds, collapsed_sections FROM contexts \
+        "SELECT id, name, icon, hidden_kinds, collapsed_sections, muted FROM contexts \
          ORDER BY position, rowid",
     )
     .fetch_all(pool)
@@ -71,7 +75,8 @@ pub async fn list_contexts(pool: &SqlitePool) -> sqlx::Result<Vec<Context>> {
 
 pub async fn get_context(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Context>> {
     sqlx::query_as(
-        "SELECT id, name, icon, hidden_kinds, collapsed_sections FROM contexts WHERE id = ?1",
+        "SELECT id, name, icon, hidden_kinds, collapsed_sections, muted FROM contexts \
+         WHERE id = ?1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -137,6 +142,19 @@ pub async fn set_collapsed_sections(
     Ok(result.rows_affected() > 0)
 }
 
+/// Turns a context's notifications off or on. Either way it isn't watched
+/// until the next claim (see [`crate::notifications::claim`]), which then
+/// starts afresh, so what a mute kept quiet doesn't show after it. Returns
+/// false if there was no context with `id`.
+pub async fn set_muted(pool: &SqlitePool, id: &str, muted: bool) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE contexts SET muted = ?1, watched = NULL WHERE id = ?2")
+        .bind(muted)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 /// Deletes a context along with (by the foreign keys' cascade) its sources'
 /// memberships of it, then groups items again, deleting its groups. Unless
 /// some of its sources are in no other context, as they would list their
@@ -160,7 +178,7 @@ pub async fn delete_context(pool: &SqlitePool, id: &str) -> sqlx::Result<Vec<Str
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
+    crate::groups::regroup(&mut tx, false, chrono::Utc::now()).await?;
     tx.commit().await?;
     Ok(Vec::new())
 }
@@ -176,6 +194,7 @@ pub async fn ensure_default_context(pool: &SqlitePool) -> sqlx::Result<()> {
                 icon: None,
                 hidden_kinds: Vec::new(),
                 collapsed_sections: Vec::new(),
+                muted: false,
             },
         )
         .await?;
@@ -316,7 +335,7 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
     .bind(&contexts)
     .execute(&mut *tx)
     .await?;
-    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
+    crate::groups::regroup(&mut tx, false, chrono::Utc::now()).await?;
     tx.commit().await
 }
 
@@ -329,7 +348,7 @@ pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    crate::groups::regroup(&mut tx, chrono::Utc::now()).await?;
+    crate::groups::regroup(&mut tx, false, chrono::Utc::now()).await?;
     tx.commit().await?;
     Ok(result.rows_affected() > 0)
 }
@@ -349,6 +368,7 @@ mod tests {
             icon: None,
             hidden_kinds: Vec::new(),
             collapsed_sections: Vec::new(),
+            muted: false,
         }
     }
 
@@ -387,6 +407,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stores_whether_muted() {
+        let pool = connect_in_memory().await.unwrap();
+        insert_context(&pool, &context("work")).await.unwrap();
+        assert!(set_muted(&pool, "work", true).await.unwrap());
+
+        // Updating the rest of the context keeps it.
+        update_context(&pool, "work", &context("office"))
+            .await
+            .unwrap();
+        assert!(get_context(&pool, "office").await.unwrap().unwrap().muted);
+
+        assert!(!set_muted(&pool, "nope", true).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn stores_collapsed_sections() {
         let pool = connect_in_memory().await.unwrap();
         insert_context(&pool, &context("work")).await.unwrap();
@@ -420,6 +455,7 @@ mod tests {
                 icon: None,
                 hidden_kinds: Vec::new(),
                 collapsed_sections: Vec::new(),
+                muted: false,
             }]
         );
     }

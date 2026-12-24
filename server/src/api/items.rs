@@ -694,10 +694,22 @@ pub async fn hide_job(
     Ok(job_changed(&ws, source))
 }
 
-/// Takes the notifications waiting to be shown, which no other request then
-/// gets.
-pub async fn claim_notifications(State(ws): State<AppState>) -> ApiResult<Json<Vec<Notification>>> {
-    Ok(Json(notifications::claim(&ws.pool, Utc::now()).await?))
+/// Takes a context's notifications waiting to be shown, which no other
+/// request then gets. Browsers showing the context ask every minute, which
+/// is how it's known that one is.
+pub async fn claim_notifications(
+    State(ws): State<AppState>,
+    Path(context): Path<String>,
+) -> ApiResult<Json<Vec<Notification>>> {
+    find_context(&ws, &context).await?;
+    let now = Utc::now();
+    // Snoozes that ran out unnoticed, as while the computer slept, must count
+    // as missed if the claim starts afresh, not be noticed just after it.
+    if notifications::sweep(&ws.pool, now).await? {
+        // Some may be other contexts'.
+        let _ = ws.events.send(Event::NotificationsWaiting);
+    }
+    Ok(Json(notifications::claim(&ws.pool, &context, now).await?))
 }
 
 pub async fn activity(State(ws): State<AppState>) -> StatusCode {

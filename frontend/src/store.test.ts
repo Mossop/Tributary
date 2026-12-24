@@ -11,6 +11,7 @@ import type {
 import type { Permission } from "./notifications.ts";
 import { type Route, contextSettings } from "./route.ts";
 import {
+  ACTIVITY_INTERVAL_MS,
   type EventSourceLike,
   FIRST_RETRY_MS,
   MAX_RETRY_MS,
@@ -32,6 +33,7 @@ let contexts: Context[] = [
     icon: "work",
     hidden_kinds: [],
     collapsed_sections: [],
+    muted: false,
   },
   {
     id: "home",
@@ -39,6 +41,7 @@ let contexts: Context[] = [
     icon: null,
     hidden_kinds: [],
     collapsed_sections: [],
+    muted: false,
   },
 ];
 
@@ -600,6 +603,41 @@ describe("Store", () => {
     expect(store.state.error).toBe("database error");
   });
 
+  it("mutes and unmutes the current context", async () => {
+    routes();
+    await store.start(work);
+    expect(store.muted()).toBe(false);
+
+    let calls = routes();
+    let done = store.toggleMuted();
+    // Shown straight away, before the server replies.
+    expect(store.muted()).toBe(true);
+    await done;
+    await store.toggleMuted();
+    expect(store.muted()).toBe(false);
+    expect(calls.map((c) => [c.method, c.url, c.body])).toEqual([
+      ["PUT", "/api/contexts/work/muted", true],
+      ["PUT", "/api/contexts/work/muted", false],
+    ]);
+    // Other contexts are unaffected.
+    await store.toggleMuted();
+    expect(store.state.contexts[1].muted).toBe(false);
+  });
+
+  it("undoes a mute the server rejects", async () => {
+    routes();
+    await store.start(work);
+    routes({
+      "PUT /api/contexts/work/muted": new Response(
+        JSON.stringify({ error: "database error" }),
+        { status: 500 },
+      ),
+    });
+    await store.toggleMuted();
+    expect(store.muted()).toBe(false);
+    expect(store.state.error).toBe("database error");
+  });
+
   it("reloads for a new build of the frontend", async () => {
     let reload = vi.fn();
     store = new Store({ connect: () => events, reload });
@@ -948,7 +986,9 @@ describe("Store", () => {
         context: "work",
         hidden_kinds: ["issue"],
         collapsed_sections: ["rest"],
+        muted: true,
       });
+      expect(store.muted()).toBe(true);
       expect(store.hiddenKinds()).toEqual(["issue"]);
       expect(store.collapsedSections()).toEqual(["rest"]);
       expect(store.state.contexts[1]).toEqual(contexts[1]);
@@ -999,6 +1039,7 @@ describe("Store", () => {
               context: "work",
               hidden_kinds: n == "1" ? ["task"] : ["patch", "task"],
               collapsed_sections: [],
+              muted: false,
             });
           }
           await settle();
@@ -1009,6 +1050,26 @@ describe("Store", () => {
         expect(calls.map((c) => c.method)).toEqual(["PUT", "PUT"]);
       },
     );
+
+    it("isn't unmuted by the echo of an earlier change", async () => {
+      routes();
+      await store.start(work);
+      routes();
+      let held = holdPuts("/api/contexts/work/muted");
+      let muting = store.toggleMuted();
+      await vi.waitFor(() => expect(held).toHaveLength(1));
+      events.emit({
+        type: "preferences-changed",
+        context: "work",
+        hidden_kinds: [],
+        collapsed_sections: [],
+        muted: false,
+      });
+      expect(store.muted()).toBe(true);
+      held[0].release();
+      await muting;
+      expect(store.muted()).toBe(true);
+    });
 
     it("keeps a change made while settings load", async () => {
       routes();
@@ -1024,10 +1085,12 @@ describe("Store", () => {
       let loading = store.loadSettings();
       await vi.waitFor(() => expect(held).toHaveLength(1));
       await store.toggleSection("rest");
-      // Answered with the contexts as they were before the change.
+      await store.toggleMuted();
+      // Answered with the contexts as they were before the changes.
       held[0]();
       await loading;
       expect(store.collapsedSections()).toEqual(["rest"]);
+      expect(store.muted()).toBe(true);
     });
   });
 
@@ -1245,7 +1308,8 @@ describe("Store", () => {
   });
 
   describe("notifications", () => {
-    let claimUrl = "/api/notifications/claim";
+    let claimUrl = "/api/contexts/work/notifications/claim";
+    let homeUrl = "/api/contexts/home/notifications/claim";
     let claimed: ClaimedNotification = {
       title: "Fix the thing",
       body: "New",
@@ -1275,12 +1339,143 @@ describe("Store", () => {
     });
 
     /** Starts the store, returning the requests made since. */
-    async function start() {
-      let calls = routes({ [`POST ${claimUrl}`]: [claimed] });
-      await store.start(work);
+    async function start(route = work) {
+      let calls = routes({
+        [`POST ${claimUrl}`]: [claimed],
+        [`POST ${homeUrl}`]: [],
+      });
+      await store.start(route);
       calls.length = 0;
+      show.mockClear();
       return calls;
     }
+
+    /** The contexts claimed for. */
+    let claims = (calls: { url: string }[]) =>
+      calls
+        .filter((c) => c.url.endsWith("/notifications/claim"))
+        .map((c) => c.url.split("/")[3]);
+
+    it("claims on loading, before the refresh", async () => {
+      let calls = routes({ [`POST ${claimUrl}`]: [claimed] });
+      let answer = () => {};
+      let mocked = fetch;
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        let response = await mocked(url, init);
+        if (url == claimUrl) {
+          await new Promise<void>((resolve) => (answer = resolve));
+        }
+        return response;
+      });
+      let loading = store.start(work);
+      let refreshes = () => calls.filter((c) => c.url.includes("/refresh"));
+      await vi.waitFor(() => expect(claims(calls)).toEqual(["work"]));
+      await settle();
+      expect(store.state.loaded).toBe(true);
+      expect(refreshes()).toEqual([]);
+
+      answer();
+      await loading;
+      expect(refreshes()).toHaveLength(1);
+      expect(claims(calls)).toEqual(["work"]);
+      expect(show).toHaveBeenCalledOnce();
+    });
+
+    it("claims nothing before the dashboard has loaded", async () => {
+      let calls = routes({
+        "GET /api/contexts": new Response("", { status: 502 }),
+      });
+      await store.start(work);
+      events.open();
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(claims(calls)).toEqual([]);
+    });
+
+    it("claims for the context navigated to", async () => {
+      let calls = await start();
+      await store.navigate({ view: "items", context: "home" });
+      await settle();
+      expect(claims(calls)).toEqual(["home"]);
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(claims(calls)).toEqual(["home", "home"]);
+
+      // Still the same one.
+      calls.length = 0;
+      await store.navigate({ view: "snoozed", context: "home" });
+      await store.navigate(contextSettings("work"));
+      await store.navigate({ view: "items", context: "home" });
+      await settle();
+      expect(claims(calls)).toEqual([]);
+    });
+
+    it("claims for the last context viewed in settings", async () => {
+      let calls = await start({ view: "items", context: "home" });
+      await store.navigate(contextSettings("work"));
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(claims(calls)).toEqual(["home"]);
+
+      // Gone.
+      routes({ "GET /api/contexts": [contexts[0]] });
+      await store.loadSettings();
+      calls = routes();
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(claims(calls)).toEqual([]);
+    });
+
+    it("claims nothing in settings without a last context", async () => {
+      let calls = await start(contextSettings("work"));
+      events.open();
+      events.emit({ type: "notifications-waiting" });
+      await settle();
+      expect(claims(calls)).toEqual([]);
+    });
+
+    it.each(["visible", "hidden"] as const)(
+      "claims every minute while %s",
+      async (visibility) => {
+        vi.useFakeTimers();
+        vi.spyOn(document, "visibilityState", "get").mockReturnValue(
+          visibility,
+        );
+        try {
+          let calls = await start();
+          await vi.advanceTimersByTimeAsync(3 * ACTIVITY_INTERVAL_MS);
+          expect(claims(calls)).toEqual(["work", "work", "work"]);
+          // The rest is only done while visible.
+          let pings = calls.filter((c) => c.url == "/api/activity");
+          expect(pings).toHaveLength(visibility == "visible" ? 3 : 0);
+          if (visibility == "hidden") {
+            expect(calls).toHaveLength(3);
+          }
+
+          calls.length = 0;
+          permission = "denied";
+          await vi.advanceTimersByTimeAsync(ACTIVITY_INTERVAL_MS);
+          expect(claims(calls)).toEqual([]);
+        } finally {
+          vi.useRealTimers();
+          vi.restoreAllMocks();
+        }
+      },
+    );
+
+    it("claims once unmuted", async () => {
+      let calls = await start();
+      await store.toggleMuted();
+      await settle();
+      expect(claims(calls)).toEqual([]);
+      await store.toggleMuted();
+      await settle();
+      expect(calls.map((c) => c.url)).toEqual([
+        "/api/contexts/work/muted",
+        "/api/contexts/work/muted",
+        claimUrl,
+      ]);
+    });
 
     it("claims and shows them when the event stream opens", async () => {
       let calls = await start();
@@ -1320,7 +1515,9 @@ describe("Store", () => {
         events.emit({ type: "missed-events" });
         await settle();
       }
-      expect(calls.map((c) => c.url)).not.toContain(claimUrl);
+      await store.navigate({ view: "items", context: "home" });
+      await settle();
+      expect(claims(calls)).toEqual([]);
       expect(show).not.toHaveBeenCalled();
     });
 
@@ -1519,6 +1716,7 @@ describe("Store", () => {
         icon: null,
         hidden_kinds: [],
         collapsed_sections: [],
+        muted: false,
       },
       contexts[1],
     ];

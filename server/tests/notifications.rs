@@ -3,15 +3,22 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
-use common::{TestApp, item, start, time};
+use common::{TestApp, item, time};
 use tributary::events::Event;
-use tributary::notifications::sweep;
+use tributary::notifications::{self, sweep};
 use tributary::sources::references::{Reference, bugzilla};
 use tributary::sources::{ItemKind, JobStatus, SourceItem, SourceJob};
+
+/// Starts an app with a browser showing the default context.
+async fn start() -> TestApp {
+    let app = common::start().await;
+    app.claim("default").await;
+    app
+}
 
 /// The settings of a source of the test source `key`, named after it.
 fn settings(kind: &str, key: &str, contexts: &[&str], notify: bool) -> Value {
@@ -70,17 +77,19 @@ async fn send(app: &TestApp, method: Method, path: &str, body: Option<Value>) {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
+/// Claims the default context's notifications.
 async fn claim(app: &TestApp) -> Vec<Value> {
-    let (status, body) = app
-        .request(Method::POST, "/api/notifications/claim", None)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array().unwrap().clone()
+    app.claim("default").await
 }
 
-/// The titles and bodies of the notifications claimed.
+/// The titles and bodies of the default context's notifications claimed.
 async fn claimed(app: &TestApp) -> Vec<String> {
-    claim(app)
+    claimed_in(app, "default").await
+}
+
+/// The titles and bodies of a context's notifications claimed.
+async fn claimed_in(app: &TestApp, context: &str) -> Vec<String> {
+    app.claim(context)
         .await
         .iter()
         .map(|n| {
@@ -95,7 +104,38 @@ async fn claimed(app: &TestApp) -> Vec<String> {
 
 /// `hours` hours from now.
 fn hours(hours: i64) -> DateTime<Utc> {
-    Utc::now() + Duration::hours(hours)
+    Utc::now() + TimeDelta::hours(hours)
+}
+
+/// Changes when a context's notifications were last claimed to so long ago.
+async fn last_claimed(app: &TestApp, context: &str, ago: TimeDelta) {
+    sqlx::query("UPDATE contexts SET watched = ?1 WHERE id = ?2")
+        .bind((Utc::now() - ago).timestamp_millis())
+        .bind(context)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+}
+
+/// How many notifications are waiting to be claimed.
+async fn logged(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM notifications")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+async fn mute(app: &TestApp, context: &str, muted: bool) {
+    let path = format!("/api/contexts/{context}/muted");
+    let (status, body) = app.request(Method::PUT, &path, Some(json!(muted))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The first `count` items.
+fn items(count: u32) -> Vec<SourceItem> {
+    (1..=count)
+        .map(|id| item(&id.to_string(), 1, None))
+        .collect()
 }
 
 fn about(id: &str, references: Vec<Reference>) -> SourceItem {
@@ -132,6 +172,13 @@ async fn snooze(app: &TestApp, id: &str, item: &str, body: Value) {
     let group = app.group(id, item).await;
     let path = format!("/api/groups/{group}/snooze");
     send(app, Method::PUT, &path, Some(body)).await;
+}
+
+/// Snoozes the group in a context of an item of a source, forever.
+async fn snooze_in(app: &TestApp, context: &str, id: &str, item: &str) {
+    let group = app.group_in(context, id, item).await;
+    let path = format!("/api/groups/{group}/snooze");
+    send(app, Method::PUT, &path, Some(json!({ "until": null }))).await;
 }
 
 async fn snooze_job(app: &TestApp, id: &str, job: &str, body: Value) {
@@ -195,8 +242,7 @@ async fn new_items_notify_once() {
 async fn claims_at_once_dont_share_notifications() {
     let app = start().await;
     let id = add(&app, "a", true).await;
-    let items = (1..=5).map(|i| item(&i.to_string(), 1, None)).collect();
-    fetch_items(&app, "a", &id, items).await;
+    fetch_items(&app, "a", &id, items(5)).await;
     let (one, two) = tokio::join!(claim(&app), claim(&app));
     assert_eq!(one.len() + two.len(), 5);
 }
@@ -306,21 +352,41 @@ async fn hidden_kinds_notify() {
 async fn items_in_two_contexts_notify_once() {
     let app = start().await;
     app.add_context("work").await;
+    app.claim("work").await;
     let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
-    fetch_items(&app, "a", &id, vec![item("1", 1, None)]).await;
+    fetch_items(&app, "a", &id, items(1)).await;
     let notifications = claim(&app).await;
     assert_eq!(notifications.len(), 1);
     assert_eq!(notifications[0]["context"], "default");
+    assert!(app.claim("work").await.is_empty());
 
     // Snoozed in one, it's still listed in the other.
-    let two = vec![item("1", 1, None), item("2", 1, None)];
-    fetch_items(&app, "a", &id, two).await;
-    let group = app.group_in("default", &id, "2").await;
-    let path = format!("/api/groups/{group}/snooze");
-    send(&app, Method::PUT, &path, Some(json!({ "until": null }))).await;
-    let notifications = claim(&app).await;
+    fetch_items(&app, "a", &id, items(2)).await;
+    snooze_in(&app, "default", &id, "2").await;
+    let notifications = app.claim("work").await;
     assert_eq!(notifications.len(), 1);
     assert_eq!(notifications[0]["context"], "work");
+}
+
+#[tokio::test]
+async fn items_only_another_context_lists_dont_notify() {
+    let app = start().await;
+    app.add_context("work").await;
+    let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    snooze_in(&app, "default", &id, "1").await;
+    assert!(claim(&app).await.is_empty());
+}
+
+#[tokio::test]
+async fn items_only_a_muted_context_lists_dont_notify() {
+    let app = start().await;
+    app.add_context("work").await;
+    let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
+    mute(&app, "work", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    snooze_in(&app, "default", &id, "1").await;
+    assert!(claim(&app).await.is_empty());
 }
 
 #[tokio::test]
@@ -634,20 +700,354 @@ async fn turning_notifications_on_doesnt_bring_up_the_past() {
 }
 
 #[tokio::test]
-async fn unclaimed_notifications_are_dropped_after_a_week() {
+async fn unclaimed_notifications_are_dropped_after_five_minutes() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    let later = |minutes| Utc::now() + TimeDelta::minutes(minutes);
+    assert!(!sweep(&app.pool, later(4)).await.unwrap());
+    assert_eq!(logged(&app).await, 1);
+    assert!(!sweep(&app.pool, later(6)).await.unwrap());
+    assert_eq!(logged(&app).await, 0);
+}
+
+#[tokio::test]
+async fn claims_take_only_the_contexts_own() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.claim("work").await;
+    let home = add(&app, "home", true).await;
+    let work = create(&app, settings("test", "work", &["work"], true)).await;
+    fetch_items(&app, "home", &home, vec![item("h", 1, None)]).await;
+    fetch_items(&app, "work", &work, vec![item("w", 1, None)]).await;
+    // Groups too, which are logged with their context.
+    for (id, item) in [(&home, "h"), (&work, "w")] {
+        snooze(&app, id, item, json!({ "until": hours(1) })).await;
+    }
+    // Two hours from now the new items' are too old, leaving the groups'.
+    assert!(sweep(&app.pool, hours(2)).await.unwrap());
+    fetch_jobs(&app, "home", &home, vec![job("h", JobStatus::Failed)]).await;
+    fetch_jobs(&app, "work", &work, vec![job("w", JobStatus::Failed)]).await;
+    assert_eq!(
+        claimed_in(&app, "work").await,
+        ["Item w | Back from snooze", "Job w | Failed"]
+    );
+    assert_eq!(
+        claimed(&app).await,
+        ["Item h | Back from snooze", "Job h | Failed"]
+    );
+}
+
+#[tokio::test]
+async fn unknown_contexts_cant_be_claimed_for() {
+    let app = start().await;
+    let path = "/api/contexts/nope/notifications/claim";
+    let (status, _) = app.request(Method::POST, path, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_first_claim_starts_afresh() {
+    let app = common::start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    assert_eq!(logged(&app).await, 1);
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(logged(&app).await, 0);
+
+    // What the next fetch brings was missed too, but not the one after.
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(3)).await;
+    assert_eq!(claimed(&app).await, ["Item 3 | New"]);
+}
+
+#[tokio::test]
+async fn a_claim_after_a_gap_starts_afresh() {
     let app = start().await;
     let id = add(&app, "a", true).await;
     fetch_items(&app, "a", &id, vec![item("1", 1, None)]).await;
-    let logged = || async {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM notifications")
-            .fetch_one(&app.pool)
+    claim(&app).await;
+    snooze(&app, &id, "1", json!({ "until": hours(1) })).await;
+
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(sweep(&app.pool, hours(2)).await.unwrap());
+    fetch_jobs(&app, "a", &id, vec![job("j", JobStatus::Failed)]).await;
+    assert_eq!(logged(&app).await, 2);
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(logged(&app).await, 0);
+
+    app.source("a")
+        .set_jobs(vec![job("j", JobStatus::Complete)]);
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert!(claim(&app).await.is_empty());
+    app.source("a").set_jobs(vec![job("j", JobStatus::Failed)]);
+    fetch_items(&app, "a", &id, items(3)).await;
+    assert_eq!(claimed(&app).await, ["Item 3 | New", "Job j | Failed"]);
+}
+
+#[tokio::test]
+async fn missed_items_wake_groups_quietly() {
+    let app = start().await;
+    let a = add(&app, "a", true).await;
+    let b = add(&app, "b", true).await;
+    let one = about("1", vec![bugzilla(1)]);
+    fetch_items(&app, "a", &a, vec![one.clone()]).await;
+    snooze(&app, &a, "1", json!({ "until": null })).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(claim(&app).await.is_empty());
+
+    // One source has caught up when the other brings what was missed.
+    refresh(&app, &a).await;
+    let two = about("2", vec![bugzilla(1)]);
+    fetch_items(&app, "b", &b, vec![two.clone()]).await;
+    assert_eq!(app.items("default").await.as_array().unwrap().len(), 2);
+    assert!(claim(&app).await.is_empty());
+
+    // Then both have.
+    fetch_items(&app, "b", &b, vec![two, about("3", vec![bugzilla(1)])]).await;
+    assert_eq!(claimed(&app).await, ["Item 3 | New"]);
+}
+
+#[tokio::test]
+async fn missed_replies_wake_groups_quietly() {
+    let app = start().await;
+    let a = add(&app, "a", true).await;
+    let b = add(&app, "b", true).await;
+    fetch_items(&app, "a", &a, vec![about("1", vec![bugzilla(1)])]).await;
+    fetch_items(&app, "b", &b, vec![review("r", 2)]).await;
+    snooze(&app, &b, "r", json!({ "until_reply": true })).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(claim(&app).await.is_empty());
+
+    refresh(&app, &a).await;
+    fetch_items(&app, "b", &b, vec![review("r", 4)]).await;
+    assert_eq!(app.items("default").await.as_array().unwrap().len(), 2);
+    assert!(claim(&app).await.is_empty());
+
+    snooze(&app, &b, "r", json!({ "until_reply": true })).await;
+    fetch_items(&app, "b", &b, vec![review("r", 5)]).await;
+    let notifications = claimed(&app).await;
+    assert_eq!(notifications.len(), 1);
+    assert!(notifications[0].ends_with("Back from snooze"));
+}
+
+// The background sweep may run at any point in the next three, which doesn't
+// change what they check.
+
+#[tokio::test]
+async fn a_snooze_that_ran_out_unnoticed_during_a_gap_was_missed() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    claim(&app).await;
+    snooze(&app, &id, "1", json!({ "until": hours(-1) })).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(claim(&app).await.is_empty());
+    assert!(claim(&app).await.is_empty());
+    assert!(!sweep(&app.pool, Utc::now()).await.unwrap());
+    assert!(claim(&app).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_claim_notices_snoozes_that_ran_out() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    claim(&app).await;
+    snooze(&app, &id, "1", json!({ "until": hours(-1) })).await;
+    assert_eq!(claimed(&app).await, ["Item 1 | Back from snooze"]);
+    assert!(claim(&app).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_claim_announces_other_contexts_snoozes_that_ran_out() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.claim("work").await;
+    let id = create(&app, settings("test", "a", &["work"], true)).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    app.claim("work").await;
+    let mut events = app.workspace.events.subscribe();
+    snooze(&app, &id, "1", json!({ "until": hours(-1) })).await;
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(waiting(&mut events), 1);
+    assert_eq!(
+        claimed_in(&app, "work").await,
+        ["Item 1 | Back from snooze"]
+    );
+    // Claiming again on hearing of it announces nothing more.
+    assert_eq!(waiting(&mut events), 0);
+}
+
+#[tokio::test]
+async fn an_unchanged_fetch_ends_the_quiet() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(claim(&app).await.is_empty());
+
+    // Nothing was missed, so what the next one brings is news.
+    refresh(&app, &id).await;
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert_eq!(claimed(&app).await, ["Item 2 | New"]);
+}
+
+#[tokio::test]
+async fn a_failed_fetch_keeps_the_quiet() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    assert!(claim(&app).await.is_empty());
+
+    app.source("a").set_error("boom");
+    refresh(&app, &id).await;
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(3)).await;
+    assert_eq!(claimed(&app).await, ["Item 3 | New"]);
+}
+
+#[tokio::test]
+async fn a_short_gap_loses_nothing() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    last_claimed(&app, "default", TimeDelta::minutes(4)).await;
+    let app = app.restart("").await;
+    refresh(&app, &id).await;
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert_eq!(claimed(&app).await, ["Item 1 | New", "Item 2 | New"]);
+}
+
+#[tokio::test]
+async fn what_happens_in_a_context_not_watched_is_never_shown() {
+    let app = start().await;
+    app.add_context("work").await;
+    let id = create(&app, settings("test", "a", &["work"], true)).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    // Watching another context doesn't show them.
+    assert!(claim(&app).await.is_empty());
+    assert!(app.claim("work").await.is_empty());
+    assert_eq!(logged(&app).await, 0);
+}
+
+#[tokio::test]
+async fn shared_sources_notify_whichever_of_their_contexts_is_watched() {
+    let app = start().await;
+    app.add_context("work").await;
+    let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
+
+    // Only one is.
+    fetch_items(&app, "a", &id, items(1)).await;
+    assert_eq!(claimed(&app).await, ["Item 1 | New"]);
+
+    // The other being opened doesn't silence it, as it's news to this one.
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert!(app.claim("work").await.is_empty());
+    assert_eq!(claimed(&app).await, ["Item 2 | New"]);
+    fetch_items(&app, "a", &id, items(3)).await;
+
+    // With both watched, the first to claim shows it.
+    let notifications = app.claim("work").await;
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0]["title"], "Item 3");
+    assert_eq!(notifications[0]["context"], "work");
+    assert!(claim(&app).await.is_empty());
+    fetch_jobs(&app, "a", &id, vec![job("j", JobStatus::Failed)]).await;
+    let notifications = app.claim("work").await;
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0]["context"], "work");
+    assert!(claim(&app).await.is_empty());
+
+    // Only the other is.
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    fetch_items(&app, "a", &id, items(4)).await;
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(claimed_in(&app, "work").await, ["Item 4 | New"]);
+
+    // Neither was.
+    for context in ["default", "work"] {
+        last_claimed(&app, context, TimeDelta::minutes(6)).await;
+    }
+    fetch_items(&app, "a", &id, items(5)).await;
+    assert!(claim(&app).await.is_empty());
+    assert!(app.claim("work").await.is_empty());
+    fetch_items(&app, "a", &id, items(6)).await;
+    assert!(app.claim("work").await.is_empty());
+    fetch_items(&app, "a", &id, items(7)).await;
+    assert_eq!(claimed(&app).await, ["Item 7 | New"]);
+}
+
+#[tokio::test]
+async fn muted_contexts_dont_notify() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    mute(&app, "default", true).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(2)).await;
+    assert!(claim(&app).await.is_empty());
+
+    // Unmuted after however short a time, what it kept quiet isn't shown.
+    mute(&app, "default", false).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(3)).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(4)).await;
+    assert_eq!(claimed(&app).await, ["Item 4 | New"]);
+}
+
+#[tokio::test]
+async fn muting_a_context_leaves_its_sources_other_contexts() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.claim("work").await;
+    let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
+    mute(&app, "default", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(claimed_in(&app, "work").await, ["Item 1 | New"]);
+
+    // Nor does unmuting it.
+    fetch_items(&app, "a", &id, items(2)).await;
+    mute(&app, "default", false).await;
+    assert!(claim(&app).await.is_empty());
+    fetch_items(&app, "a", &id, items(3)).await;
+    assert_eq!(
+        claimed_in(&app, "work").await,
+        ["Item 2 | New", "Item 3 | New"]
+    );
+
+    // A muted one isn't watching the source for others.
+    mute(&app, "work", true).await;
+    last_claimed(&app, "default", TimeDelta::minutes(6)).await;
+    fetch_items(&app, "a", &id, items(4)).await;
+    assert!(claim(&app).await.is_empty());
+    assert_eq!(logged(&app).await, 0);
+}
+
+#[tokio::test]
+async fn claims_keep_a_context_watched() {
+    let app = start().await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, items(1)).await;
+    let mut now = Utc::now();
+    let mut shown = 0;
+    for _ in 0..3 {
+        now += TimeDelta::minutes(4);
+        shown += notifications::claim(&app.pool, "default", now)
             .await
             .unwrap()
-    };
-    assert!(!sweep(&app.pool, hours(24 * 7 - 1)).await.unwrap());
-    assert_eq!(logged().await, 1);
-    assert!(!sweep(&app.pool, hours(24 * 7 + 1)).await.unwrap());
-    assert_eq!(logged().await, 0);
+            .len();
+    }
+    assert_eq!(shown, 1);
+    let later = now + TimeDelta::minutes(6);
+    fetch_items(&app, "a", &id, items(2)).await;
+    let missed = notifications::claim(&app.pool, "default", later).await;
+    assert!(missed.unwrap().is_empty());
 }
 
 #[tokio::test]

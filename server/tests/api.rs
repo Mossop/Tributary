@@ -1007,7 +1007,7 @@ async fn events_stream_reports_changes() {
     );
     assert!(
         received.contains(
-            r#"data: {"type":"preferences-changed","context":"default","hidden_kinds":["task"],"collapsed_sections":[]}"#
+            r#"data: {"type":"preferences-changed","context":"default","hidden_kinds":["task"],"collapsed_sections":[],"muted":false}"#
         ),
         "{received}"
     );
