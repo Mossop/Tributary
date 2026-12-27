@@ -19,13 +19,13 @@ source contract and how the tests are set up.
   events, jobs, status and labels would all go. Update it in place.
 - Items are grouped within a context only, by the owner's decision. Join
   `group_members` and `manual_links` on the context and the URL, never the
-  URL alone, or one context's group state reaches another's. An item is
+  URL alone, or one context's groups reach another's. An item is
   in each of its source's contexts (`source_contexts`), so join on the
   group member's context to get one row per item; `items.context` is
   unrelated.
-- Dates are the exception, also by the owner's decision: they belong to the
-  item and are shared by its contexts, so `item_dates` is joined on the URL
-  alone.
+- Dates and snoozes are the exception, also by the owner's decision: they
+  belong to the item and are shared by its contexts, so `item_dates` and
+  `item_snoozes` are joined on the URL alone.
 - An item's own dates come from every stored copy of its URL, and setting one
   writes to all that can hold it, in any context: otherwise contexts would
   disagree, and a fetch in one would drop a user's date still showing in
@@ -36,6 +36,10 @@ source contract and how the tests are set up.
   kept even when a source took the clearing, as its default would show
   otherwise, but mustn't outlast a source giving the item a date of its own,
   or it would hide the default once that's removed.
+- Never delete from `item_snoozes` except through `come_back` in `groups.rs`
+  (or once the item is gone). A group that's back must have none of its
+  items snoozed, by the owner's decision, or finishing what brought it back
+  would snooze it again.
 - Never write a default due date to a source: it would come back as the
   item's own, which nothing then tells from one the user chose, and stop
   following the source's setting.

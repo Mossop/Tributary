@@ -22,7 +22,7 @@ use tracing::warn;
 use crate::db::{self, Filter, Group, Item};
 use crate::events::{Event, Events};
 use crate::sources::JobStatus;
-use crate::{jobs, settings};
+use crate::{groups, jobs, settings};
 
 /// How long a notification waits to be claimed, and a context counts as
 /// watched after a claim. Browsers claim every minute, so this gets one past
@@ -324,41 +324,12 @@ fn opens(item: &Item) -> String {
 }
 
 /// Ends the snoozes until a time that have run out by `now`, logging the
-/// groups and jobs back from them, and drops notifications nothing claimed
-/// in time. Returns whether it logged any. An ended snooze is cleared, so
-/// it's only announced once.
+/// groups (see [`groups::end_timed_snoozes`]) and jobs back from them, and
+/// drops notifications nothing claimed in time. Returns whether it logged
+/// any. An ended snooze is cleared, so it's only announced once.
 pub async fn sweep(pool: &SqlitePool, now: DateTime<Utc>) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let mut logged = false;
-    let groups: Vec<i64> = sqlx::query_scalar(
-        "UPDATE groups SET snoozed_until = NULL WHERE snoozed_until <= ?1 RETURNING id",
-    )
-    .bind(now.timestamp_millis())
-    .fetch_all(&mut *tx)
-    .await?;
-    for group in groups {
-        let notifying: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT m.context_id, i.source_id, i.item_id
-             FROM group_members m
-             JOIN source_contexts sc ON sc.context_id = m.context_id
-             JOIN sources s ON s.id = sc.source_id
-             JOIN items i ON i.source_id = s.id AND i.url = m.url
-             WHERE m.group_id = ?1 AND s.notify
-             ORDER BY i.source_id, i.item_id LIMIT 1",
-        )
-        .bind(group)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((context, source_id, item_id)) = &notifying {
-            let happened = Happened::GroupBack {
-                context,
-                source_id,
-                item_id,
-            };
-            log(&mut tx, happened, now).await?;
-            logged = true;
-        }
-    }
+    let mut logged = groups::end_timed_snoozes(&mut tx, now).await?;
 
     let jobs: Vec<(String, String)> = sqlx::query_as(
         "SELECT j.source_id, j.job_id FROM jobs j JOIN sources s ON s.id = j.source_id

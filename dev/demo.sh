@@ -50,14 +50,14 @@ jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   '{type: "stub", name: "Try", contexts: ["demo"], config: {jobs: $jobs[0]}}' |
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
-# The user's state for some items' groups, once the first fetch is stored.
+# The user's state for some items, once the first fetch is stored.
 ids='["today-2", "due-by-hand", "snoozed", "snoozed-dated"]'
 for ((i = 0; ; i++)); do
   groups=$(request GET /contexts/demo/items)
   jq -e --argjson ids "$ids" '[.[].items[].id] as $have | all($ids[]; IN($have[]))' \
     <<<"$groups" >/dev/null && break
   if ((i >= 60)); then
-    echo "The demo items didn't appear within 30 seconds, so their groups' state wasn't set." >&2
+    echo "The demo items didn't appear within 30 seconds, so their state wasn't set." >&2
     exit 1
   fi
   sleep 0.5

@@ -138,6 +138,13 @@ fn items(count: u32) -> Vec<SourceItem> {
         .collect()
 }
 
+/// Adds a source to the default context with a job in progress about bug 1,
+/// so that items about it aren't listed there.
+async fn hide_bug(app: &TestApp) {
+    let jobs = add(app, "jobs", false).await;
+    fetch_jobs(app, "jobs", &jobs, vec![job("j", JobStatus::InProgress)]).await;
+}
+
 fn about(id: &str, references: Vec<Reference>) -> SourceItem {
     SourceItem {
         references,
@@ -172,13 +179,6 @@ async fn snooze(app: &TestApp, id: &str, item: &str, body: Value) {
     let group = app.group(id, item).await;
     let path = format!("/api/groups/{group}/snooze");
     send(app, Method::PUT, &path, Some(body)).await;
-}
-
-/// Snoozes the group in a context of an item of a source, forever.
-async fn snooze_in(app: &TestApp, context: &str, id: &str, item: &str) {
-    let group = app.group_in(context, id, item).await;
-    let path = format!("/api/groups/{group}/snooze");
-    send(app, Method::PUT, &path, Some(json!({ "until": null }))).await;
 }
 
 async fn snooze_job(app: &TestApp, id: &str, job: &str, body: Value) {
@@ -360,12 +360,19 @@ async fn items_in_two_contexts_notify_once() {
     assert_eq!(notifications[0]["context"], "default");
     assert!(app.claim("work").await.is_empty());
 
-    // Snoozed in one, it's still listed in the other.
-    fetch_items(&app, "a", &id, items(2)).await;
-    snooze_in(&app, "default", &id, "2").await;
+    // Not listed in one, it still is in the other.
+    hide_bug(&app).await;
+    fetch_items(&app, "a", &id, vec![about("2", vec![bugzilla(1)])]).await;
     let notifications = app.claim("work").await;
     assert_eq!(notifications.len(), 1);
     assert_eq!(notifications[0]["context"], "work");
+
+    // Snoozed in one, it's listed in neither.
+    fetch_items(&app, "a", &id, items(3)).await;
+    snooze(&app, &id, "3", json!({ "until": null })).await;
+    let notifications = app.claim("work").await;
+    assert!(notifications.iter().all(|n| n["title"] != "Item 3"));
+    assert!(claim(&app).await.is_empty());
 }
 
 #[tokio::test]
@@ -373,8 +380,10 @@ async fn items_only_another_context_lists_dont_notify() {
     let app = start().await;
     app.add_context("work").await;
     let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
-    fetch_items(&app, "a", &id, items(1)).await;
-    snooze_in(&app, "default", &id, "1").await;
+    hide_bug(&app).await;
+    fetch_items(&app, "a", &id, vec![about("1", vec![bugzilla(1)])]).await;
+    assert_eq!(app.items("work").await.as_array().unwrap().len(), 1);
+    assert_eq!(logged(&app).await, 1);
     assert!(claim(&app).await.is_empty());
 }
 
@@ -384,8 +393,10 @@ async fn items_only_a_muted_context_lists_dont_notify() {
     app.add_context("work").await;
     let id = create(&app, settings("test", "a", &["default", "work"], true)).await;
     mute(&app, "work", true).await;
-    fetch_items(&app, "a", &id, items(1)).await;
-    snooze_in(&app, "default", &id, "1").await;
+    hide_bug(&app).await;
+    fetch_items(&app, "a", &id, vec![about("1", vec![bugzilla(1)])]).await;
+    assert_eq!(app.items("work").await.as_array().unwrap().len(), 1);
+    assert_eq!(logged(&app).await, 1);
     assert!(claim(&app).await.is_empty());
 }
 
@@ -435,7 +446,7 @@ async fn groups_back_from_a_timed_snooze_notify_once() {
 
     assert!(!sweep(&app.pool, Utc::now()).await.unwrap());
     assert!(sweep(&app.pool, hours(2)).await.unwrap());
-    let snoozes: i64 = sqlx::query_scalar("SELECT COUNT(snoozed_until) FROM groups")
+    let snoozes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_snoozes")
         .fetch_one(&app.pool)
         .await
         .unwrap();
@@ -539,6 +550,63 @@ async fn new_items_waking_a_group_notify_once() {
     snooze(&app, &id, "1", json!({ "until": null })).await;
     fetch_items(&app, "a", &id, vec![first, about("2", vec![bugzilla(1)])]).await;
     assert_eq!(claimed(&app).await, ["Item 2 | New"]);
+}
+
+/// Starts an app with a shared source, whose items 1 and 2 are both about
+/// bug 1, and another source in the context "work" listing only item 2,
+/// each notifying. Everything so far is claimed.
+async fn start_shared() -> (TestApp, String, String) {
+    let app = start().await;
+    app.add_context("work").await;
+    app.claim("work").await;
+    let id = add(&app, "a", true).await;
+    let work = create(&app, settings("test", "w", &["work"], true)).await;
+    let two = about("2", vec![bugzilla(1)]);
+    let one = about("1", vec![bugzilla(1)]);
+    fetch_items(&app, "a", &id, vec![one, two.clone()]).await;
+    fetch_items(&app, "w", &work, vec![two]).await;
+    claim(&app).await;
+    app.claim("work").await;
+    (app, id, work)
+}
+
+#[tokio::test]
+async fn a_group_coming_back_notifies_in_each_context() {
+    let (app, id, work) = start_shared().await;
+    let body = |titles: &[String]| {
+        assert_eq!(titles.len(), 1, "{titles:?}");
+        assert!(titles[0].ends_with("Back from snooze"), "{titles:?}");
+    };
+
+    // Its time running out.
+    snooze(&app, &id, "1", json!({ "until": hours(1) })).await;
+    assert!(app.items("work").await.as_array().unwrap().is_empty());
+    assert!(sweep(&app.pool, hours(2)).await.unwrap());
+    body(&claimed(&app).await);
+    body(&claimed_in(&app, "work").await);
+    assert!(!sweep(&app.pool, hours(2)).await.unwrap());
+
+    // A new item in the other.
+    snooze(&app, &id, "1", json!({ "until": null })).await;
+    let new = about("3", vec![bugzilla(1)]);
+    let two = about("2", vec![bugzilla(1)]);
+    fetch_items(&app, "w", &work, vec![two, new]).await;
+    assert_eq!(claimed_in(&app, "work").await, ["Item 3 | New"]);
+    body(&claimed(&app).await);
+}
+
+#[tokio::test]
+async fn unsnoozing_by_hand_doesnt_notify_in_other_contexts() {
+    let (app, id, work) = start_shared().await;
+    for until in [json!(hours(1)), Value::Null] {
+        snooze(&app, &id, "1", json!({ "until": until })).await;
+        let group = app.group(&work, "2").await;
+        let path = format!("/api/groups/{group}/snooze");
+        send(&app, Method::DELETE, &path, None).await;
+        assert_eq!(app.items("default").await.as_array().unwrap().len(), 2);
+        assert!(!sweep(&app.pool, hours(2)).await.unwrap());
+        assert_eq!(logged(&app).await, 0);
+    }
 }
 
 #[tokio::test]

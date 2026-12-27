@@ -341,7 +341,8 @@ pub async fn save_source(pool: &SqlitePool, source: &SourceRecord) -> sqlx::Resu
 
 /// Deletes a source along with (by the foreign keys' cascade) its items,
 /// events, jobs, their links' labels and status, then groups the remaining
-/// items again, deleting the groups (and their state) only its items were in.
+/// items again, deleting the groups only its items were in and the user's
+/// state for items no other source has.
 pub async fn delete_source(pool: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query("DELETE FROM sources WHERE id = ?1")

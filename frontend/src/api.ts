@@ -223,6 +223,8 @@ export interface Group {
   /** A title generated from its items, if it has several. Shown when the
    * user hasn't given it one. */
   summary: string | null;
+  /** It's snoozed while all of its items are, until the earliest of their
+   * ends. */
   snoozed_until: string | null;
   snoozed_forever: boolean;
   /** Whether it's snoozed until the author of one of its patches replies. */
@@ -403,7 +405,7 @@ export function refreshContext(context: string, ifStale = false) {
   return request<void>("POST", `${contextPath(context)}/refresh${query}`);
 }
 
-/** Snoozes a group until a time, or forever when `until` is null. */
+/** Snoozes a group's items until a time, or forever when `until` is null. */
 export function snooze(group: Group, until: Date | null) {
   return request<void>("PUT", `${groupPath(group)}/snooze`, {
     until: until?.toISOString() ?? null,

@@ -74,10 +74,9 @@ coming back once they've gone.
 
 A claim takes the new items of all the context's sources
 (`notifications::claim`), so one the claiming context doesn't list, being
-snoozed or hidden by a job there, is dropped, and a browser showing another
-context that does list it never hears of it. A new item waking a snoozed
-group in both contexts can show as new in one and as the group being back in
-the other.
+hidden by a job there, is dropped, and a browser showing another context that
+does list it never hears of it. A new item waking a snoozed group in both
+contexts can show as new in one and as the group being back in the other.
 
 Left as is: it takes a source that notifies and is in several contexts, both
 being shown, and handling it would need contexts to coordinate their claims.
@@ -247,9 +246,9 @@ go further.
 - **Summaries run items, then groups, then link labels.** On first turning
   summaries on with many items, labels for links in a meeting happening now
   come last. Only the cost of a pass was reduced.
-- **An item removed from a group by hand keeps its snooze.** Only
-  the group's custom title isn't carried to the part that leaves; a clean
-  slate on removal was turned down.
+- **An item removed from a group by hand keeps its snooze.** Only the
+  group's custom title isn't carried to the part that leaves; a clean slate
+  on removal was turned down.
 - **The browser loads a linked site's favicon.** The request no longer says
   where the dashboard is, but a site named in a calendar invite or Slack
   message still sees the browser ask for its icon. A generic icon, or

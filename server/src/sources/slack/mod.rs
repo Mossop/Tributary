@@ -452,7 +452,7 @@ fn todo_actions() -> Vec<QuickAction> {
 /// unless the account's `workspace` id gives them one.
 ///
 /// A to-do's URL and times are always its own, so it stays the same item
-/// (with its group's state) whether or not its message is in the search's
+/// (with the user's state) whether or not its message is in the search's
 /// results; the search's copy only adds the channel, sender and whole text.
 fn todo_item(
     todo: &Todo,

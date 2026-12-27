@@ -1,17 +1,19 @@
 //! Groups of items that share references, directly or through other items:
 //! a bug, the patches naming it and a task linking to one of them. They're
 //! mostly different views of the same thing, so they're shown together and
-//! the user's state (snooze, title) is kept for the group.
+//! share a title.
 //!
-//! Items are only grouped within a context, so a group and its state belong
+//! Items are only grouped within a context, so a group and its title belong
 //! to one context, and an item listed in two contexts is in a group in each.
 //!
 //! Groups are stored, with their members by context and URL, and reassigned by
 //! [`regroup`] whenever the stored items change, keeping existing groups
 //! where they can.
 //!
-//! Due and scheduled dates belong to items, not groups: a group's are the
-//! earliest of its items' (see [`crate::db::list_groups`]).
+//! Dates and snoozes belong to items, not groups, so contexts share them. A
+//! group's dates are the earliest of its items' (see
+//! [`crate::db::list_groups`]), and it's snoozed while all of its items are.
+//! When it stops being, all of their snoozes end (see `come_back`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -24,13 +26,13 @@ use crate::notifications::{self, Happened};
 use crate::sources::ItemKind;
 use crate::sources::references::Reference;
 
-/// The user's state for a group.
+/// The user's state for a group: its title, and its items' snoozes combined.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GroupState {
     pub snoozed_until: Option<DateTime<Utc>>,
     pub snoozed_forever: bool,
     /// Snoozed until a patch's author replies: the latest time an item's
-    /// author was active when it was snoozed (see [`regroup`]). The
+    /// author was active when they were snoozed (see [`regroup`]). The
     /// dashboard is only told whether there is one.
     #[serde(rename = "snoozed_until_reply", serialize_with = "is_some")]
     pub snoozed_reply: Option<DateTime<Utc>>,
@@ -50,41 +52,6 @@ impl GroupState {
         self.snoozed_forever
             || self.snoozed_reply.is_some()
             || self.snoozed_until.is_some_and(|until| until > now)
-    }
-
-    /// Clears any snooze.
-    fn wake(&mut self) {
-        self.snoozed_until = None;
-        self.snoozed_forever = false;
-        self.snoozed_reply = None;
-    }
-
-    /// The state of a group made by merging groups with `states`: the
-    /// earliest end of a snooze, so it's only snoozed if all of them were. A
-    /// snooze until a reply ends after forever, and the merged group is only
-    /// snoozed until a reply if all of them were, from the latest time. It
-    /// keeps the first title, though [`regroup`] only gives a new group the
-    /// title of stored groups that no group of items kept.
-    fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
-        let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
-        let snoozed_reply = if snoozed && states.iter().all(|s| s.snoozed_reply.is_some()) {
-            // The latest, which none of the parts' items is later than, so
-            // merging doesn't wake it.
-            states.iter().filter_map(|s| s.snoozed_reply).max()
-        } else {
-            None
-        };
-        let snoozed_until = if snoozed && snoozed_reply.is_none() {
-            states.iter().filter_map(|s| s.snoozed_until).min()
-        } else {
-            None
-        };
-        GroupState {
-            snoozed_until,
-            snoozed_forever: snoozed && snoozed_until.is_none() && snoozed_reply.is_none(),
-            snoozed_reply,
-            title: states.iter().find_map(|s| s.title.clone()),
-        }
     }
 }
 
@@ -142,8 +109,8 @@ fn connect(keys: &[Vec<String>]) -> Vec<Vec<usize>> {
 enum Assigned {
     /// The stored group all its members that were in one were in.
     Kept(i64),
-    /// A new group, with the merged state of the stored groups its members
-    /// were in (if any).
+    /// A new group, made from the stored groups its members were in (if
+    /// any).
     New(Vec<i64>),
 }
 
@@ -196,25 +163,118 @@ struct ItemRow {
     notifies: bool,
 }
 
-#[derive(FromRow)]
-struct StateRow {
-    id: i64,
-    snoozed_until: Option<i64>,
-    snoozed_forever: bool,
-    snoozed_reply: Option<i64>,
-    title: Option<String>,
-}
-
-impl From<StateRow> for GroupState {
-    fn from(row: StateRow) -> Self {
-        let time = |ms: i64| DateTime::from_timestamp_millis(ms).unwrap_or_default();
-        GroupState {
-            snoozed_until: row.snoozed_until.map(time),
-            snoozed_forever: row.snoozed_forever,
-            snoozed_reply: row.snoozed_reply.map(time),
-            title: row.title,
+/// Finds the groups back from a snooze, given for each whether it was snoozed
+/// and its items' URLs, and which items are still `snoozed`: those that were
+/// and have an item that isn't. The rest of their items are taken out of
+/// `snoozed` as well, so a group stays back once what brought it back is
+/// finished. That can bring back a group in another context with one of them,
+/// so this goes on until there are no more. A group that wasn't snoozed is
+/// left alone, as some of its items can be from being snoozed in another
+/// context, grouped with others.
+fn come_back<'a>(
+    groups: &[(bool, Vec<&'a str>)],
+    snoozed: &mut HashSet<&'a str>,
+) -> BTreeSet<usize> {
+    let mut back = BTreeSet::new();
+    loop {
+        let found = back.len();
+        for (index, (was_snoozed, urls)) in groups.iter().enumerate() {
+            if *was_snoozed
+                && !back.contains(&index)
+                && urls.iter().any(|url| !snoozed.contains(url))
+            {
+                back.insert(index);
+                for url in urls {
+                    snoozed.remove(url);
+                }
+            }
+        }
+        if back.len() == found {
+            return back;
         }
     }
+}
+
+/// Deletes the snoozes of all but the `snoozed` items.
+async fn keep_snoozes(conn: &mut SqliteConnection, snoozed: &HashSet<&str>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM item_snoozes WHERE url NOT IN (SELECT value FROM json_each(?1))")
+        .bind(serde_json::to_string(snoozed).expect("urls serialize"))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Ends the snoozes of the items with the URLs `ended`, and those of the rest
+/// of the items in each stored group that this brings back (see
+/// `come_back`). Returns those groups.
+pub(crate) async fn unsnooze(
+    conn: &mut SqliteConnection,
+    ended: &[String],
+) -> sqlx::Result<Vec<i64>> {
+    let members: Vec<(i64, String)> =
+        sqlx::query_as("SELECT group_id, url FROM group_members ORDER BY group_id, url")
+            .fetch_all(&mut *conn)
+            .await?;
+    let stored: Vec<String> = sqlx::query_scalar("SELECT url FROM item_snoozes")
+        .fetch_all(&mut *conn)
+        .await?;
+    let mut snoozed: HashSet<&str> = stored.iter().map(String::as_str).collect();
+    let (ids, groups): (Vec<i64>, Vec<(bool, Vec<&str>)>) = members
+        .chunk_by(|a, b| a.0 == b.0)
+        .map(|members| {
+            let urls: Vec<&str> = members.iter().map(|(_, url)| url.as_str()).collect();
+            let was_snoozed = urls.iter().all(|url| snoozed.contains(url));
+            (members[0].0, (was_snoozed, urls))
+        })
+        .unzip();
+    for url in ended {
+        snoozed.remove(url.as_str());
+    }
+    let back = come_back(&groups, &mut snoozed);
+    keep_snoozes(conn, &snoozed).await?;
+    Ok(back.into_iter().map(|index| ids[index]).collect())
+}
+
+/// Ends the snoozes until a time that have run out by `now`, logging the
+/// groups this brings back to notify the user of. Returns whether it logged
+/// any.
+pub(crate) async fn end_timed_snoozes(
+    conn: &mut SqliteConnection,
+    now: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    let ended: Vec<String> = sqlx::query_scalar("SELECT url FROM item_snoozes WHERE until <= ?1")
+        .bind(now.timestamp_millis())
+        .fetch_all(&mut *conn)
+        .await?;
+    if ended.is_empty() {
+        return Ok(false);
+    }
+    let mut logged = false;
+    for group in unsnooze(conn, &ended).await? {
+        info!(group, "snooze ran out");
+        let notifying: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT m.context_id, i.source_id, i.item_id
+             FROM group_members m
+             JOIN source_contexts sc ON sc.context_id = m.context_id
+             JOIN sources s ON s.id = sc.source_id
+             JOIN items i ON i.source_id = s.id AND i.url = m.url
+             WHERE m.group_id = ?1 AND s.notify
+             ORDER BY i.source_id, i.item_id LIMIT 1",
+        )
+        .bind(group)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some((context, source_id, item_id)) = &notifying {
+            let happened = Happened::GroupBack {
+                context,
+                source_id,
+                item_id,
+            };
+            notifications::log(conn, happened, now).await?;
+            logged = true;
+        }
+    }
+    Ok(logged)
 }
 
 /// Groups every stored item again, within each context (an item is in each of
@@ -222,40 +282,41 @@ impl From<StateRow> for GroupState {
 /// can (see `assign`). Items are identified by URL, so the copies several
 /// sources of a context yield are one item, while copies in two contexts
 /// are two, in groups of their own. Groups left with no items are deleted
-/// along with their state, and so are the user's dates for items that are
-/// no longer stored.
+/// along with their titles, and so are the user's dates and snoozes for items
+/// that are no longer stored.
 ///
-/// An item that has left one context for another (its source moved) takes
-/// along the state of the group it was in, as if that group had merged into
-/// its new one.
+/// An item that has left one context for another (its source moved) counts as
+/// having been in the group it left, as if that group had merged into its new
+/// one.
 ///
 /// A new group takes the title the user gave a stored group only if no group
 /// of items keeps that one: a part split off from a group, or moved to
 /// another context while the rest stays, doesn't take a copy of it.
 ///
-/// A group of items that a new item (one not in its context before, nor
-/// moving from another) joins, alongside items that were there, isn't
-/// snoozed, so the user sees that something arrived.
+/// A group made of items from a snoozed one is back from its snooze if it has
+/// an item that isn't snoozed (see `come_back`), such as a new one, so the user
+/// sees that something arrived.
 ///
-/// A group snoozed until a reply wakes once one of its items' authors was
-/// active later than when it was snoozed, or once none of its items says
-/// when its author was. Comparing with the time stored at snoozing rather
-/// than the clock catches a reply made before the user snoozed that the
-/// last fetch hadn't seen.
+/// A group whose items are all snoozed until a reply is too once one of their
+/// authors was active later than when they were snoozed, or once none of its
+/// items says when its author was, nor is grouped in another context with one
+/// that does. Comparing with the time stored at snoozing rather than the
+/// clock catches a reply made before the user snoozed that the last fetch
+/// hadn't seen.
 ///
-/// A group that wakes is logged to notify the user of if one of its items is
-/// from a source that notifies, other than one kept quiet until its next
-/// fetch, whose items aren't news. So is a new group made from one whose
-/// snooze ran out before [`notifications::sweep`] saw it, as the new one has
-/// no snooze to tell it by. (A group that's kept still has its own.) With
-/// `quiet`, for a store that isn't to notify of anything, none are: what
-/// woke them isn't news, even if another of their items is from a source
-/// that's done being quiet.
+/// A group that comes back is logged to notify the user of if one of its items
+/// is from a source that notifies, other than one kept quiet until its next
+/// fetch, whose items aren't news. With `quiet`, for a store that isn't to
+/// notify of anything, none are: what brought them back isn't news, even if
+/// another of their items is from a source that's done being quiet. Snoozes
+/// that have run out are ended first, as [`notifications::sweep`] would, since
+/// those running out is news either way.
 pub async fn regroup(
     conn: &mut SqliteConnection,
     quiet: bool,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
+    end_timed_snoozes(conn, now).await?;
     let rows: Vec<ItemRow> = sqlx::query_as(
         "SELECT sc.context_id, i.url, i.refs, i.author_active, i.source_id, i.item_id,
                 s.notify AND NOT s.notify_quiet AS notifies
@@ -354,14 +415,26 @@ pub async fn regroup(
             .or_else(|| left.get(url))
             .copied()
     };
-    let states: HashMap<i64, GroupState> = sqlx::query_as::<_, StateRow>(
-        "SELECT id, snoozed_until, snoozed_forever, snoozed_reply, title FROM groups",
-    )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|row| (row.id, row.into()))
-    .collect();
+    let titles: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, title FROM groups WHERE title IS NOT NULL")
+            .fetch_all(&mut *conn)
+            .await?;
+    let titles: HashMap<i64, String> = titles.into_iter().collect();
+    // Each snoozed item, with the time for one snoozed until a reply.
+    let snoozes: Vec<(String, Option<i64>)> = sqlx::query_as("SELECT url, reply FROM item_snoozes")
+        .fetch_all(&mut *conn)
+        .await?;
+    let replies: HashMap<&str, i64> = snoozes
+        .iter()
+        .filter_map(|(url, reply)| Some((url.as_str(), (*reply)?)))
+        .collect();
+    let mut snoozed: HashSet<&str> = snoozes.iter().map(|(url, _)| url.as_str()).collect();
+    // The stored groups that aren't snoozed.
+    let awake: HashSet<i64> = rows
+        .iter()
+        .filter(|(_, url, _)| !snoozed.contains(url.as_str()))
+        .map(|(_, _, id)| *id)
+        .collect();
 
     // Each group of items with what it's assigned, by context.
     let mut assignments: Vec<(&str, &Vec<usize>, Assigned)> = Vec::new();
@@ -378,8 +451,7 @@ pub async fn regroup(
             .collect();
         for (group, assignment) in context_groups.iter().zip(assign(&urls, &previous)) {
             let assignment = match assignment {
-                // Only a group in this context can be kept: another's state
-                // is copied.
+                // Only a group in this context can be kept.
                 Assigned::Kept(id) if contexts.get(&id) != Some(&context) => {
                     Assigned::New(vec![id])
                 }
@@ -397,96 +469,78 @@ pub async fn regroup(
         .collect();
 
     let mut assigned: Vec<(&str, &str, i64)> = Vec::new();
+    // Each group's id, context and items, in step with whether it was snoozed
+    // and its items' URLs.
+    let mut stored: Vec<(i64, &str, &Vec<usize>)> = Vec::new();
+    let mut snoozable: Vec<(bool, Vec<&str>)> = Vec::new();
     for (context, group, assignment) in assignments {
-        // A new item joining items that were already there wakes their group.
-        let new_item = group
-            .iter()
-            .map(|&index| items[index])
-            .find(|&item| member(item).is_none())
-            .map(|(_, url)| url)
-            .filter(|_| group.iter().any(|&index| member(items[index]).is_some()));
-        let latest_active = group
-            .iter()
-            .filter_map(|&index| active[index])
-            .max()
-            .and_then(DateTime::from_timestamp_millis);
-        // The author replied since, or no item can say when they do.
-        let replied = |state: &GroupState| {
-            state
-                .snoozed_reply
-                .is_some_and(|at| latest_active.is_none_or(|latest| latest > at))
-        };
-        let (id, back) = match assignment {
-            Assigned::Kept(id) => {
-                let state = states.get(&id);
-                let woken = if let Some(item) = new_item
-                    && state.is_some_and(|state| state.is_snoozed(now))
-                {
-                    info!(group = id, item, "new item wakes its snoozed group");
-                    true
-                } else if state.is_some_and(replied) {
-                    info!(group = id, latest = ?latest_active, "author's reply wakes its group");
-                    true
-                } else {
-                    false
-                };
-                if woken {
-                    sqlx::query(
-                        "UPDATE groups
-                         SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = NULL
-                         WHERE id = ?1",
-                    )
-                    .bind(id)
-                    .execute(&mut *conn)
-                    .await?;
-                }
-                (id, woken)
-            }
+        let id = match assignment {
+            Assigned::Kept(id) => id,
             Assigned::New(from) => {
-                let previous: Vec<&GroupState> =
-                    from.iter().filter_map(|id| states.get(id)).collect();
-                let mut state = GroupState::merge(&previous, now);
                 // The title the user gave a group stays with the group of
                 // items that keeps it, so a part split off from it doesn't
                 // take a copy.
-                state.title = from
+                let title = from
                     .iter()
                     .filter(|id| !kept.contains(id))
-                    .find_map(|id| states.get(id)?.title.clone());
-                let ran_out = !state.is_snoozed(now)
-                    && previous
-                        .iter()
-                        .any(|state| state.snoozed_until.is_some_and(|until| until <= now));
-                let woken = new_item.is_some() && state.is_snoozed(now);
-                let replied = !woken && replied(&state);
-                if woken {
-                    state.wake();
-                } else if replied {
-                    info!(from = ?from, item = items[group[0]].1, latest = ?latest_active,
-                        "author's reply wakes the group made from snoozed groups");
-                    state.wake();
-                }
-                let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
-                let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO groups
-                         (snoozed_until, snoozed_forever, snoozed_reply, title)
-                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
-                )
-                .bind(ms(state.snoozed_until))
-                .bind(state.snoozed_forever)
-                .bind(ms(state.snoozed_reply))
-                .bind(state.title)
-                .fetch_one(&mut *conn)
-                .await?;
-                if let Some(item) = new_item.filter(|_| woken) {
-                    info!(group = id, from = ?from, item,
-                        "new item wakes the snoozed groups its group was made from");
-                }
-                (id, woken || replied || ran_out)
+                    .find_map(|id| titles.get(id));
+                sqlx::query_scalar("INSERT INTO groups (title) VALUES (?1) RETURNING id")
+                    .bind(title)
+                    .fetch_one(&mut *conn)
+                    .await?
             }
         };
-        if back
-            && !quiet
+        assigned.extend(group.iter().map(|&index| (context, items[index].1, id)));
+        let was_snoozed = group
+            .iter()
+            .filter_map(|&index| member(items[index]))
+            .any(|id| !awake.contains(&id));
+        stored.push((id, context, group));
+        snoozable.push((
+            was_snoozed,
+            group.iter().map(|&index| items[index].1).collect(),
+        ));
+    }
+
+    // Items in a group, in any context, that can say when an author replies.
+    let mut can_say: HashSet<&str> = HashSet::new();
+    for (_, _, group) in &stored {
+        if group.iter().any(|&index| active[index].is_some()) {
+            can_say.extend(group.iter().map(|&index| items[index].1));
+        }
+    }
+    let mut replied: Vec<&str> = Vec::new();
+    for ((id, _, group), (_, urls)) in stored.iter().zip(&snoozable) {
+        let since: Option<Vec<i64>> = urls.iter().map(|url| replies.get(url).copied()).collect();
+        let Some(since) = since.and_then(|since| since.into_iter().max()) else {
+            continue;
+        };
+        let latest = group.iter().filter_map(|&index| active[index]).max();
+        if latest.is_some_and(|latest| latest > since)
+            || !urls.iter().any(|url| can_say.contains(url))
+        {
+            info!(
+                group = id,
+                item = urls[0],
+                since,
+                latest,
+                "author's reply ends its snooze"
+            );
+            replied.extend(urls);
+        }
+    }
+    for url in replied {
+        snoozed.remove(url);
+    }
+    for index in come_back(&snoozable, &mut snoozed) {
+        let (id, context, group) = stored[index];
+        info!(
+            group = id,
+            context,
+            item = items[group[0]].1,
+            "group is back from its snooze"
+        );
+        if !quiet
             && let Some((source_id, item_id)) = group.iter().find_map(|&index| notifying[index])
         {
             let happened = Happened::GroupBack {
@@ -496,8 +550,8 @@ pub async fn regroup(
             };
             notifications::log(conn, happened, now).await?;
         }
-        assigned.extend(group.iter().map(|&index| (context, items[index].1, id)));
     }
+    keep_snoozes(conn, &snoozed).await?;
 
     sqlx::query("DELETE FROM group_members")
         .execute(&mut *conn)
@@ -519,14 +573,16 @@ pub async fn regroup(
     )
     .execute(&mut *conn)
     .await?;
+    sqlx::query("DELETE FROM item_snoozes WHERE url NOT IN (SELECT url FROM items)")
+        .execute(&mut *conn)
+        .await?;
     Ok(())
 }
 
 /// Groups `other`'s items with `group`'s by hand, linking every item of one
-/// to every item of the other, then regroups. The merged group is new, with
-/// their state combined, except that it keeps `group`'s title if it has one.
-/// Groups in different contexts can't be joined (see [`context`]): nothing is
-/// linked.
+/// to every item of the other, then regroups. The merged group is new, and
+/// keeps `group`'s title if it has one. Groups in different contexts can't be
+/// joined (see [`context`]): nothing is linked.
 pub async fn join(
     conn: &mut SqliteConnection,
     group: i64,
@@ -591,13 +647,7 @@ pub async fn ungroup(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
-
-    fn time(day: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap()
-    }
 
     fn keys(items: &[&[&str]]) -> Vec<Vec<String>> {
         items
@@ -669,69 +719,22 @@ mod tests {
     }
 
     #[test]
-    fn merges_state() {
-        let now = time(10);
-        let state = |until: Option<u32>, forever| GroupState {
-            snoozed_until: until.map(time),
-            snoozed_forever: forever,
-            ..GroupState::default()
-        };
-        let merged = GroupState::merge(
-            &[
-                &state(Some(20), false),
-                &state(Some(12), false),
-                &state(None, true),
-            ],
-            now,
-        );
-        assert_eq!(merged, state(Some(12), false));
+    fn groups_come_back_through_each_other() {
+        // Whether each group was snoozed, and its items.
+        let groups = [
+            (true, vec!["c", "d"]),
+            (true, vec!["b", "c"]),
+            (true, vec!["a", "b"]),
+            (true, vec!["e"]),
+            // Never snoozed, though one of its items is.
+            (false, vec!["e", "f"]),
+        ];
+        let mut snoozed = HashSet::from(["b", "c", "d", "e"]);
+        let back = come_back(&groups, &mut snoozed);
+        assert_eq!(Vec::from_iter(back), [0, 1, 2]);
+        assert_eq!(snoozed, HashSet::from(["e"]));
 
-        // Not snoozed (or no longer) is the earliest end of a snooze.
-        for other in [state(None, false), state(Some(5), false)] {
-            assert_eq!(
-                GroupState::merge(&[&state(None, true), &other], now),
-                GroupState::default()
-            );
-        }
-        assert_eq!(
-            GroupState::merge(&[&state(None, true), &state(None, true)], now),
-            state(None, true)
-        );
-        assert_eq!(GroupState::merge(&[], now), GroupState::default());
-
-        // Snoozed until a reply only if all were, from the latest time.
-        let reply = |at: u32| GroupState {
-            snoozed_reply: Some(time(at)),
-            ..GroupState::default()
-        };
-        assert_eq!(GroupState::merge(&[&reply(3), &reply(2)], now), reply(3));
-        // Otherwise it counts as forever.
-        assert_eq!(
-            GroupState::merge(&[&reply(3), &state(Some(12), false)], now),
-            state(Some(12), false)
-        );
-        assert_eq!(
-            GroupState::merge(&[&reply(3), &state(None, true)], now),
-            state(None, true)
-        );
-        for other in [state(None, false), state(Some(5), false)] {
-            assert_eq!(
-                GroupState::merge(&[&reply(3), &other], now),
-                GroupState::default()
-            );
-        }
-
-        // The first title is kept.
-        let titled = |title: Option<&str>| GroupState {
-            title: title.map(str::to_string),
-            ..GroupState::default()
-        };
-        assert_eq!(
-            GroupState::merge(
-                &[&titled(None), &titled(Some("a")), &titled(Some("b"))],
-                now
-            ),
-            titled(Some("a"))
-        );
+        assert!(come_back(&groups[3..], &mut snoozed).is_empty());
+        assert_eq!(snoozed, HashSet::from(["e"]));
     }
 }

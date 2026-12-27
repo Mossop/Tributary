@@ -770,7 +770,7 @@ each on its own tab. A context can't be removed while some of its sources
 are in no other context (add them to another context or delete them
 first), nor when it's the only one: its Delete button is disabled, saying
 why. Removing a context takes it out of its other sources' contexts, and
-its groups' snoozes and titles go with it, as its confirmation warns.
+its groups' titles go with it, as its confirmation warns.
 
 A context whose sources have [notifications](#notifications) on has a bell
 button in its header, which [mutes](#muting-a-context) them.
@@ -923,8 +923,9 @@ A job can be snoozed until a date and time, or until its status changes
 (e.g. until a run in progress finishes); a snoozed job moves to the
 Snoozed view, saying when it comes back, and still hides the items it
 refers to. A job can also be hidden for good: it's never listed again and
-hides nothing. Snoozes and hiding last until the job goes. Unlike groups' state, they're the job's own, so a job
-of a source in several contexts is snoozed or hidden in all of them.
+hides nothing. Snoozes and hiding last until the job goes. They're the
+job's own, so a job of a source in several contexts is snoozed or hidden in
+all of them.
 
 When there are jobs, a button in the header, before the Snoozed button,
 shows an hourglass and a dot for each status the jobs have (as below),
@@ -963,26 +964,21 @@ emails or app pages aren't grouped.
 
 Items are only grouped with others in the same context. An item that
 several sources of a context list is one item, but one listed in two
-contexts is a separate row in each, with its own snooze and title,
-so changing those in one context leaves the other alone. Its
-[dates](#dates) are the same in both. This holds for a
-source in several contexts too: its items are in each context's groups,
-snoozed and titled separately in each. Adding a source to another context
-starts its items afresh there, with no snooze or title (an item joining a
-snoozed group there unsnoozes it, as a new item does). Moving a source to
-another context (leaving one and joining another) moves its items into
-that context's groups, taking along the snooze and title of the
-groups they were in (the title only if none of the group stays behind);
-joining a group there, the group is only snoozed if both were (until the
-author replies only if both were). Taking a source out of one of its contexts
-while it stays in others drops its items' snoozes and titles in that context
-only.
+contexts is a separate row in each, with its own title, so renaming it in
+one context leaves the other alone. Its [dates](#dates) and
+[snooze](#snoozing) are the same in both. This holds for a source in several
+contexts too. Adding a source to another context brings its items' dates and
+snoozes, but no titles. Moving a source to another context (leaving one and
+joining another) moves its items into that context's groups, taking along
+the titles of the groups they were in (only if none of the group stays
+behind). Taking a source out of one of its contexts while it stays in others
+drops its items' titles in that context only.
 Upgrading splits a group whose
-items were in several contexts into one for each, each keeping its snooze
-and title, and forgets items grouped by hand across contexts.
+items were in several contexts into one for each, each keeping its title,
+and forgets items grouped by hand across contexts.
 
-Snoozing applies to the whole group, and setting or clearing a group's due
-or scheduled date to each of its items (see [Dates](#dates)).
+Snoozing a group, or setting or clearing its due or scheduled date, does so
+for each of its items (see [Snoozing](#snoozing) and [Dates](#dates)).
 
 Items that are related but don't refer to each other can be grouped by
 hand, by dragging one row's handle onto another row; each keeps its own
@@ -994,7 +990,7 @@ otherwise, and for groups, a "Rename" button keeps the title on the
 dashboard. Items in a group are edited in their source from the drawer.
 Items that leave a renamed group, because they no longer refer to the
 same thing or through "Remove from group", become a row of their own with
-the group's snooze and their own dates but not its title.
+their own dates and snooze but not the group's title.
 
 ### Snoozing
 
@@ -1007,9 +1003,21 @@ at 8am. Where two fall on the same day, only one is shown: one from the
 due date, else the scheduled date, else the general one. The Snoozed
 view (`/c/<context>/snoozed`) lists them and lets you unsnooze them,
 beside the [hidden calendar events](#hiding-events).
-Snoozing leaves the scheduled date alone. A new item joining a snoozed
-group (say a new email or review request about it) brings the group back,
-however long it was snoozed for, so you see that something arrived.
+Snoozing leaves the scheduled date alone.
+
+A snooze belongs to the item, so it's the same in every context the item is
+in, and lasts until it ends or no source lists the item any more. Snoozing a
+[group](#groups) snoozes each of its items, and a group is snoozed while all
+of its items are, until the first of their snoozes ends. So an item snoozed
+in one context is still listed in another where it's grouped with items that
+aren't snoozed.
+
+A new item joining a snoozed group (say a new email or review request about
+it) brings the group back, however long it was snoozed for, so you see that
+something arrived. So does being grouped with items that aren't snoozed.
+When a group comes back, for whatever reason, all of its items are
+unsnoozed: finishing the new item doesn't snooze the rest again, and other
+contexts' groups with any of those items come back too.
 
 "Until the author replies" is offered for a group with a patch you're
 reviewing from a source that says when its author last acted on it
@@ -1018,8 +1026,15 @@ after asking them a question. It brings the group back once a fetch finds
 the author acted after the latest such time known when you snoozed, so a
 reply made just before you snoozed that hadn't been fetched yet counts
 too. It also comes back if nothing left in the group can say (the review
-was finished or removed). It replaces a snooze until a time or forever,
-and they replace it.
+was finished or removed), unless one of its items is grouped with something
+that can in another context. If only some of a group's items are snoozed
+until the author replies, that counts as forever. It replaces a snooze until
+a time or forever, and they replace it.
+
+Upgrading from a version that snoozed whole groups snoozes the items of each
+snoozed group. An item in several contexts stays snoozed only if it was in
+all of them, until the earliest end. If it doesn't, the items grouped with it
+in any of them are unsnoozed too, and so on through their other groups.
 
 ### Notifications
 
@@ -1031,10 +1046,11 @@ don't notify.) You're notified of:
   shown leaves it out of its list. An item in several contexts notifies once,
   in one of those a browser is showing.
 - A group back from a snooze: its time ran out, the author replied (or
-  nothing left in the group can say) or a new item joined it. One of its
-  items being from a source with notifications on is enough. When a new item
-  brings a group back and notifies itself, the group doesn't as well, though
-  in another context being shown, where it's a group of its own, it may.
+  nothing left in the group can say), or a new item or others that aren't
+  snoozed joined it. One of its items being from a source with notifications
+  on is enough. When a new item brings a group back and notifies itself, the
+  group doesn't as well. Groups this brings back in other contexts notify in
+  those, if they're being shown.
 - A job appearing, whatever its status, and each change of its status.
 
 A notification has the title of the item, group or job, with “New”, “Back from
@@ -1052,7 +1068,8 @@ You're not notified of:
 - A [merge to mozilla-central](#phabricator) first seen over a day after its
   landing was requested, or snoozed until over a day after it's seen.
 - Items you create from the dashboard.
-- Groups and jobs you unsnooze yourself.
+- Groups and jobs you unsnooze yourself, nor groups in other contexts that
+  brings back.
 - Jobs you hid.
 - Snoozed jobs, until their snooze ends, and then only if their status isn't
   the one you were last told about.

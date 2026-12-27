@@ -233,23 +233,30 @@ registry of source types and the running sources.
   (`sources/references.rs`), and `groups.rs` groups the items of a
   context's sources that share one, or that were joined by hand, never
   items in different contexts. A source can be in several contexts
-  (`source_contexts`), and its items are in each, as separate rows. The API lists groups, not items, and the
-  user's state other than dates (snooze, title) belongs to the group, so to
-  one context. Within a context an item's URL identifies it, so items from
-  several of its sources with the same URL are one item; group membership
-  and manual links are stored by context and URL. Saving a source
-  regroups, so a source moved to another context takes its items, and
-  their groups' state, there; one added to another context starts afresh
-  there, and one taken out of a context loses its state there only. Regrouping replaces merged and split groups
-  with new ones, so a group id the browser holds may be gone: ids are never
-  reused, and the API answers 404 when a change finds no group. A new
-  group takes the merged state of the groups its items were in, but not
-  the title of one that another part kept, and an item new to the context
-  joining others unsnoozes their group. A group snoozed until a reply
-  (`snoozed_reply`) stores the latest of its items' `author_active` when
-  snoozed, and regrouping wakes it once an item's is later, or once no
-  item has one; a merged group keeps that snooze only if all its parts
-  had it (from the latest), and otherwise counts it as forever.
+  (`source_contexts`), and its items are in each, as separate rows. The API
+  lists groups, not items, and a title the user gives a group belongs to it,
+  so to one context. Within a context an item's URL identifies it, so items
+  from several of its sources with the same URL are one item; group
+  membership and manual links are stored by context and URL. Saving a source
+  regroups, so a source moved to another context takes its items, and their
+  groups' titles, there; one added to another context has no titles there,
+  and one taken out of a context loses its titles there only. Regrouping
+  replaces merged and split groups with new ones, so a group id the browser
+  holds may be gone: ids are never reused, and the API answers 404 when a
+  change finds no group. A new group takes the title of a group its items
+  were in, unless another part kept that one.
+- **Snoozes** belong to items, whichever contexts they're in, and are stored
+  in `item_snoozes` by the item's URL until no source has it. A group is
+  snoozed while all of its items are; `db::list_groups` combines their
+  snoozes into the group's. When a group stops being snoozed, all of its
+  items are unsnoozed, and so are those of the groups in other contexts that
+  this brings back. `come_back` in `groups.rs` works that out for `regroup`
+  (when an item that isn't snoozed joins), for snoozes until a time that ran
+  out and for the user unsnoozing a group. Snoozing until a reply stores the
+  latest of the group's items' `author_active` on each. `regroup` ends such a
+  snooze, for a group whose items all have one, once an item's
+  `author_active` is later than the latest stored, or once nothing that its
+  items are grouped with in any context has one.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
   `due_from`, `author_active` and snoozes are instants. Dates belong to
@@ -303,7 +310,7 @@ registry of source types and the running sources.
   on. What detects something hands it to `notifications::log`, which adds it
   to the `notifications` table: `db::replace_items` a new item,
   `jobs::replace_jobs` a job whose status isn't its `notified_status` (what
-  the user was last told), `groups::regroup` a group it wakes, and
+  the user was last told), `groups::regroup` a group it brings back, and
   `notifications::sweep`, run every 30 seconds and before each claim, the
   groups and jobs whose timed snooze ran out, which it clears. A saved
   source is quiet (`notify_quiet`) until its next successful fetch, and

@@ -13,9 +13,9 @@ pub enum Event {
     /// changed, or the user changed their state for its jobs or for the
     /// events hidden from it.
     SourceUpdated { source_id: String },
-    /// The user's state for a group (its snooze or title), or the dates of
-    /// its items, changed. Other groups' may have too: items' dates are the
-    /// same in every context.
+    /// A group's title, or the dates or snoozes of its items, changed. Other
+    /// groups' may have too: items' dates and snoozes are the same in every
+    /// context.
     GroupStateChanged { group_id: i64 },
     /// Contexts or sources were added, changed or removed.
     SettingsChanged,

@@ -1,5 +1,5 @@
-//! SQLite storage for fetched items, the user's dates for them, their groups
-//! with the user's state for each, and source status.
+//! SQLite storage for fetched items, the user's dates and snoozes for them,
+//! their groups with the title the user gave each, and source status.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -415,6 +415,10 @@ pub enum Filter {
 /// Lists the groups in `context` of items from the given sources (which
 /// should be in it), with only those items.
 ///
+/// A group is snoozed while all of its items are, until the earliest of their
+/// ends. It's only until a reply if they all are, from the latest time:
+/// otherwise a snooze until a reply counts as forever.
+///
 /// Groups with a due or scheduled date (see [`Group`]) come first, by the later of the two (or the
 /// one they have), earliest first: overdue ones, longest overdue first, then
 /// upcoming ones, soonest first. Then come groups with neither, most
@@ -457,7 +461,9 @@ pub async fn list_groups(
                ) AS manually_grouped,
                i.editable_description, i.author_active,
                m.group_id,
-               g.snoozed_until, g.snoozed_forever, g.snoozed_reply, g.title AS group_title, g.summary
+               CASE WHEN g.all_snoozed THEN g.until END AS snoozed_until,
+               g.all_snoozed AND g.until IS NULL AND g.reply IS NULL AS snoozed_forever,
+               g.reply AS snoozed_reply, g.title AS group_title, g.summary
         FROM (
             SELECT items.*, sc.context_id, ROW_NUMBER() OVER (
                 PARTITION BY url
@@ -467,7 +473,16 @@ pub async fn list_groups(
             WHERE sc.context_id = ?2 AND items.source_id IN (SELECT value FROM json_each(?1))
         ) i
         JOIN group_members m ON m.context_id = i.context_id AND m.url = i.url
-        JOIN groups g ON g.id = m.group_id
+        JOIN (
+            SELECT groups.id, groups.title, groups.summary,
+                   COUNT(s.url) = COUNT(*) AS all_snoozed, MIN(s.until) AS until,
+                   CASE WHEN COUNT(s.reply) = COUNT(*) THEN MAX(s.reply) END AS reply
+            FROM groups
+            JOIN group_members ON group_members.group_id = groups.id
+            LEFT JOIN item_snoozes s ON s.url = group_members.url
+            WHERE group_members.context_id = ?2
+            GROUP BY groups.id
+        ) g ON g.id = m.group_id
         JOIN (
             SELECT url, MIN(CASE WHEN NOT due_is_default THEN due END) AS due,
                    MIN(scheduled) AS scheduled
@@ -1048,29 +1063,29 @@ pub async fn source_statuses(pool: &SqlitePool) -> sqlx::Result<HashMap<String, 
         .collect())
 }
 
-// The user's state other than dates is kept per group. Each setter returns
-// whether the group was there: a regroup may have deleted it since the browser
-// was given its id.
+// Setters for a group return whether it was there: a regroup may have deleted
+// it since the browser was given its id.
 
-/// Snoozes a group until the given time, or forever if `until` is `None`.
+/// Snoozes a group's items until the given time, or forever if `until` is
+/// `None`, replacing any snoozes they had.
 pub async fn set_snooze(
     pool: &SqlitePool,
     group: i64,
     until: Option<DateTime<Utc>>,
 ) -> sqlx::Result<bool> {
     let result = sqlx::query(
-        "UPDATE groups SET snoozed_until = ?2, snoozed_forever = ?3, snoozed_reply = NULL
-         WHERE id = ?1",
+        "INSERT INTO item_snoozes (url, until)
+         SELECT url, ?2 FROM group_members WHERE group_id = ?1
+         ON CONFLICT (url) DO UPDATE SET until = excluded.until, reply = NULL",
     )
     .bind(group)
     .bind(until.map(to_ms))
-    .bind(until.is_none())
     .execute(pool)
     .await?;
     Ok(result.rows_affected() > 0)
 }
 
-/// Snoozes a group until the author of one of its patches replies (see
+/// Snoozes a group's items until the author of one of its patches replies (see
 /// [`groups::regroup`]), from the latest its items say their authors were
 /// active. Returns None if the group is gone, and false, snoozing nothing,
 /// if none of its items says.
@@ -1093,8 +1108,9 @@ pub async fn set_reply_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<Opt
         return Ok(Some(false));
     };
     sqlx::query(
-        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = ?2
-         WHERE id = ?1",
+        "INSERT INTO item_snoozes (url, reply)
+         SELECT url, ?2 FROM group_members WHERE group_id = ?1
+         ON CONFLICT (url) DO UPDATE SET until = NULL, reply = excluded.reply",
     )
     .bind(group)
     .bind(latest)
@@ -1104,15 +1120,21 @@ pub async fn set_reply_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<Opt
     Ok(Some(true))
 }
 
+/// Ends the snoozes of a group's items, which can bring back groups in other
+/// contexts too (see [`groups::unsnooze`]). The user did it, so none of them
+/// are notified of.
 pub async fn clear_snooze(pool: &SqlitePool, group: i64) -> sqlx::Result<bool> {
-    let result = sqlx::query(
-        "UPDATE groups SET snoozed_until = NULL, snoozed_forever = 0, snoozed_reply = NULL
-         WHERE id = ?1",
-    )
-    .bind(group)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() > 0)
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let urls: Vec<String> = sqlx::query_scalar("SELECT url FROM group_members WHERE group_id = ?1")
+        .bind(group)
+        .fetch_all(&mut *tx)
+        .await?;
+    if urls.is_empty() {
+        return Ok(false);
+    }
+    groups::unsnooze(&mut tx, &urls).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Sets or, with `None`, removes the due date the user gave the item with this
@@ -2369,8 +2391,8 @@ mod tests {
         }
     }
 
-    /// Whether the group of the item `id` is snoozed until a reply, and
-    /// whether it's listed as snoozed at `now`.
+    /// Whether the item `id` is snoozed until a reply, and whether its group is
+    /// listed as snoozed at `now`.
     async fn reply_snoozed(pool: &SqlitePool, id: &str, now: u32) -> (bool, bool) {
         let groups = list_groups(pool, "c", &["a", "b"], Filter::Snoozed, time(now))
             .await
@@ -2379,11 +2401,12 @@ mod tests {
             .iter()
             .any(|group| group.items.iter().any(|item| item.id == id));
         let reply =
-            sqlx::query_scalar::<_, Option<i64>>("SELECT snoozed_reply FROM groups WHERE id = ?1")
-                .bind(group(pool, id).await)
-                .fetch_one(pool)
+            sqlx::query_scalar::<_, Option<i64>>("SELECT reply FROM item_snoozes WHERE url = ?1")
+                .bind(url(id))
+                .fetch_optional(pool)
                 .await
-                .unwrap();
+                .unwrap()
+                .flatten();
         (reply.is_some(), listed)
     }
 
@@ -2681,13 +2704,11 @@ mod tests {
             let merged = group(&pool, "patch").await;
             assert!(merged != first && merged != second);
             assert_eq!(group(&pool, "two").await, merged);
-            let reply: Option<i64> =
-                sqlx::query_scalar("SELECT snoozed_reply FROM groups WHERE id = ?1")
-                    .bind(merged)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(reply.map(from_ms), expected, "one active on {one_after}");
+            assert_eq!(
+                states(&pool, 7).await[0].1.snoozed_reply,
+                expected,
+                "one active on {one_after}"
+            );
             assert_eq!(
                 reply_snoozed(&pool, "patch", 7).await,
                 (expected.is_some(), expected.is_some()),
@@ -3286,6 +3307,7 @@ mod tests {
         assert_eq!(members_of(&pool, c).await, [("a".into(), "bug".into())]);
         assert_eq!(members_of(&pool, d).await, [("x".into(), "bug".into())]);
 
+        // The snooze is the item's, the title the group's.
         set_snooze(&pool, c, None).await.unwrap();
         set_title(&pool, d, Some("D")).await.unwrap();
         assert_eq!(
@@ -3298,10 +3320,267 @@ mod tests {
         assert_eq!(
             state_of(&pool, "d", "x").await,
             GroupState {
+                snoozed_forever: true,
                 title: Some("D".into()),
                 ..GroupState::default()
             }
         );
+    }
+
+    /// Adds context "e" with source "y", as well as "d" with "x".
+    async fn add_other_contexts(pool: &SqlitePool) {
+        add_other_context(pool).await;
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('e', 'E', 2)",
+            "INSERT INTO sources (id, type, name) VALUES ('y', 's', 'y')",
+            "INSERT INTO source_contexts (source_id, context_id) VALUES ('y', 'e')",
+        ] {
+            sqlx::query(query).execute(pool).await.unwrap();
+        }
+    }
+
+    /// Replaces a source's items on day 4.
+    async fn fetch(pool: &SqlitePool, source: &str, items: &[SourceItem]) {
+        replace_items(pool, source, items, &HashSet::new(), None, time(4))
+            .await
+            .unwrap();
+    }
+
+    /// The ids of the items that are snoozed.
+    async fn snoozed_items(pool: &SqlitePool) -> Vec<String> {
+        let urls: Vec<String> = sqlx::query_scalar("SELECT url FROM item_snoozes ORDER BY url")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        urls.iter().map(|item| item.replace(&url(""), "")).collect()
+    }
+
+    #[tokio::test]
+    async fn snoozes_are_shared_by_every_context_and_go_with_the_last_copy() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        let bug = || item("bug", 1, None);
+        fetch(&pool, "a", &[bug()]).await;
+        fetch(&pool, "x", &[bug()]).await;
+        let c = group_in(&pool, "c", "bug").await;
+        set_snooze(&pool, c, Some(time(9))).await.unwrap();
+        for (context, source) in [("c", "a"), ("d", "x")] {
+            assert_eq!(
+                state_of(&pool, context, source).await.snoozed_until,
+                Some(time(9)),
+                "in {context}"
+            );
+        }
+
+        // One already snoozed isn't new to a context it's added to.
+        fetch(&pool, "a", &[]).await;
+        fetch(&pool, "a", &[bug()]).await;
+        assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 4).await, ["a/bug"]);
+
+        fetch(&pool, "a", &[]).await;
+        assert_eq!(snoozed_items(&pool).await, ["bug"]);
+        fetch(&pool, "x", &[]).await;
+        assert!(snoozed_items(&pool).await.is_empty());
+        fetch(&pool, "a", &[bug()]).await;
+        assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await, ["a/bug"]);
+    }
+
+    #[tokio::test]
+    async fn a_group_coming_back_brings_back_others_with_its_items() {
+        let pool = pool().await;
+        add_other_contexts(&pool).await;
+        let one = || referring("one", 1, None, &[1]);
+        let two = || referring("two", 1, None, &[1, 2]);
+        let three = || referring("three", 1, None, &[2]);
+        fetch(&pool, "a", &[one(), two()]).await;
+        fetch(&pool, "x", &[two(), three()]).await;
+        fetch(&pool, "y", &[three(), item("other", 1, None)]).await;
+        // Its context is only reached through the one between them.
+        let snooze = async || {
+            for (context, id) in [("c", "one"), ("d", "three"), ("e", "other")] {
+                let group = group_in(&pool, context, id).await;
+                set_snooze(&pool, group, None).await.unwrap();
+            }
+            assert_eq!(snoozed_items(&pool).await, ["one", "other", "three", "two"]);
+        };
+
+        snooze().await;
+        fetch(&pool, "b", &[referring("new", 1, None, &[1])]).await;
+        assert_eq!(snoozed_items(&pool).await, ["other"]);
+        // Finishing what brought it back doesn't snooze it again.
+        fetch(&pool, "b", &[]).await;
+        assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await.len(), 2);
+
+        // By hand, and by its time running out.
+        snooze().await;
+        let e = group_in(&pool, "e", "three").await;
+        clear_snooze(&pool, e).await.unwrap();
+        assert_eq!(snoozed_items(&pool).await, ["other"]);
+        snooze().await;
+        set_snooze(&pool, e, Some(time(5))).await.unwrap();
+        crate::notifications::sweep(&pool, time(5)).await.unwrap();
+        assert_eq!(snoozed_items(&pool).await, ["other"]);
+    }
+
+    #[tokio::test]
+    async fn a_group_never_snoozed_keeps_its_items_snoozes() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        let bug = || referring("bug", 1, None, &[1]);
+        let task = |id: &str| referring(id, 1, None, &[1]);
+        fetch(&pool, "a", &[bug()]).await;
+        fetch(&pool, "x", &[bug(), task("task")]).await;
+        let c = group_in(&pool, "c", "bug").await;
+        set_snooze(&pool, c, Some(time(9))).await.unwrap();
+
+        // Whatever else joins it.
+        fetch(&pool, "x", &[bug(), task("task"), task("new")]).await;
+        assert_eq!(state_of(&pool, "d", "x").await, GroupState::default());
+        assert_eq!(ids(&pool, &["a"], Filter::Snoozed, 4).await, ["a/bug"]);
+
+        // Only the snoozed one is left.
+        fetch(&pool, "x", &[bug()]).await;
+        assert_eq!(state_of(&pool, "d", "x").await.snoozed_until, Some(time(9)));
+    }
+
+    #[tokio::test]
+    async fn merging_with_a_group_that_isnt_snoozed_ends_the_snooze() {
+        let pool = pool().await;
+        let one = || referring("one", 1, None, &[1]);
+        let patch = |bugs: &[u32]| referring("patch", 1, None, bugs);
+        fetch(&pool, "a", &[one(), patch(&[1])]).await;
+        fetch(&pool, "b", &[referring("two", 1, None, &[2])]).await;
+        set_snooze(&pool, group(&pool, "one").await, None)
+            .await
+            .unwrap();
+
+        fetch(&pool, "a", &[one(), patch(&[1, 2])]).await;
+        assert_eq!(group(&pool, "one").await, group(&pool, "two").await);
+        assert!(snoozed_items(&pool).await.is_empty());
+        fetch(&pool, "b", &[]).await;
+        assert_eq!(ids(&pool, &["a"], Filter::Active, 4).await.len(), 2);
+
+        // One leaving a snoozed group for another only ends its own.
+        set_snooze(&pool, group(&pool, "one").await, None)
+            .await
+            .unwrap();
+        fetch(&pool, "b", &[referring("two", 1, None, &[2])]).await;
+        assert!(snoozed_items(&pool).await.is_empty());
+        fetch(&pool, "a", &[one(), patch(&[1])]).await;
+        set_snooze(&pool, group(&pool, "one").await, None)
+            .await
+            .unwrap();
+        fetch(&pool, "a", &[one(), patch(&[2])]).await;
+        assert_eq!(snoozed_items(&pool).await, ["one"]);
+    }
+
+    #[tokio::test]
+    async fn a_groups_snooze_is_its_items_combined() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        // Separate in one context, so they can be snoozed differently, and
+        // grouped in the other.
+        let review = |id: &str, active: u32, bugs: &[u32]| SourceItem {
+            author_active: Some(time(active)),
+            ..referring(id, 1, None, bugs)
+        };
+        fetch(&pool, "a", &[review("one", 3, &[]), review("two", 2, &[])]).await;
+        fetch(
+            &pool,
+            "x",
+            &[review("one", 3, &[1]), review("two", 2, &[1])],
+        )
+        .await;
+        let (one, two) = (
+            group_in(&pool, "c", "one").await,
+            group_in(&pool, "c", "two").await,
+        );
+
+        #[derive(Debug, Clone, Copy)]
+        enum Snooze {
+            No,
+            Until(u32),
+            Forever,
+            Reply,
+        }
+        use Snooze::*;
+        let set = async |group: i64, snooze: Snooze| {
+            match snooze {
+                No => clear_snooze(&pool, group).await.unwrap(),
+                Until(day) => set_snooze(&pool, group, Some(time(day))).await.unwrap(),
+                Forever => set_snooze(&pool, group, None).await.unwrap(),
+                Reply => set_reply_snooze(&pool, group).await.unwrap().unwrap(),
+            };
+        };
+        let until = |day: u32| GroupState {
+            snoozed_until: Some(time(day)),
+            ..GroupState::default()
+        };
+        let forever = || GroupState {
+            snoozed_forever: true,
+            ..GroupState::default()
+        };
+        let reply = |day: u32| GroupState {
+            snoozed_reply: Some(time(day)),
+            ..GroupState::default()
+        };
+        for (a, b, expected) in [
+            // The earliest end.
+            (Until(9), Until(7), until(7)),
+            (Until(9), Forever, until(9)),
+            (Forever, Forever, forever()),
+            // Until a reply only if both are, from the latest time.
+            (Reply, Reply, reply(3)),
+            (Reply, Until(9), until(9)),
+            (Reply, Forever, forever()),
+        ] {
+            for (first, second) in [(a, b), (b, a)] {
+                set(one, first).await;
+                set(two, second).await;
+                assert_eq!(
+                    state_of(&pool, "d", "x").await,
+                    expected,
+                    "{first:?}, {second:?}"
+                );
+            }
+        }
+        for snooze in [Until(9), Forever, Reply] {
+            set(one, No).await;
+            set(two, snooze).await;
+            assert_eq!(state_of(&pool, "d", "x").await, GroupState::default());
+        }
+
+        // It ends for both with the first.
+        set(one, Until(9)).await;
+        set(two, Until(7)).await;
+        crate::notifications::sweep(&pool, time(7)).await.unwrap();
+        assert!(snoozed_items(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_ends_the_snooze_of_a_bug_alone_in_another_context() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        let bug = || referring("bug", 1, None, &[1]);
+        // The author replying, the review leaving, and it no longer saying.
+        for after in [
+            vec![bug(), review("review", Some(5))],
+            vec![bug()],
+            vec![bug(), review("review", None)],
+        ] {
+            fetch(&pool, "a", &[bug(), review("review", Some(3))]).await;
+            fetch(&pool, "x", &[bug()]).await;
+            let c = group_in(&pool, "c", "bug").await;
+            set_reply_snooze(&pool, c).await.unwrap();
+
+            // Nothing in its group there says when the author replies.
+            fetch(&pool, "x", &[bug()]).await;
+            assert_eq!(state_of(&pool, "d", "x").await.snoozed_reply, Some(time(3)));
+            assert_eq!(reply_snoozed(&pool, "bug", 4).await, (true, true));
+
+            fetch(&pool, "a", &after).await;
+            assert!(snoozed_items(&pool).await.is_empty(), "after {after:?}");
+        }
     }
 
     #[tokio::test]
@@ -3414,8 +3693,8 @@ mod tests {
         assert_eq!(left, 0);
         assert!(!group_exists(&pool, one).await.unwrap());
         assert!(!group_exists(&pool, two).await.unwrap());
-        // "one" alone takes its group's state; "two" joins "three", merging
-        // their states.
+        // "one" keeps its snooze, and "two" takes its group's title to the
+        // one it joins "three" in.
         let groups = list_groups(&pool, "d", &["a", "x"], Filter::Snoozed, time(1))
             .await
             .unwrap();
@@ -3465,7 +3744,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn items_leaving_two_contexts_for_a_third_take_the_firsts_state() {
+    async fn items_leaving_two_contexts_for_a_third_take_the_firsts_title() {
         let pool = pool().await;
         add_other_context(&pool).await;
         for query in [
@@ -3484,10 +3763,11 @@ mod tests {
         )
         .await
         .unwrap();
-        set_snooze(&pool, group_in(&pool, "c", "bug").await, Some(time(9)))
-            .await
-            .unwrap();
-        set_snooze(&pool, group_in(&pool, "d", "bug").await, None)
+        for (context, title) in [("c", "C"), ("d", "D")] {
+            let group = group_in(&pool, context, "bug").await;
+            set_title(&pool, group, Some(title)).await.unwrap();
+        }
+        set_snooze(&pool, group_in(&pool, "d", "bug").await, Some(time(9)))
             .await
             .unwrap();
 
@@ -3504,6 +3784,7 @@ mod tests {
             state_of(&pool, "e", "a").await,
             GroupState {
                 snoozed_until: Some(time(9)),
+                title: Some("C".into()),
                 ..GroupState::default()
             }
         );
@@ -3935,8 +4216,9 @@ mod tests {
         // The regroup on startup keeps the group and its state.
         regroup(&pool, Utc::now()).await.unwrap();
         let group: (i64, bool, Option<String>) = sqlx::query_as(
-            "SELECT g.id, g.snoozed_forever, g.title FROM group_members m
+            "SELECT g.id, s.url IS NOT NULL, g.title FROM group_members m
              JOIN groups g ON g.id = m.group_id
+             LEFT JOIN item_snoozes s ON s.url = m.url
              WHERE m.context_id = 'c' AND m.url = 'u1'",
         )
         .fetch_one(&pool)
@@ -4114,6 +4396,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_moves_snoozes_from_groups_to_items() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(43, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0), ('d', 'D', 1)",
+            "INSERT INTO groups
+                 (id, snoozed_until, snoozed_forever, snoozed_reply, title, summary)
+             VALUES (1, 9, 0, NULL, 'T', 'S'), (2, 7, 0, NULL, NULL, NULL),
+                    (3, NULL, 1, NULL, NULL, NULL), (4, NULL, 0, 3, NULL, NULL),
+                    (5, NULL, 0, 5, NULL, NULL), (6, NULL, 0, NULL, NULL, NULL),
+                    (7, 9, 0, NULL, NULL, NULL), (8, NULL, 0, 3, NULL, NULL),
+                    (9, NULL, 0, NULL, NULL, NULL)",
+            "INSERT INTO group_members (context_id, url, group_id)
+             VALUES ('c', 'until', 1), ('c', 'forever', 3), ('c', 'reply', 4),
+                    ('c', 'awake', 6),
+                    -- In both contexts, which disagree.
+                    ('c', 'earliest', 1), ('d', 'earliest', 2),
+                    ('c', 'until or forever', 1), ('d', 'until or forever', 3),
+                    ('c', 'latest reply', 4), ('d', 'latest reply', 5),
+                    ('c', 'reply or until', 4), ('d', 'reply or until', 2),
+                    ('c', 'reply or forever', 4), ('d', 'reply or forever', 3),
+                    ('c', 'until or awake', 7), ('d', 'until or awake', 6),
+                    ('c', 'reply or awake', 8), ('d', 'reply or awake', 6)",
+            "DELETE FROM groups WHERE id = 9",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run_to(44, &pool).await.unwrap();
+
+        let snoozes: Vec<(String, Option<i64>, Option<i64>)> =
+            sqlx::query_as("SELECT url, until, reply FROM item_snoozes ORDER BY url")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            snoozes,
+            [
+                ("earliest".into(), Some(7), None),
+                ("forever".into(), None, None),
+                ("latest reply".into(), None, Some(5)),
+                ("reply".into(), None, Some(3)),
+                ("reply or forever".into(), None, None),
+                ("reply or until".into(), Some(7), None),
+                ("until".into(), Some(9), None),
+                ("until or forever".into(), Some(9), None),
+            ]
+        );
+
+        // Groups keep their titles and members, and their ids still aren't
+        // used again.
+        let group: (String, String) =
+            sqlx::query_as("SELECT title, summary FROM groups WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(group, ("T".into(), "S".into()));
+        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM group_members")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(members, 18);
+        let next: i64 = sqlx::query_scalar("INSERT INTO groups DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(next, 10);
+    }
+
+    #[tokio::test]
+    async fn migration_wakes_the_rest_of_groups_with_an_item_awake() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(43, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position)
+             VALUES ('c', 'C', 0), ('d', 'D', 1), ('e', 'E', 2)",
+            "INSERT INTO groups (id, snoozed_until, snoozed_forever)
+             VALUES (1, 9, 0), (2, NULL, 0), (3, NULL, 1), (4, 9, 0)",
+            "INSERT INTO group_members (context_id, url, group_id)
+             VALUES ('c', 'awake in d', 1), ('c', 'with it', 1),
+                    ('d', 'awake in d', 2),
+                    -- Through the other in its group.
+                    ('e', 'with it', 3), ('e', 'further', 3),
+                    ('c', 'apart', 4), ('c', 'apart too', 4)",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run_to(44, &pool).await.unwrap();
+
+        let snoozed: Vec<String> = sqlx::query_scalar("SELECT url FROM item_snoozes ORDER BY url")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(snoozed, ["apart", "apart too"]);
+    }
+
+    #[tokio::test]
     async fn a_source_made_quiet_meanwhile_logs_nothing() {
         let pool = pool().await;
         sqlx::query("UPDATE sources SET notify = 1, notify_quiet = (id = 'a')")
@@ -4141,6 +4529,10 @@ mod tests {
         assert_eq!(ids(&pool, &["a", "b"], Filter::Active, 1).await.len(), 2);
         // Still quiet for the next store.
         assert!(crate::notifications::is_quiet(&pool, "a").await.unwrap());
+
+        // A snooze that ran out meanwhile isn't what the store brought.
+        set_snooze(&pool, one, Some(time(1))).await.unwrap();
+        assert_eq!(store("a", "two").await, ["two"]);
     }
 
     #[tokio::test]

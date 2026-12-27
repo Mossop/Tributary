@@ -276,18 +276,27 @@ async fn an_item_in_two_contexts_has_a_group_in_each() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
+    // Snoozes and dates are the item's, so the same in both. Titles aren't.
     assert!(app.ids("/api/contexts/work/items").await.is_empty());
     assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/bug"]);
     let snoozed = app.get("/api/contexts/work/snoozed").await;
     assert!(snoozed[0]["title"].is_null());
-    // Dates are the item's, so the same in both.
     assert_eq!(snoozed[0]["due"], "2026-01-20");
 
-    let groups = app.get("/api/contexts/home/items").await;
-    assert_eq!(groups[0]["id"], home);
-    assert_eq!(groups[0]["title"], "At home");
-    assert_eq!(groups[0]["due"], "2026-01-20");
-    assert_eq!(groups[0]["items"].as_array().unwrap().len(), 1);
+    assert!(app.ids("/api/contexts/home/items").await.is_empty());
+    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    assert_eq!(snoozed[0]["id"], home);
+    assert_eq!(snoozed[0]["title"], "At home");
+    assert_eq!(snoozed[0]["due"], "2026-01-20");
+    assert_eq!(snoozed[0]["items"].as_array().unwrap().len(), 1);
+
+    // Unsnoozing it in one brings it back in the other.
+    let (status, _) = app
+        .request(Method::DELETE, &format!("/api/groups/{home}/snooze"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(app.ids("/api/contexts/work/items").await, ["a/bug"]);
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["h/bug"]);
 }
 
 #[tokio::test]
@@ -401,7 +410,8 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
         ["s/task", "s/bug"]
     );
 
-    // Each context's groups have their own state.
+    // Each context has its own groups, with their own titles but the items'
+    // snoozes.
     let (work, home) = (
         app.group_in("work", &s, "bug").await,
         app.group_in("home", &s, "bug").await,
@@ -411,12 +421,9 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
     put_group(&app, home, "title", json!({ "title": "At home" })).await;
     assert_eq!(app.ids("/api/contexts/work/items").await, ["s/task"]);
     assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["s/bug"]);
-    assert_eq!(
-        app.ids("/api/contexts/home/items").await,
-        ["s/task", "s/bug"]
-    );
-    let groups = app.get("/api/contexts/home/items").await;
-    assert_eq!(groups[1]["title"], "At home");
+    assert_eq!(app.ids("/api/contexts/home/items").await, ["s/task"]);
+    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    assert_eq!(snoozed[0]["title"], "At home");
     assert!(app.get("/api/contexts/work/snoozed").await[0]["title"].is_null());
 
     // Grouping by hand is per context too.
@@ -429,7 +436,12 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(app.ids("/api/contexts/work/items").await, ["s/task"]);
+    // The task wasn't snoozed, so that brings the bug back in both.
+    assert_eq!(
+        app.ids("/api/contexts/work/items").await,
+        ["s/task", "s/bug"]
+    );
+    assert!(app.group_in("work", &s, "task").await != app.group_in("work", &s, "bug").await);
     let (status, _) = app
         .request(
             Method::DELETE,
@@ -454,7 +466,7 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
 }
 
 #[tokio::test]
-async fn a_source_added_to_another_context_starts_afresh_there() {
+async fn a_source_added_to_another_context_brings_snoozes_but_no_titles() {
     let app = start().await;
     app.add_context("work").await;
     app.add_context("home").await;
@@ -481,18 +493,18 @@ async fn a_source_added_to_another_context_starts_afresh_there() {
         app.get("/api/contexts/work/snoozed").await[0]["title"],
         "Patch"
     );
-    // Its item joins the snoozed group there, waking it, and brings no
-    // state of its own.
-    assert!(app.ids("/api/contexts/home/snoozed").await.is_empty());
-    let groups = app.get("/api/contexts/home/items").await;
-    assert_eq!(groups.as_array().unwrap().len(), 1);
-    assert_eq!(groups[0]["id"], home);
-    assert!(groups[0]["title"].is_null());
+    // Its item joins the snoozed group there, still snoozed, and brings no
+    // title.
+    assert!(app.ids("/api/contexts/home/items").await.is_empty());
+    let snoozed = app.get("/api/contexts/home/snoozed").await;
+    assert_eq!(snoozed.as_array().unwrap().len(), 1);
+    assert_eq!(snoozed[0]["id"], home);
+    assert!(snoozed[0]["title"].is_null());
     assert_eq!(app.group_in("home", &a, "patch").await, home);
 }
 
 #[tokio::test]
-async fn a_source_leaving_one_of_its_contexts_drops_only_that_ones_state() {
+async fn a_source_leaving_one_of_its_contexts_drops_only_that_ones_titles() {
     let app = start().await;
     app.add_context("work").await;
     app.add_context("home").await;
