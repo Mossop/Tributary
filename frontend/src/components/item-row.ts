@@ -53,7 +53,7 @@ export type ItemAction =
   | { action: "scheduled-custom"; group: Group }
   /** Show the group's items. */
   | { action: "open-group"; group: Group }
-  /** Ask for a new title for the group. */
+  /** Ask for a new title for the group, or name for its only item. */
   | { action: "rename"; group: Group }
   /** Group `other`'s items with `group`'s by hand. */
   | { action: "join"; group: Group; other: Group }

@@ -676,8 +676,8 @@ pub trait Source: Send + Sync {
 
     /// Changes an item's title in the source itself, and its description
     /// if `description` is given (empty to remove it). Only called for types
-    /// with [`Capabilities::RENAME`], for items alone in their group; others
-    /// get the group's title instead. The source is refreshed afterwards.
+    /// with [`Capabilities::RENAME`]; the user's names for others' items are
+    /// kept in Tributary instead. The source is refreshed afterwards.
     async fn rename(
         &self,
         _item_id: &str,

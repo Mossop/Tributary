@@ -192,6 +192,48 @@ async fn wait_for_requests(llm: &MockServer, count: usize) {
 }
 
 #[tokio::test]
+async fn the_model_isnt_told_the_users_names_for_items() {
+    let llm = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(reply("Written"))
+        .mount(&llm)
+        .await;
+    let app = setup(&llm).await;
+    let message = |text: &str| SourceItem {
+        title: SummarizableString::summarize(text, "Hi all"),
+        ..referring("message")
+    };
+    app.source("a")
+        .set_items(vec![message("Hi all\nPlease review")]);
+    app.refresh("work").await;
+    let group = wait_for_group(&app, 1, |g| g["items"][0]["title"] == "Written").await;
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{}/title", group["id"]),
+            Some(json!({ "title": "Mine" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let group = wait_for_group(&app, 1, |_| true).await;
+    assert_eq!(group["items"][0]["title"], "Mine");
+    assert_eq!(group["items"][0]["source_title"], "Written");
+
+    // The only other request is for the group it's in once another joins.
+    app.source("a")
+        .set_items(vec![message("Hi all\nPlease review"), referring("patch")]);
+    app.refresh("work").await;
+    let group = wait_for_group(&app, 2, |g| g["summary"] == "Written").await;
+    assert_eq!(group["title"], Value::Null);
+    let sent = requests(&llm).await;
+    assert_eq!(sent.len(), 2);
+    let prompt = sent[1]["messages"][1]["content"].as_str().unwrap();
+    assert!(prompt.contains("- [task] Written\n"), "{prompt}");
+    assert!(!prompt.contains("Mine"), "{prompt}");
+}
+
+#[tokio::test]
 async fn failed_summaries_are_tried_again() {
     let llm = MockServer::start().await;
     Mock::given(method("POST"))

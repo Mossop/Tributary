@@ -140,20 +140,12 @@ and a stack could split in two when a patch in the middle is closed.
 Regrouping deletes a group left with no items and a hand-made link with a
 missing end, so an item that drops out of one successful fetch (a search
 index lagging, Gmail's 100 conversation window shifting) comes back without
-its snooze, title, manual grouping and any dates its source can't hold.
+its snooze, the user's name for it, manual grouping and any dates its source
+can't hold. A group it left with one item has lost its title.
 
 Left as is: fetches that can't be read in full now fail rather than return
 a shorter list, which leaves this rare, and a grace period would add
 lingering state to reason about.
-
-### "Edit" on a one-item group renames the item to a leftover group title
-
-When a group has a single item whose source can rename it (Google Tasks),
-the dialog edits the item itself, but it's filled in with the group's
-custom title if it has one. A group titled while it had several items and
-now down to one task therefore renames the task to that title when saved.
-
-Left as is: renaming the item to the group's title is intended.
 
 ### A Try push loses its name and references once its commits land
 
@@ -235,6 +227,16 @@ sources have been fetched, so for as long as one keeps failing.
 Left as is: it needs two sources listing the same item with a date, and
 waiting for them all is what makes contexts agree.
 
+### Renaming an item doesn't reach a source only another context has
+
+An item on its own is renamed in one of its context's sources, if one can
+(`set_title` in `api/items.rs`). If only another context's source can, the
+name is kept on the dashboard, and hides the source's title there too.
+
+Left as is: renamed there instead, the row would still show its own source's
+title, as if nothing had happened. The only source that can rename is Google
+Tasks, whose tasks no other type lists.
+
 ## Parts of fixed issues that were turned down
 
 These came up beside something that was fixed; the rest was a choice not to
@@ -246,9 +248,9 @@ go further.
 - **Summaries run items, then groups, then link labels.** On first turning
   summaries on with many items, labels for links in a meeting happening now
   come last. Only the cost of a pass was reduced.
-- **An item removed from a group by hand keeps its snooze.** Only the
-  group's custom title isn't carried to the part that leaves; a clean slate
-  on removal was turned down.
+- **An item removed from a group by hand keeps its snooze**, and the user's
+  name for it. Only the group's title isn't carried to the part that leaves;
+  a clean slate on removal was turned down.
 - **The browser loads a linked site's favicon.** The request no longer says
   where the dashboard is, but a site named in a calendar invite or Slack
   message still sees the browser ask for its icon. A generic icon, or

@@ -2,10 +2,11 @@
 # Seeds the demo server (`mise run demo:server`, on :8081) with a "Demo"
 # context holding one stub source of the items in demo-items.jq, two of
 # the calendar events in demo-events.jq (one of them hidden) and one,
-# "Try", of the jobs in demo-jobs.jq, once the server is up. A second context, "Planning", shares
-# the items' source with "Demo", with none of the state set below. The items'
-# source notifies, to try with a short snooze. Run from the repository root against
-# a fresh database, as `mise run demo` does.
+# "Try", of the jobs in demo-jobs.jq, once the server is up. A second context,
+# "Planning", shares the items' source with "Demo", so the items' state set
+# below too, but not the group's title. The items' source notifies, to try
+# with a short snooze. Run from the repository root against a fresh database,
+# as `mise run demo` does.
 set -euo pipefail
 
 api=http://127.0.0.1:8081/api
@@ -51,7 +52,7 @@ jq -n --slurpfile jobs <(jq -n -f dev/demo-jobs.jq) \
   curl -sf -X POST -H "Content-Type: application/json" -d @- "$api/sources" >/dev/null
 
 # The user's state for some items, once the first fetch is stored.
-ids='["today-2", "due-by-hand", "snoozed", "snoozed-dated"]'
+ids='["today-2", "due-by-hand", "snoozed", "snoozed-dated", "task-bare", "issue"]'
 for ((i = 0; ; i++)); do
   groups=$(request GET /contexts/demo/items)
   jq -e --argjson ids "$ids" '[.[].items[].id] as $have | all($ids[]; IN($have[]))' \
@@ -69,6 +70,9 @@ request PUT "/groups/$(group today-2)/scheduled" "{\"scheduled\": $(date_in 0)}"
 request PUT "/groups/$(group due-by-hand)/due" "{\"due\": $(date_in 30)}" >/dev/null
 request PUT "/groups/$(group snoozed)/snooze" "{\"until\": $(day $((24 * 7)))}" >/dev/null
 request PUT "/groups/$(group snoozed-dated)/snooze" '{"until": null}' >/dev/null
+# A name for an item on its own, and a title for a group of several.
+request PUT "/groups/$(group task-bare)/title" '{"title": "Book the train to the offsite"}' >/dev/null
+request PUT "/groups/$(group issue)/title" '{"title": "Scheduler race"}' >/dev/null
 
 # Hide the team calendar's recurring "Office hours", once its events are
 # stored.

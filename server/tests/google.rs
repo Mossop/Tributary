@@ -1091,7 +1091,7 @@ async fn renames_tasks() {
     app.refresh("default").await;
     let source = source["id"].as_str().unwrap();
     let group = app.group(source, "inbox/dDE").await;
-    // A title from before the task itself was renamed.
+    // A name kept here, which would hide the task's new title.
     db::set_title(&app.pool, group, Some("Old")).await.unwrap();
     let fetches_before = task_fetches(&google).await;
 
@@ -1112,8 +1112,9 @@ async fn renames_tasks() {
         .iter()
         .find(|g| g["items"][0]["id"] == "inbox/dDE")
         .unwrap();
-    // The task's own title is shown.
+    // The task's own title is shown (which the mock doesn't change).
     assert_eq!(task["title"], Value::Null);
+    assert_eq!(task["items"][0]["title"], task["items"][0]["source_title"]);
 }
 
 #[tokio::test]

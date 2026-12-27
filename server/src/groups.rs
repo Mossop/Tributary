@@ -5,13 +5,15 @@
 //!
 //! Items are only grouped within a context, so a group and its title belong
 //! to one context, and an item listed in two contexts is in a group in each.
+//! Only a group of several items has a title: the user's name for an item on
+//! its own is the item's.
 //!
 //! Groups are stored, with their members by context and URL, and reassigned by
 //! [`regroup`] whenever the stored items change, keeping existing groups
 //! where they can.
 //!
-//! Dates and snoozes belong to items, not groups, so contexts share them. A
-//! group's dates are the earliest of its items' (see
+//! Dates, snoozes and the user's names for items belong to items, not groups,
+//! so contexts share them. A group's dates are the earliest of its items' (see
 //! [`crate::db::list_groups`]), and it's snoozed while all of its items are.
 //! When it stops being, all of their snoozes end (see `come_back`).
 
@@ -36,7 +38,8 @@ pub struct GroupState {
     /// dashboard is only told whether there is one.
     #[serde(rename = "snoozed_until_reply", serialize_with = "is_some")]
     pub snoozed_reply: Option<DateTime<Utc>>,
-    /// The title the user gave the group, shown instead of its lead's.
+    /// The title the user gave the group, shown instead of its summary or its
+    /// lead's. Only one of several items has one.
     pub title: Option<String>,
 }
 
@@ -281,9 +284,9 @@ pub(crate) async fn end_timed_snoozes(
 /// its source's contexts), and stores the groups, keeping existing ones where they
 /// can (see `assign`). Items are identified by URL, so the copies several
 /// sources of a context yield are one item, while copies in two contexts
-/// are two, in groups of their own. Groups left with no items are deleted
-/// along with their titles, and so are the user's dates and snoozes for items
-/// that are no longer stored.
+/// are two, in groups of their own. Groups left with no items are deleted, and
+/// so are the titles of those left with one, and the user's dates, snoozes and
+/// names for items that are no longer stored.
 ///
 /// An item that has left one context for another (its source moved) counts as
 /// having been in the group it left, as if that group had merged into its new
@@ -291,7 +294,8 @@ pub(crate) async fn end_timed_snoozes(
 ///
 /// A new group takes the title the user gave a stored group only if no group
 /// of items keeps that one: a part split off from a group, or moved to
-/// another context while the rest stays, doesn't take a copy of it.
+/// another context while the rest stays, doesn't take a copy of it, even if
+/// the rest is one item, whose group then loses it.
 ///
 /// A group made of items from a snoozed one is back from its snooze if it has
 /// an item that isn't snoozed (see `come_back`), such as a new one, so the user
@@ -566,6 +570,15 @@ pub async fn regroup(
     sqlx::query("DELETE FROM groups WHERE id NOT IN (SELECT group_id FROM group_members)")
         .execute(&mut *conn)
         .await?;
+    // Deleted rather than hidden, so an item joining the one left later
+    // doesn't bring it back.
+    sqlx::query(
+        "UPDATE groups SET title = NULL
+         WHERE title IS NOT NULL
+           AND (SELECT COUNT(*) FROM group_members WHERE group_id = groups.id) = 1",
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query(
         "DELETE FROM item_dates
          WHERE url NOT IN (SELECT url FROM items)
@@ -574,6 +587,9 @@ pub async fn regroup(
     .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM item_snoozes WHERE url NOT IN (SELECT url FROM items)")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM item_titles WHERE url NOT IN (SELECT url FROM items)")
         .execute(&mut *conn)
         .await?;
     Ok(())

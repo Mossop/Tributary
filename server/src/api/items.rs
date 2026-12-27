@@ -410,8 +410,8 @@ pub struct TitleBody {
     description: Option<String>,
 }
 
-/// Gives a group a title, shown instead of its lead's. A group of one item
-/// whose source can rename it is renamed in the source instead, along with
+/// Gives a group a title, or names the item of a group of one. If one of the
+/// item's sources can rename it, it's renamed in the source instead, along with
 /// its description if one is given.
 pub async fn set_title(
     State(ws): State<AppState>,
@@ -423,10 +423,14 @@ pub async fn set_title(
     if title.is_empty() {
         return Err(ApiError::BadRequest("a title is required".to_string()));
     }
-    if let [item] = db::group_items(&ws.pool, group).await?.as_slice() {
-        let record = find_source(&ws, &item.source_id).await?;
-        let renames = ws.capabilities(&record).contains(Capabilities::RENAME);
-        if renames {
+    let items = db::group_items(&ws.pool, group).await?;
+    // Several sources can have copies of one item.
+    if items.iter().all(|item| item.url == items[0].url) {
+        for item in &items {
+            let record = find_source(&ws, &item.source_id).await?;
+            if !ws.capabilities(&record).contains(Capabilities::RENAME) {
+                continue;
+            }
             let running = ws
                 .running(&item.source_id)
                 .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
@@ -439,10 +443,12 @@ pub async fn set_title(
                 )
                 .await
                 .map_err(|error| ApiError::Upstream(error.to_string()))?;
-            // A title of the group's own would hide the new one. The item
-            // is renamed whether or not its group is still there.
-            db::set_title(&ws.pool, group, None).await?;
-            running.handle.refresh().await;
+            db::clear_item_title(&ws.pool, &item.source_id, &item.item_id).await?;
+            // The copy listed can be any of them.
+            let sources: BTreeSet<&str> = items.iter().map(|i| i.source_id.as_str()).collect();
+            for running in sources.into_iter().filter_map(|id| ws.running(id)) {
+                running.handle.refresh().await;
+            }
             return Ok(state_changed(&ws, group));
         }
     }
@@ -478,11 +484,13 @@ pub async fn rename_item(
         .rename(&item, title, body.description.as_deref().map(str::trim))
         .await
         .map_err(|error| ApiError::Upstream(error.to_string()))?;
+    db::clear_item_title(&ws.pool, &source, &item).await?;
     running.handle.refresh().await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Clears a group's title, so it shows its lead's again.
+/// Clears a group's title, so it shows its summary or its lead's again, or
+/// the user's name for the item of a group of one, so it shows its source's.
 pub async fn clear_title(
     State(ws): State<AppState>,
     Path(group): Path<i64>,

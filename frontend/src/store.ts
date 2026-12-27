@@ -796,8 +796,9 @@ export class Store extends EventTarget {
     return this.mutate(api.setScheduled(group, scheduled), true);
   }
 
-  /** Gives a group a title, or with null clears it. `description` is for
-   * an item renamed in its source (see `api.setTitle`). */
+  /** Gives a group a title, or its only item a name, or with null clears it.
+   * `description` is for an item renamed in its source (see
+   * `api.setTitle`). */
   setTitle(group: Group, title: string | null, description?: string) {
     return this.mutate(api.setTitle(group, title, description));
   }

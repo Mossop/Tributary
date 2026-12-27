@@ -132,7 +132,8 @@ With `[summaries]` set, a group of several items is titled with a short
 summary of what they're about, written by a language model, instead of its
 lead's title. Each item is described to the model by why it needs you (e.g.
 a needinfo request on a bug, a revision ready to land). A title you give a
-group is shown instead.
+group is shown instead. The model isn't told the names you give items, only
+their sources' titles.
 
 The model also writes item titles and descriptions where a source can't
 show a useful one itself: a Gmail conversation's description, from its
@@ -964,18 +965,19 @@ emails or app pages aren't grouped.
 
 Items are only grouped with others in the same context. An item that
 several sources of a context list is one item, but one listed in two
-contexts is a separate row in each, with its own title, so renaming it in
-one context leaves the other alone. Its [dates](#dates) and
-[snooze](#snoozing) are the same in both. This holds for a source in several
-contexts too. Adding a source to another context brings its items' dates and
-snoozes, but no titles. Moving a source to another context (leaving one and
-joining another) moves its items into that context's groups, taking along
-the titles of the groups they were in (only if none of the group stays
-behind). Taking a source out of one of its contexts while it stays in others
-drops its items' titles in that context only.
+contexts is a separate row in each. Its [dates](#dates),
+[snooze](#snoozing) and the name you gave it are the same in both, but a
+group's title is only for the context it's in. This holds for a source in
+several contexts too. Adding a source to another context brings its items'
+dates, snoozes and names, but no groups' titles. Moving a source to another
+context (leaving one and joining another) moves its items into that
+context's groups, taking along the titles of the groups they were in (only
+if none of the group stays behind). Taking a source out of one of its
+contexts while it stays in others drops the titles of its items' groups in
+that context only.
 Upgrading splits a group whose
-items were in several contexts into one for each, each keeping its title,
-and forgets items grouped by hand across contexts.
+items were in several contexts into one for each, each keeping its title if
+it has several items, and forgets items grouped by hand across contexts.
 
 Snoozing a group, or setting or clearing its due or scheduled date, does so
 for each of its items (see [Snoozing](#snoozing) and [Dates](#dates)).
@@ -984,13 +986,28 @@ Items that are related but don't refer to each other can be grouped by
 hand, by dragging one row's handle onto another row; each keeps its own
 dates. The drawer's "Remove from group" button takes such an item out again.
 
-A row can be renamed. An item on its own is edited in its source if the
-source can (Google Tasks: its title and notes, from an "Edit" button);
-otherwise, and for groups, a "Rename" button keeps the title on the
-dashboard. Items in a group are edited in their source from the drawer.
-Items that leave a renamed group, because they no longer refer to the
-same thing or through "Remove from group", become a row of their own with
-their own dates and snooze but not the group's title.
+A row can be renamed. An item on its own is edited in its source if one of
+the context's can (Google Tasks: its title and notes, from an "Edit" button);
+otherwise a "Rename" button gives it a name kept on the dashboard, shown
+instead of its source's title wherever the item is, the drawer and
+notifications included, until no source lists it any more. Empty the name,
+or enter the source's title, to go back to that. Items in a group are edited
+in their source from the drawer.
+
+For a group of several items, "Rename" gives the group a title, in its
+context only, shown instead of the [generated one](#group-summaries) or its
+lead's. It lasts while the group has several items: one down to a single
+item, however that happens, loses its title, and doesn't get it back when
+something else joins. Items that leave a renamed group, because they no
+longer refer to the same thing or through "Remove from group", become a row
+of their own with their own dates, snooze and name but not the group's
+title. An item you named keeps its name in a group, but doesn't give the
+group a title.
+
+Upgrading from a version that only titled groups gives the titles of groups
+of one item to the items. If an item had one in several contexts, only the
+oldest group's is kept. A Google task on its own loses such a title, which
+was left from a larger group, as renaming a task changes it in Google.
 
 ### Snoozing
 
@@ -1053,8 +1070,8 @@ don't notify.) You're notified of:
   those, if they're being shown.
 - A job appearing, whatever its status, and each change of its status.
 
-A notification has the title of the item, group or job, with “New”, “Back from
-snooze” or the job's status under it.
+A notification has the title the dashboard shows for the item, group or job,
+with “New”, “Back from snooze” or the job's status under it.
 
 You're not notified of:
 

@@ -15,8 +15,8 @@ export interface Titled {
   description: string | null;
 }
 
-/** A dialog asking for a group's title, and for an item renamed in its
- * source its description. */
+/** A dialog asking for a group's or an item's title, and for an item renamed
+ * in its source its description. */
 @customElement("title-dialog")
 export class TitleDialog extends LitElement {
   @state() private value = "";
@@ -39,9 +39,9 @@ export class TitleDialog extends LitElement {
 
   private resolve: ((titled: Titled | null) => void) | null = null;
 
-  /** Shows the dialog, titled `label`, with `current` filled in (empty for no title of its
-   * own), and with `description` a description to edit, resolving with the
-   * trimmed title (empty to use the lead's, shown as `placeholder`) and
+  /** Shows the dialog, titled `label`, with `current` filled in (empty for no
+   * title from the user), and with `description` a description to edit,
+   * resolving with the trimmed title (empty to use `placeholder`) and
    * description, or null if cancelled. Text left from an earlier opening is
    * replaced. */
   pick(

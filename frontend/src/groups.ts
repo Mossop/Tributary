@@ -1,8 +1,8 @@
 import type { Group, Reference } from "./api.ts";
 
 /** The title a group shows without one the user gave it: the summary of its
- * items if it has several here (a context may show only some of them),
- * otherwise its lead's. */
+ * items if it has several, otherwise its lead's, which is the user's name for
+ * that item if it has one. */
 export function defaultTitle(group: Group): string {
   let summary = group.items.length > 1 ? group.summary : null;
   return summary ?? group.items[0].title;

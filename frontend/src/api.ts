@@ -176,7 +176,10 @@ export interface Item {
   source_id: string;
   id: string;
   kind: ItemKind;
+  /** The user's name for it if they gave it one, else `source_title`. */
   title: string;
+  /** Its title from its source, or written by the model for it. */
+  source_title: string;
   /** Identifies the item: items with the same URL are the same item. */
   url: string;
   /** What to link to instead of `url`, if anything. */
@@ -218,7 +221,8 @@ export interface Group {
   due_is_default: boolean;
   /** The earliest of its items' scheduled dates, "YYYY-MM-DD". */
   scheduled: string | null;
-  /** The title the user gave the group, shown instead of its lead's. */
+  /** The title the user gave the group, shown instead of `summary` or its
+   * lead's title. Only one of several items has one. */
   title: string | null;
   /** A title generated from its items, if it has several. Shown when the
    * user hasn't given it one. */
@@ -439,10 +443,10 @@ export function setScheduled(group: Group, scheduled: string | null) {
   });
 }
 
-/** Gives a group a title, or with null clears it so it shows its lead's.
- * An item alone in its group whose source can rename it is renamed in the
- * source instead, and given `description` if there is one (empty removes
- * it). */
+/** Gives a group of several items a title, or the item of a group of one a
+ * name, or with null clears it. An item alone in its group whose source can
+ * rename it is renamed in the source instead, and given `description` if
+ * there is one (empty removes it). */
 export function setTitle(
   group: Group,
   title: string | null,

@@ -320,10 +320,11 @@ describe("item-row", () => {
   });
 
   it("shows the group's title instead of the lead's", async () => {
-    let row = await render({ group: { title: "Renamed" } });
-    let link = row.shadowRoot!.querySelector<HTMLAnchorElement>("a.title")!;
-    expect(link.textContent).toBe("Renamed");
-    expect(tooltipText(link)).toBe("Renamed");
+    let items = [makeItem({ id: "a" }), makeItem({ id: "b" })];
+    let row = await render({ items, group: { title: "Renamed" } });
+    let title = row.shadowRoot!.querySelector<HTMLElement>(".title")!;
+    expect(title.textContent).toBe("Renamed");
+    expect(tooltipText(title)).toBe("Renamed");
   });
 
   it("shows a group's summary unless it has a title", async () => {
@@ -338,8 +339,11 @@ describe("item-row", () => {
 
   it("shows a renamed item as itself, with its new title", async () => {
     let row = await render({
-      item: makeItem({ description: "About it" }),
-      group: { title: "Renamed" },
+      item: makeItem({
+        title: "Renamed",
+        source_title: "Fix it",
+        description: "About it",
+      }),
     });
     let root = row.shadowRoot!;
     expect(root.querySelector("a.title")!.textContent).toBe("Renamed");

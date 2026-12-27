@@ -1984,7 +1984,7 @@ async fn a_patch_waiting_for_review_is_hidden_until_reviewed() {
     let groups = app.get("/api/contexts/default/items").await;
     assert_eq!(groups.as_array().unwrap().len(), 1, "{groups}");
     assert_eq!(groups[0]["id"], group);
-    assert_eq!(groups[0]["title"], "My change");
+    assert_eq!(groups[0]["items"][0]["title"], "My change");
     assert_eq!(groups[0]["items"][0]["description"], "D10 · Accepted");
 }
 

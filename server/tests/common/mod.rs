@@ -47,6 +47,8 @@ pub struct TestSource {
     date_error: Mutex<Option<String>>,
     /// Items can't hold due or scheduled dates.
     holds_no_dates: AtomicBool,
+    /// `(item, title)` for each item renamed.
+    renamed: Mutex<Vec<(String, String)>>,
     /// What `series_ended` answers for each series (else that it hasn't).
     series_ended: Mutex<HashMap<String, Result<bool, String>>>,
     /// The series `series_ended` was asked about, in order.
@@ -69,6 +71,7 @@ impl TestSource {
             dates_set: Mutex::new(Vec::new()),
             date_error: Mutex::new(None),
             holds_no_dates: AtomicBool::new(false),
+            renamed: Mutex::new(Vec::new()),
             series_ended: Mutex::new(HashMap::new()),
             series_checked: Mutex::new(Vec::new()),
         })
@@ -134,6 +137,12 @@ impl TestSource {
     /// Makes items unable to hold due or scheduled dates, or able to again.
     pub fn set_holds_no_dates(&self, holds_no_dates: bool) {
         self.holds_no_dates.store(holds_no_dates, Ordering::SeqCst);
+    }
+
+    /// The items renamed, in order (only for `test-rename` sources, whose type
+    /// can).
+    pub fn renamed(&self) -> Vec<(String, String)> {
+        self.renamed.lock().unwrap().clone()
     }
 
     /// Sets whether a series has ended, or the error asking about it fails
@@ -271,6 +280,25 @@ impl Source for TestSource {
         Ok(title.to_string())
     }
 
+    /// Records the new title and gives it to the item.
+    async fn rename(
+        &self,
+        item_id: &str,
+        title: &str,
+        _description: Option<&str>,
+    ) -> Result<(), SourceError> {
+        self.renamed
+            .lock()
+            .unwrap()
+            .push((item_id.to_string(), title.to_string()));
+        if let Ok(items) = &mut *self.result.lock().unwrap() {
+            for item in items.iter_mut().filter(|item| item.id == item_id) {
+                item.title = title.into();
+            }
+        }
+        Ok(())
+    }
+
     async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<bool, SourceError> {
         self.set_date(item_id, due, |item| &mut item.due)
     }
@@ -331,8 +359,9 @@ pub fn item_with_action(id: &str, modified: u32) -> SourceItem {
 type TestSources = Arc<Mutex<HashMap<String, Arc<TestSource>>>>;
 
 /// A source type (`test`, `test-events` for an unlisted events-only one,
-/// `test-dates` for an unlisted one that can edit due and scheduled dates, or
-/// `test-create` for an unlisted one that can create items) whose config is `{ "key": "<name>" }`. Each key gets its own [`TestSource`],
+/// `test-dates` for an unlisted one that can edit due and scheduled dates,
+/// `test-create` for an unlisted one that can create items, or `test-rename`
+/// for an unlisted one that can rename them) whose config is `{ "key": "<name>" }`. Each key gets its own [`TestSource`],
 /// shared between builds (and both types) so tests can control it.
 fn test_source_type(id: &str, name: &str, sources: TestSources) -> SourceType {
     SourceType::new(
@@ -419,6 +448,11 @@ async fn start_with_sources(
             .with_capabilities(Capabilities::CREATE)
             .unlisted(),
     );
+    registry.register(
+        test_source_type("test-rename", "Test rename", test_sources.clone())
+            .with_capabilities(Capabilities::RENAME)
+            .unlisted(),
+    );
 
     let workspace = Workspace::start(config, pool.clone(), registry)
         .await
@@ -496,6 +530,13 @@ impl TestApp {
     /// dates, returning its id.
     pub async fn add_dates_source(&self, key: &str, context: &str) -> String {
         self.add_source_of_type("test-dates", key, &[context]).await
+    }
+
+    /// Adds a test source in `context` whose type can rename items, returning
+    /// its id.
+    pub async fn add_rename_source(&self, key: &str, context: &str) -> String {
+        self.add_source_of_type("test-rename", key, &[context])
+            .await
     }
 
     async fn add_source_of_type(&self, kind: &str, key: &str, contexts: &[&str]) -> String {

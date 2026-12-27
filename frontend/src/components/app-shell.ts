@@ -536,24 +536,32 @@ export class AppShell extends LitElement {
         break;
       case "rename": {
         let { group } = detail;
-        let lead = group.items[0].title;
-        // The generated summary, or the lead's title.
-        let fallback = defaultTitle(group);
+        let lead = group.items[0];
+        let single = group.items.length == 1;
+        // What's shown without a title from the user: the item's own, or for
+        // several the generated summary or the lead's title.
+        let fallback = single ? lead.source_title : defaultTitle(group);
+        // The user's title, which for an item on its own is its name.
+        let current = single
+          ? lead.title == lead.source_title
+            ? null
+            : lead.title
+          : group.title;
         // The server renames an item alone in its group in its source, if
         // the source can.
         let inSource =
-          group.items.length == 1 &&
+          single &&
           this.state.sources
-            .find((s) => s.id == group.items[0].source_id)
+            .find((s) => s.id == lead.source_id)
             ?.capabilities.includes("rename");
-        let description = group.items[0].editable_description ?? "";
+        let description = lead.editable_description ?? "";
         let picked = await this.titleDialog.pick(
           inSource ? "Edit" : "Rename",
-          group.title ?? (inSource ? lead : ""),
+          current ?? (inSource ? fallback : ""),
           fallback,
           inSource
             ? ""
-            : fallback == lead
+            : single || fallback == lead.title
               ? "Leave empty to use the item's own title."
               : "Leave empty to use the generated title.",
           // Only an item renamed in its source has a description to change.
@@ -565,7 +573,11 @@ export class AppShell extends LitElement {
         let { title } = picked;
         if (picked.description != null && picked.description != description) {
           // Changed in the source along with the title, its own if empty.
-          await this.store.setTitle(group, title || lead, picked.description);
+          await this.store.setTitle(
+            group,
+            title || fallback,
+            picked.description,
+          );
           break;
         }
         // Empty, or the fallback, follows the fallback again.
@@ -585,7 +597,7 @@ export class AppShell extends LitElement {
         let picked = await this.titleDialog.pick(
           "Edit",
           item.title,
-          item.title,
+          item.source_title,
           "",
           description,
         );
@@ -593,7 +605,7 @@ export class AppShell extends LitElement {
           break;
         }
         let changed = description != null && picked.description != description;
-        let title = picked.title || item.title;
+        let title = picked.title || item.source_title;
         if (title != item.title || changed) {
           await this.store.renameItem(
             item,

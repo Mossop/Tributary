@@ -1,5 +1,5 @@
-//! SQLite storage for fetched items, the user's dates and snoozes for them,
-//! their groups with the title the user gave each, and source status.
+//! SQLite storage for fetched items, the user's dates, snoozes and names for
+//! them, their groups with the titles the user gave them, and source status.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -89,7 +89,10 @@ pub struct Item {
     pub source_id: String,
     pub id: String,
     pub kind: ItemKind,
+    /// The user's name for it if they gave it one, else `source_title`.
     pub title: String,
+    /// Its title from its source, or written by the model for it.
+    pub source_title: String,
     pub url: String,
     /// What to link to instead of `url`, which identifies the item.
     pub link: Option<String>,
@@ -150,6 +153,7 @@ struct ItemRow {
     item_id: String,
     kind: String,
     title: String,
+    source_title: String,
     url: String,
     link: Option<String>,
     icon: Option<String>,
@@ -192,6 +196,7 @@ impl ItemRow {
             id: row.item_id,
             kind: ItemKind::parse(&row.kind).unwrap_or(ItemKind::Task),
             title: row.title,
+            source_title: row.source_title,
             url: row.url,
             link: row.link,
             icon: row.icon,
@@ -448,8 +453,8 @@ pub async fn list_groups(
     let source_ids = serde_json::to_string(source_ids).expect("ids serialize");
     let rows: Vec<ItemRow> = sqlx::query_as(
         r#"
-        SELECT i.source_id, i.item_id, i.kind, i.title, i.url, i.link, i.icon, i.description,
-               i.modified,
+        SELECT i.source_id, i.item_id, i.kind, COALESCE(t.title, i.title) AS title,
+               i.title AS source_title, i.url, i.link, i.icon, i.description, i.modified,
                COALESCE(own.due, d.due,
                         CASE WHEN d.due_cleared IS NOT TRUE THEN i.due END) AS item_due,
                i.due_is_default AND own.due IS NULL AND d.due IS NULL
@@ -489,6 +494,7 @@ pub async fn list_groups(
             FROM items GROUP BY url
         ) own ON own.url = i.url
         LEFT JOIN item_dates d ON d.url = i.url
+        LEFT JOIN item_titles t ON t.url = i.url
         WHERE i.copy = 1
         ORDER BY item_due IS NULL, item_due, i.modified DESC, i.source_id, i.item_id
         "#,
@@ -644,6 +650,7 @@ pub struct GroupItem {
     pub item_id: String,
     /// Identifies the item: copies from several sources have the same.
     pub url: String,
+    /// The user's name for it if they gave it one, else its source's title.
     pub title: String,
 }
 
@@ -652,9 +659,11 @@ pub struct GroupItem {
 /// is gone.
 pub async fn group_items(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<GroupItem>> {
     sqlx::query_as(
-        "SELECT i.source_id, i.item_id, i.url, i.title FROM items i
+        "SELECT i.source_id, i.item_id, i.url, COALESCE(t.title, i.title) AS title
+         FROM items i
          JOIN source_contexts sc ON sc.source_id = i.source_id
          JOIN group_members m ON m.context_id = sc.context_id AND m.url = i.url
+         LEFT JOIN item_titles t ON t.url = i.url
          WHERE m.group_id = ?1
          ORDER BY i.source_id, i.item_id",
     )
@@ -668,9 +677,10 @@ pub async fn group_items(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<GroupIt
 /// gone.
 pub async fn group_item_copies(pool: &SqlitePool, id: i64) -> sqlx::Result<Vec<GroupItem>> {
     sqlx::query_as(
-        "SELECT i.source_id, i.item_id, i.url, i.title
+        "SELECT i.source_id, i.item_id, i.url, COALESCE(t.title, i.title) AS title
          FROM items i
          JOIN group_members m ON m.url = i.url
+         LEFT JOIN item_titles t ON t.url = i.url
          WHERE m.group_id = ?1
          ORDER BY i.source_id, i.item_id",
     )
@@ -1203,14 +1213,60 @@ pub async fn set_user_scheduled(
     Ok(())
 }
 
-/// Sets (or with `None` clears) the title the user gave a group.
+/// Sets (or with `None` clears) the title the user gave a group. That of a
+/// group of one item is the item's, in every context.
 pub async fn set_title(pool: &SqlitePool, group: i64, title: Option<&str>) -> sqlx::Result<bool> {
-    let result = sqlx::query("UPDATE groups SET title = ?2 WHERE id = ?1")
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let urls: Vec<String> = sqlx::query_scalar("SELECT url FROM group_members WHERE group_id = ?1")
         .bind(group)
-        .bind(title)
-        .execute(pool)
+        .fetch_all(&mut *tx)
         .await?;
-    Ok(result.rows_affected() > 0)
+    match (urls.as_slice(), title) {
+        ([], _) => return Ok(false),
+        ([url], Some(title)) => {
+            sqlx::query(
+                "INSERT INTO item_titles (url, title) VALUES (?1, ?2)
+                 ON CONFLICT (url) DO UPDATE SET title = excluded.title",
+            )
+            .bind(url)
+            .bind(title)
+            .execute(&mut *tx)
+            .await?;
+        }
+        ([url], None) => {
+            sqlx::query("DELETE FROM item_titles WHERE url = ?1")
+                .bind(url)
+                .execute(&mut *tx)
+                .await?;
+        }
+        _ => {
+            sqlx::query("UPDATE groups SET title = ?2 WHERE id = ?1")
+                .bind(group)
+                .bind(title)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Removes the user's name for a source's item, as once it's renamed in the
+/// source, whose title it would hide.
+pub(crate) async fn clear_item_title(
+    pool: &SqlitePool,
+    source_id: &str,
+    item_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM item_titles
+         WHERE url = (SELECT url FROM items WHERE source_id = ?1 AND item_id = ?2)",
+    )
+    .bind(source_id)
+    .bind(item_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2201,7 +2257,10 @@ mod tests {
         replace_items(
             &pool,
             "a",
-            &[referring("bug", 1, None, &[1])],
+            &[
+                referring("bug", 1, None, &[1]),
+                referring("task", 1, None, &[1]),
+            ],
             &HashSet::new(),
             None,
             time(1),
@@ -2244,7 +2303,7 @@ mod tests {
         };
         let bug = || referring("bug", 1, None, &[1]);
         let patch = |id: &str| referring(id, 1, None, &[1]);
-        fetch(&[bug(), patch("one")], 1).await;
+        fetch(&[bug(), patch("one"), patch("two")], 1).await;
         let id = group(&pool, "bug").await;
 
         for until in [Some(time(9)), None] {
@@ -2252,12 +2311,12 @@ mod tests {
             set_title(&pool, id, Some("Bug")).await.unwrap();
 
             // Refetched unchanged, or losing an item, it stays snoozed.
-            fetch(&[bug(), patch("one")], 2).await;
-            fetch(&[bug()], 2).await;
+            fetch(&[bug(), patch("one"), patch("two")], 2).await;
+            fetch(&[bug(), patch("two")], 2).await;
             assert!(ids(&pool, &["a"], Filter::Active, 2).await.is_empty());
 
             // A new item wakes it, keeping the rest of its state.
-            fetch(&[bug(), patch("one")], 2).await;
+            fetch(&[bug(), patch("one"), patch("two")], 2).await;
             assert_eq!(group(&pool, "one").await, id);
             assert_eq!(
                 states(&pool, 2).await,
@@ -2282,6 +2341,7 @@ mod tests {
             &[
                 referring("one", 1, None, &[1]),
                 referring("two", 1, None, &[2]),
+                referring("two more", 1, None, &[2]),
             ],
             &HashSet::new(),
             None,
@@ -2344,6 +2404,7 @@ mod tests {
             &[
                 referring("one", 1, None, &[1]),
                 referring("two", 1, None, &[2]),
+                referring("two more", 1, None, &[2]),
             ],
             &HashSet::new(),
             None,
@@ -2824,8 +2885,10 @@ mod tests {
         let pool = pool().await;
         let items = [
             item("one", 1, None),
-            item("two", 1, None),
-            item("three", 1, None),
+            referring("two", 1, None, &[2]),
+            referring("two more", 1, None, &[2]),
+            referring("three", 1, None, &[3]),
+            referring("three more", 1, None, &[3]),
         ];
         replace_items(&pool, "a", &items, &HashSet::new(), None, time(1))
             .await
@@ -3307,9 +3370,8 @@ mod tests {
         assert_eq!(members_of(&pool, c).await, [("a".into(), "bug".into())]);
         assert_eq!(members_of(&pool, d).await, [("x".into(), "bug".into())]);
 
-        // The snooze is the item's, the title the group's.
+        // The snooze is the item's.
         set_snooze(&pool, c, None).await.unwrap();
-        set_title(&pool, d, Some("D")).await.unwrap();
         assert_eq!(
             state_of(&pool, "c", "a").await,
             GroupState {
@@ -3321,7 +3383,6 @@ mod tests {
             state_of(&pool, "d", "x").await,
             GroupState {
                 snoozed_forever: true,
-                title: Some("D".into()),
                 ..GroupState::default()
             }
         );
@@ -3653,6 +3714,7 @@ mod tests {
             &[
                 referring("one", 1, None, &[1]),
                 referring("two", 1, None, &[2]),
+                referring("two more", 1, None, &[2]),
             ],
             &HashSet::new(),
             None,
@@ -3756,7 +3818,10 @@ mod tests {
         replace_items(
             &pool,
             "a",
-            &[item("bug", 1, None)],
+            &[
+                referring("bug", 1, None, &[1]),
+                referring("patch", 1, None, &[1]),
+            ],
             &HashSet::new(),
             None,
             time(1),
@@ -3794,18 +3859,9 @@ mod tests {
     async fn a_part_moved_to_another_context_takes_no_title() {
         let pool = pool().await;
         add_other_context(&pool).await;
-        for (source, id) in [("a", "bug"), ("b", "patch")] {
-            replace_items(
-                &pool,
-                source,
-                &[referring(id, 1, None, &[1])],
-                &HashSet::new(),
-                None,
-                time(1),
-            )
-            .await
-            .unwrap();
-        }
+        let about = |id: &str| referring(id, 1, None, &[1]);
+        fetch(&pool, "a", &[about("bug")]).await;
+        fetch(&pool, "b", &[about("patch"), about("review")]).await;
         let id = group_in(&pool, "c", "bug").await;
         set_title(&pool, id, Some("Bug")).await.unwrap();
         set_snooze(&pool, id, None).await.unwrap();
@@ -4153,9 +4209,10 @@ mod tests {
         // The regroup on startup keeps the moved patch's group and its state.
         regroup(&pool, Utc::now()).await.unwrap();
         let group: (i64, Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT g.id, g.title, d.due FROM group_members m
+            "SELECT g.id, t.title, d.due FROM group_members m
              JOIN groups g ON g.id = m.group_id
              JOIN item_dates d ON d.url = m.url
+             JOIN item_titles t ON t.url = m.url
              WHERE m.context_id = 'c1' AND m.url = 'u2'",
         )
         .fetch_one(&pool)
@@ -4216,9 +4273,10 @@ mod tests {
         // The regroup on startup keeps the group and its state.
         regroup(&pool, Utc::now()).await.unwrap();
         let group: (i64, bool, Option<String>) = sqlx::query_as(
-            "SELECT g.id, s.url IS NOT NULL, g.title FROM group_members m
+            "SELECT g.id, s.url IS NOT NULL, t.title FROM group_members m
              JOIN groups g ON g.id = m.group_id
              LEFT JOIN item_snoozes s ON s.url = m.url
+             LEFT JOIN item_titles t ON t.url = m.url
              WHERE m.context_id = 'c' AND m.url = 'u1'",
         )
         .fetch_one(&pool)
@@ -4499,6 +4557,229 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(snoozed, ["apart", "apart too"]);
+    }
+
+    /// The user's names for items, by URL.
+    async fn item_titles(pool: &SqlitePool) -> Vec<(String, String)> {
+        sqlx::query_as("SELECT url, title FROM item_titles ORDER BY url")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The title of the group in `context` of the item `id`.
+    async fn title_in(pool: &SqlitePool, context: &str, id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT title FROM groups WHERE id = ?1")
+            .bind(group_in(pool, context, id).await)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn names_are_shared_by_every_context_and_go_with_the_last_copy() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        let bug = || item("bug", 1, None);
+        fetch(&pool, "a", &[bug()]).await;
+        fetch(&pool, "x", &[bug()]).await;
+        let c = group_in(&pool, "c", "bug").await;
+        assert!(set_title(&pool, c, Some("Mine")).await.unwrap());
+        for (context, source) in [("c", "a"), ("d", "x")] {
+            let groups = list_groups(&pool, context, &[source], Filter::Active, time(4))
+                .await
+                .unwrap();
+            assert_eq!(groups[0].state.title, None, "in {context}");
+            assert_eq!(groups[0].items[0].title, "Mine", "in {context}");
+            assert_eq!(groups[0].items[0].source_title, "Item bug", "in {context}");
+        }
+
+        fetch(&pool, "a", &[]).await;
+        assert_eq!(item_titles(&pool).await, [(url("bug"), "Mine".into())]);
+        fetch(&pool, "x", &[]).await;
+        assert!(item_titles(&pool).await.is_empty());
+
+        // Cleared from the other context.
+        fetch(&pool, "a", &[bug()]).await;
+        fetch(&pool, "x", &[bug()]).await;
+        let (c, d) = (
+            group_in(&pool, "c", "bug").await,
+            group_in(&pool, "d", "bug").await,
+        );
+        set_title(&pool, c, Some("Mine")).await.unwrap();
+        set_title(&pool, d, None).await.unwrap();
+        assert!(item_titles(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_item_several_sources_list_is_named_as_one() {
+        let pool = pool().await;
+        fetch(&pool, "a", &[item("bug", 1, None)]).await;
+        fetch(&pool, "b", &[item("bug", 1, None)]).await;
+        let bug = group(&pool, "bug").await;
+        set_title(&pool, bug, Some("Mine")).await.unwrap();
+        assert_eq!(item_titles(&pool).await, [(url("bug"), "Mine".into())]);
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_group_down_to_one_item_loses_its_title() {
+        let pool = pool().await;
+        add_other_context(&pool).await;
+        let about = |id: &str, bugs: &[u32]| referring(id, 1, None, bugs);
+        let title = async || {
+            let id = group_in(&pool, "c", "bug").await;
+            set_title(&pool, id, Some("Both")).await.unwrap();
+        };
+
+        // The other is finished, then something else joins.
+        fetch(&pool, "a", &[about("bug", &[1]), about("patch", &[1])]).await;
+        title().await;
+        let id = group_in(&pool, "c", "bug").await;
+        fetch(&pool, "a", &[about("bug", &[1])]).await;
+        assert_eq!(group_in(&pool, "c", "bug").await, id);
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+        fetch(&pool, "a", &[about("bug", &[1]), about("patch", &[1])]).await;
+        assert_eq!(group_in(&pool, "c", "patch").await, id);
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+
+        // They no longer refer to the same thing.
+        title().await;
+        fetch(&pool, "a", &[about("bug", &[1]), about("patch", &[2])]).await;
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+        assert_eq!(title_in(&pool, "c", "patch").await, None);
+
+        // One is taken out by hand.
+        let (bug, patch) = (
+            group_in(&pool, "c", "bug").await,
+            group_in(&pool, "c", "patch").await,
+        );
+        join_groups(&pool, bug, patch, time(4)).await.unwrap();
+        title().await;
+        remove_from_group(&pool, "c", "a", "patch", time(4))
+            .await
+            .unwrap();
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+        assert_eq!(title_in(&pool, "c", "patch").await, None);
+
+        // One's source moves to another context.
+        fetch(&pool, "a", &[about("bug", &[1])]).await;
+        fetch(&pool, "b", &[about("patch", &[1])]).await;
+        title().await;
+        sqlx::query("UPDATE source_contexts SET context_id = 'd' WHERE source_id = 'b'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        regroup(&pool, time(4)).await.unwrap();
+        assert_eq!(title_in(&pool, "c", "bug").await, None);
+        assert_eq!(title_in(&pool, "d", "patch").await, None);
+        assert!(item_titles(&pool).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_items_name_doesnt_become_its_groups() {
+        let pool = pool().await;
+        let bug = || referring("bug", 1, None, &[1]);
+        fetch(&pool, "a", &[bug(), item("other", 1, None)]).await;
+        let id = group(&pool, "bug").await;
+        set_title(&pool, id, Some("Mine")).await.unwrap();
+        let bugs_group = async || group_of(&pool, "bug").await;
+        let title = |group: &Group, id: &str| {
+            let item = group.items.iter().find(|item| item.id == id).unwrap();
+            item.title.clone()
+        };
+
+        // Something joins it.
+        fetch(&pool, "b", &[referring("patch", 1, None, &[1])]).await;
+        let joined = bugs_group().await;
+        assert_eq!(joined.items.len(), 2);
+        assert_eq!(joined.state.title, None);
+        assert_eq!(title(&joined, "bug"), "Mine");
+        assert_eq!(title(&joined, "patch"), "Item patch");
+        fetch(&pool, "b", &[]).await;
+
+        // It's dragged onto another, and another onto it.
+        for onto_other in [true, false] {
+            let (bug, other) = (group(&pool, "bug").await, group(&pool, "other").await);
+            let (group, dragged) = if onto_other {
+                (other, bug)
+            } else {
+                (bug, other)
+            };
+            join_groups(&pool, group, dragged, time(4)).await.unwrap();
+            let joined = bugs_group().await;
+            assert_eq!(joined.items.len(), 2);
+            assert_eq!(joined.state.title, None);
+            assert_eq!(title(&joined, "bug"), "Mine");
+            remove_from_group(&pool, "c", "a", "bug", time(4))
+                .await
+                .unwrap();
+        }
+
+        // Titling the group leaves the item's name alone.
+        fetch(&pool, "b", &[referring("patch", 1, None, &[1])]).await;
+        let id = group(&pool, "bug").await;
+        set_title(&pool, id, Some("Both")).await.unwrap();
+        let titled = bugs_group().await;
+        assert_eq!(titled.state.title.as_deref(), Some("Both"));
+        assert_eq!(title(&titled, "bug"), "Mine");
+        set_title(&pool, id, None).await.unwrap();
+        assert_eq!(item_titles(&pool).await, [(url("bug"), "Mine".into())]);
+    }
+
+    #[tokio::test]
+    async fn migration_moves_titles_from_groups_of_one_to_items() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        migrator.run_to(44, &pool).await.unwrap();
+        for query in [
+            "INSERT INTO contexts (id, name, position) VALUES ('c', 'C', 0), ('d', 'D', 1)",
+            "INSERT INTO sources (id, type, name)
+             VALUES ('gh', 'github', 'G'), ('tasks', 'google_tasks', 'T')",
+            "INSERT INTO items (source_id, item_id, title, url, modified)
+             VALUES ('gh', '1', 'One', 'alone', 0), ('tasks', '2', 'Task', 'task', 0),
+                    -- Listed by both.
+                    ('gh', '3', 'Copy', 'task copy', 0), ('tasks', '3', 'Copy', 'task copy', 0)",
+            "INSERT INTO groups (id, title, summary)
+             VALUES (1, 'Alone', NULL), (2, 'Lowest id', NULL), (3, 'Higher id', NULL),
+                    (4, 'Several', 'S'), (5, 'Task', NULL), (6, 'Copy', NULL), (7, NULL, NULL),
+                    (8, 'In d only', NULL), (9, NULL, NULL)",
+            "INSERT INTO group_members (context_id, url, group_id)
+             VALUES ('c', 'alone', 1),
+                    -- In both contexts, which disagree.
+                    ('c', 'both', 3), ('d', 'both', 2),
+                    ('c', 'several 1', 4), ('c', 'several 2', 4),
+                    ('d', 'several 1', 8),
+                    ('c', 'task', 5), ('c', 'task copy', 6), ('d', 'alone', 7)",
+            "DELETE FROM groups WHERE id = 9",
+        ] {
+            sqlx::query(query).execute(&pool).await.unwrap();
+        }
+        migrator.run_to(45, &pool).await.unwrap();
+
+        assert_eq!(
+            item_titles(&pool).await,
+            [
+                ("alone".into(), "Alone".into()),
+                ("both".into(), "Lowest id".into()),
+                ("several 1".into(), "In d only".into()),
+            ]
+        );
+        let titled: Vec<(i64, String, String)> =
+            sqlx::query_as("SELECT id, title, summary FROM groups WHERE title IS NOT NULL")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(titled, [(4, "Several".into(), "S".into())]);
+        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM group_members")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(members, 9);
     }
 
     #[tokio::test]

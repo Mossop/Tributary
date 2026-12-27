@@ -88,6 +88,7 @@ async fn items_are_filtered_by_context_and_sorted() {
                 "id": "4",
                 "kind": "task",
                 "title": "Item 4",
+                "source_title": "Item 4",
                 "url": "https://example.com/4",
                 "link": null,
                 "icon": null,
@@ -276,17 +277,18 @@ async fn an_item_in_two_contexts_has_a_group_in_each() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    // Snoozes and dates are the item's, so the same in both. Titles aren't.
+    // Snoozes, dates and its name are the item's, so the same in both.
     assert!(app.ids("/api/contexts/work/items").await.is_empty());
     assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/bug"]);
     let snoozed = app.get("/api/contexts/work/snoozed").await;
-    assert!(snoozed[0]["title"].is_null());
+    assert_eq!(snoozed[0]["items"][0]["title"], "At home");
     assert_eq!(snoozed[0]["due"], "2026-01-20");
 
     assert!(app.ids("/api/contexts/home/items").await.is_empty());
     let snoozed = app.get("/api/contexts/home/snoozed").await;
     assert_eq!(snoozed[0]["id"], home);
-    assert_eq!(snoozed[0]["title"], "At home");
+    assert!(snoozed[0]["title"].is_null());
+    assert_eq!(snoozed[0]["items"][0]["title"], "At home");
     assert_eq!(snoozed[0]["due"], "2026-01-20");
     assert_eq!(snoozed[0]["items"].as_array().unwrap().len(), 1);
 
@@ -410,8 +412,7 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
         ["s/task", "s/bug"]
     );
 
-    // Each context has its own groups, with their own titles but the items'
-    // snoozes.
+    // Each context has its own groups, with the items' snoozes and names.
     let (work, home) = (
         app.group_in("work", &s, "bug").await,
         app.group_in("home", &s, "bug").await,
@@ -422,9 +423,12 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
     assert_eq!(app.ids("/api/contexts/work/items").await, ["s/task"]);
     assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["s/bug"]);
     assert_eq!(app.ids("/api/contexts/home/items").await, ["s/task"]);
-    let snoozed = app.get("/api/contexts/home/snoozed").await;
-    assert_eq!(snoozed[0]["title"], "At home");
-    assert!(app.get("/api/contexts/work/snoozed").await[0]["title"].is_null());
+    for context in ["work", "home"] {
+        let snoozed = app
+            .items_at(&format!("/api/contexts/{context}/snoozed"))
+            .await;
+        assert_eq!(snoozed[0]["title"], "At home", "in {context}");
+    }
 
     // Grouping by hand is per context too.
     let task = app.group_in("home", &s, "task").await;
@@ -466,7 +470,7 @@ async fn a_source_in_two_contexts_lists_its_items_in_each() {
 }
 
 #[tokio::test]
-async fn a_source_added_to_another_context_brings_snoozes_but_no_titles() {
+async fn a_source_added_to_another_context_brings_snoozes_and_names_but_no_titles() {
     let app = start().await;
     app.add_context("work").await;
     app.add_context("home").await;
@@ -481,6 +485,11 @@ async fn a_source_added_to_another_context_brings_snoozes_but_no_titles() {
     app.refresh("work").await;
     app.refresh("home").await;
     let work = app.group(&a, "patch").await;
+    put_group(&app, work, "title", json!({ "title": "Mine" })).await;
+    app.source("a")
+        .set_items(vec![referring("patch"), referring("review")]);
+    app.refresh("work").await;
+    let work = app.group(&a, "patch").await;
     put_group(&app, work, "snooze", json!({ "until": null })).await;
     put_group(&app, work, "title", json!({ "title": "Patch" })).await;
     let home = app.group(&h, "task").await;
@@ -488,18 +497,24 @@ async fn a_source_added_to_another_context_brings_snoozes_but_no_titles() {
 
     set_contexts(&app, "a", &["work", "home"]).await;
     // Untouched where it was.
-    assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/patch"]);
+    assert_eq!(
+        app.ids("/api/contexts/work/snoozed").await,
+        ["a/patch", "a/review"]
+    );
     assert_eq!(
         app.get("/api/contexts/work/snoozed").await[0]["title"],
         "Patch"
     );
-    // Its item joins the snoozed group there, still snoozed, and brings no
-    // title.
+    // Its items join the snoozed group there, still snoozed, with the name of
+    // one but not their group's title.
     assert!(app.ids("/api/contexts/home/items").await.is_empty());
     let snoozed = app.get("/api/contexts/home/snoozed").await;
     assert_eq!(snoozed.as_array().unwrap().len(), 1);
     assert_eq!(snoozed[0]["id"], home);
     assert!(snoozed[0]["title"].is_null());
+    let items = snoozed[0]["items"].as_array().unwrap();
+    let patch = items.iter().find(|item| item["id"] == "patch").unwrap();
+    assert_eq!(patch["title"], "Mine");
     assert_eq!(app.group_in("home", &a, "patch").await, home);
 }
 
@@ -509,7 +524,12 @@ async fn a_source_leaving_one_of_its_contexts_drops_only_that_ones_titles() {
     app.add_context("work").await;
     app.add_context("home").await;
     let s = app.add_shared_source("s", &["work", "home"]).await;
-    app.source("s").set_items(vec![item("bug", 1, None)]);
+    let referring = |id: &str| tributary::sources::SourceItem {
+        references: vec![references::bugzilla(1)],
+        ..item(id, 1, None)
+    };
+    app.source("s")
+        .set_items(vec![referring("bug"), referring("patch")]);
     app.refresh("work").await;
     let (work, home) = (
         app.group_in("work", &s, "bug").await,
@@ -1231,8 +1251,23 @@ async fn an_item_whose_source_fails_keeps_the_date_kept_here() {
     }
 }
 
+/// The title of `work`'s only group, and its items' shown and source titles.
+async fn titles(app: &TestApp) -> (Value, Vec<(String, String)>) {
+    let groups = app.get("/api/contexts/work/items").await;
+    assert_eq!(groups.as_array().unwrap().len(), 1, "{groups}");
+    let title = |item: &Value, field: &str| item[field].as_str().unwrap().to_string();
+    let items = groups[0]["items"].as_array().unwrap();
+    (
+        groups[0]["title"].clone(),
+        items
+            .iter()
+            .map(|item| (title(item, "title"), title(item, "source_title")))
+            .collect(),
+    )
+}
+
 #[tokio::test]
-async fn retitle_groups() {
+async fn renaming_a_group_of_one_names_the_item() {
     let app = setup().await;
     app.source("b").set_items(vec![item("1", 1, None)]);
     app.refresh("work").await;
@@ -1242,8 +1277,8 @@ async fn retitle_groups() {
         .request(Method::PUT, &path, Some(json!({ "title": "  Renamed " })))
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert_eq!(groups[0]["title"], "Renamed");
+    let named = (Value::Null, vec![("Renamed".into(), "Item 1".into())]);
+    assert_eq!(titles(&app).await, named);
 
     let (status, body) = app
         .request(Method::PUT, &path, Some(json!({ "title": " " })))
@@ -1251,10 +1286,114 @@ async fn retitle_groups() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "a title is required");
 
+    // Another source listing it as well doesn't make it several.
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    assert_eq!(titles(&app).await, named);
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "title": "Again" })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let named = (Value::Null, vec![("Again".into(), "Item 1".into())]);
+    assert_eq!(titles(&app).await, named);
+
     let (status, _) = app.request(Method::DELETE, &path, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert!(groups[0]["title"].is_null());
+    let unnamed = (Value::Null, vec![("Item 1".into(), "Item 1".into())]);
+    assert_eq!(titles(&app).await, unnamed);
+}
+
+#[tokio::test]
+async fn renaming_a_group_of_several_titles_the_group() {
+    let app = setup().await;
+    let referring = |id: &str| tributary::sources::SourceItem {
+        references: vec![references::bugzilla(1)],
+        ..item(id, 1, None)
+    };
+    app.source("b")
+        .set_items(vec![referring("1"), referring("2")]);
+    app.refresh("work").await;
+    let items = vec![
+        ("Item 1".to_string(), "Item 1".to_string()),
+        ("Item 2".to_string(), "Item 2".to_string()),
+    ];
+
+    let path = group_path(&app, "b", "1", "title").await;
+    let title = json!({ "title": "Both" });
+    let (status, _) = app.request(Method::PUT, &path, Some(title)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(titles(&app).await, (json!("Both"), items.clone()));
+    let (status, _) = app.request(Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(titles(&app).await, (Value::Null, items));
+}
+
+#[tokio::test]
+async fn an_item_is_renamed_in_whichever_of_its_sources_can() {
+    let app = setup().await;
+    // Named before a source that can rename it listed it.
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    let path = group_path(&app, "a", "1", "title").await;
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "title": "Mine" })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let r = app.add_rename_source("r", "work").await;
+    // Listed from this source, as it's due.
+    app.source("r").set_items(vec![item("1", 1, Some(5))]);
+    app.refresh("work").await;
+    let named = (Value::Null, vec![("Mine".into(), "Item 1".into())]);
+    assert_eq!(titles(&app).await, named);
+
+    let fetches = app.source("a").fetches();
+    let (status, _) = app
+        .request(Method::PUT, &path, Some(json!({ "title": "In source" })))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let renamed = ("1".to_string(), "In source".to_string());
+    assert_eq!(app.source("r").renamed(), [renamed]);
+    assert!(app.source("a").renamed().is_empty());
+    // Every source listing it is refreshed, as any's copy can be shown.
+    assert!(app.source("a").fetches() > fetches);
+    let in_source = (Value::Null, vec![("In source".into(), "In source".into())]);
+    assert_eq!(titles(&app).await, in_source);
+
+    // Renaming the item itself drops the user's name as well.
+    sqlx::query("INSERT INTO item_titles (url, title) VALUES ('https://example.com/1', 'Mine')")
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    let (status, _) = app
+        .request(
+            Method::PUT,
+            &format!("/api/items/{r}/1/title"),
+            Some(json!({ "title": "Again" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let again = (Value::Null, vec![("Again".into(), "Again".into())]);
+    assert_eq!(titles(&app).await, again);
+}
+
+#[tokio::test]
+async fn errors_setting_dates_name_items_as_the_user_does() {
+    let app = setup().await;
+    let d = app.add_dates_source("d", "work").await;
+    app.source("d").set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    let group = app.group(&d, "1").await;
+    put_group(&app, group, "title", json!({ "title": "Mine" })).await;
+    app.source("d").set_date_error("refused");
+    let (_, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-01-16" })),
+        )
+        .await;
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("\"Mine\": refused"), "{error}");
 }
 
 #[tokio::test]

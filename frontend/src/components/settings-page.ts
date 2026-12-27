@@ -452,7 +452,7 @@ export class SettingsPage extends LitElement {
     let message = `Delete the context “${context.name}”?`;
     // Its sources are in other contexts too, but its groups' titles go.
     if (this.sources.some((s) => s.contexts.includes(context.id))) {
-      message += " Its items' titles there will be lost.";
+      message += " Its groups' titles will be lost.";
     }
     this.confirmDialog.ask(
       {

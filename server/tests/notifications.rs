@@ -486,6 +486,29 @@ async fn groups_back_from_a_timed_snooze_notify_once() {
     snooze(&app, &id, "1", json!({ "until": hours(1) })).await;
     sweep(&app.pool, hours(2)).await.unwrap();
     assert_eq!(claimed(&app).await, ["Mine | Back from snooze"]);
+
+    // An item on its own by the user's name for it.
+    let path = format!("/api/groups/{single}/title");
+    let title = json!({ "title": "My item" });
+    send(&app, Method::PUT, &path, Some(title)).await;
+    snooze(&app, &id, "3", json!({ "until": hours(1) })).await;
+    sweep(&app.pool, hours(2)).await.unwrap();
+    assert_eq!(claimed(&app).await, ["My item | Back from snooze"]);
+}
+
+#[tokio::test]
+async fn new_items_notify_with_the_users_name_for_them() {
+    let app = start().await;
+    let quiet = add(&app, "quiet", false).await;
+    fetch_items(&app, "quiet", &quiet, vec![item("1", 1, None)]).await;
+    let group = app.group(&quiet, "1").await;
+    let title = json!({ "title": "Mine" });
+    let path = format!("/api/groups/{group}/title");
+    send(&app, Method::PUT, &path, Some(title)).await;
+    claim(&app).await;
+    let id = add(&app, "a", true).await;
+    fetch_items(&app, "a", &id, vec![item("1", 1, None)]).await;
+    assert_eq!(claimed(&app).await, ["Mine | New"]);
 }
 
 #[tokio::test]

@@ -59,6 +59,7 @@ import type {
   Context,
   Group,
   HiddenEvent,
+  Item,
   Job,
   Source,
   SourceType,
@@ -915,6 +916,116 @@ describe("app-shell group drawer", () => {
       new ItemActionEvent({ action: "ungroup", item: second }),
     );
     await vi.waitFor(() => expect(drawer(shell).group).toBeNull());
+  });
+});
+
+describe("app-shell renaming", () => {
+  /** Asks to rename `item`'s group, or to edit the item in it, with
+   * `capabilities` its source's, and answers the dialog with `title` and
+   * `description`. Returns what the dialog was given and the changes
+   * requested. */
+  async function rename(
+    action: "rename" | "edit",
+    group: Group,
+    capabilities: string[],
+    title: string,
+    description: string | null = null,
+  ) {
+    let [shell, calls] = await render("/c/work", [group]);
+    shell.store.state.sources[0].capabilities = capabilities;
+    let dialog = shell.shadowRoot!.querySelector("title-dialog")!;
+    let pick = vi.spyOn(dialog, "pick").mockResolvedValue({
+      title,
+      description,
+    });
+    row(shell, group).dispatchEvent(
+      new ItemActionEvent(
+        action == "rename"
+          ? { action, group }
+          : { action, item: group.items[0] },
+      ),
+    );
+    await vi.waitFor(() => expect(pick).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    shell.remove();
+    return { asked: pick.mock.calls[0], changes: changes(calls) };
+  }
+
+  let ownTitle = "Leave empty to use the item's own title.";
+  let itemUrl = "/api/items/gh/a/title";
+  let url = "/api/groups/1/title";
+  let clear = { method: "DELETE", url, body: undefined };
+  let put = (title: string, description?: string) => ({
+    method: "PUT",
+    url,
+    body: description == null ? { title } : { title, description },
+  });
+  let plain = makeItem({ id: "a", title: "Theirs" });
+  let named = makeItem({ id: "a", title: "Mine", source_title: "Theirs" });
+  let single = (item = plain) => makeGroup({ items: [item] });
+  let several = (fields: Partial<Group> = {}) =>
+    makeGroup({
+      items: [named, makeItem({ id: "b", url: "https://example.com/b" })],
+      ...fields,
+    });
+
+  it("names an item on its own", async () => {
+    let { asked, changes } = await rename("rename", single(), [], "Mine");
+    expect(asked).toEqual(["Rename", "", "Theirs", ownTitle, null]);
+    expect(changes).toEqual([put("Mine")]);
+  });
+
+  it("offers an item's name to change, or to clear with its source's title", async () => {
+    let { asked, changes } = await rename("rename", single(named), [], "New");
+    expect(asked).toEqual(["Rename", "Mine", "Theirs", ownTitle, null]);
+    expect(changes).toEqual([put("New")]);
+    for (let title of ["", "Theirs"]) {
+      let { changes } = await rename("rename", single(named), [], title);
+      expect(changes, title).toEqual([clear]);
+    }
+  });
+
+  it("edits an item on its own in its source", async () => {
+    let edit = (item: Item, title: string, description: string) =>
+      rename("rename", single(item), ["rename"], title, description);
+    let { asked, changes } = await edit(plain, "New", "");
+    expect(asked).toEqual(["Edit", "Theirs", "Theirs", "", ""]);
+    expect(changes).toEqual([put("New")]);
+    // Its name is filled in if it has one, and cleared like others.
+    ({ asked, changes } = await edit(named, "", ""));
+    expect(asked).toEqual(["Edit", "Mine", "Theirs", "", ""]);
+    expect(changes).toEqual([clear]);
+    // With a new description its title is needed as well.
+    ({ changes } = await edit(named, "", "About it"));
+    expect(changes).toEqual([put("Theirs", "About it")]);
+  });
+
+  it("titles a group of several items", async () => {
+    let { asked, changes } = await rename("rename", several(), [], "Both");
+    // Not filled in with its lead's name, which is what it shows.
+    expect(asked).toEqual(["Rename", "", "Mine", ownTitle, null]);
+    expect(changes).toEqual([put("Both")]);
+
+    let group = several({ title: "Both", summary: "Do it" });
+    ({ asked, changes } = await rename("rename", group, [], "Do it"));
+    expect(asked).toEqual([
+      "Rename",
+      "Both",
+      "Do it",
+      "Leave empty to use the generated title.",
+      null,
+    ]);
+    expect(changes).toEqual([clear]);
+  });
+
+  it("edits an item in a group in its source", async () => {
+    let { asked, changes } = await rename("edit", several(), ["rename"], "");
+    expect(asked).toEqual(["Edit", "Mine", "Theirs", "", null]);
+    // Its source's title replaces its name.
+    let body = { title: "Theirs" };
+    expect(changes).toEqual([{ method: "PUT", url: itemUrl, body }]);
+    ({ changes } = await rename("edit", several(), ["rename"], "Mine"));
+    expect(changes).toEqual([]);
   });
 });
 

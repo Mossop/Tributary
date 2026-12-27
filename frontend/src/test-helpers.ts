@@ -25,6 +25,7 @@ export function makeItem(fields: Partial<Item> = {}): Item {
     id: "owner/repo#1",
     kind: "patch",
     title: "Fix the thing",
+    source_title: fields.title ?? "Fix the thing",
     url: "https://github.com/owner/repo/pull/1",
     link: null,
     icon: null,

@@ -23,9 +23,16 @@ source contract and how the tests are set up.
   in each of its source's contexts (`source_contexts`), so join on the
   group member's context to get one row per item; `items.context` is
   unrelated.
-- Dates and snoozes are the exception, also by the owner's decision: they
-  belong to the item and are shared by its contexts, so `item_dates` and
-  `item_snoozes` are joined on the URL alone.
+- Dates, snoozes and the user's names for items are the exception, also by
+  the owner's decision: they belong to the item and are shared by its
+  contexts, so `item_dates`, `item_snoozes` and `item_titles` are joined on
+  the URL alone. Only a group of several items has a title of its own
+  (`groups.title`), and one down to one item loses it for good, so that
+  something joining later gets a generated title.
+- Never write the user's name for an item to `items.title`: it's what the
+  model is told, and what a name is cleared to. A source that can rename an
+  item holds its name instead, so renaming it there deletes any in
+  `item_titles`, which would hide it.
 - An item's own dates come from every stored copy of its URL, and setting one
   writes to all that can hold it, in any context: otherwise contexts would
   disagree, and a fetch in one would drop a user's date still showing in

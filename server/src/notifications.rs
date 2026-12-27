@@ -266,7 +266,9 @@ pub async fn claim(
         }
 
         let item: Option<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT title, url, link FROM items WHERE source_id = ?1 AND item_id = ?2",
+            "SELECT COALESCE(t.title, i.title), i.url, i.link
+             FROM items i LEFT JOIN item_titles t ON t.url = i.url
+             WHERE i.source_id = ?1 AND i.item_id = ?2",
         )
         .bind(&row.source_id)
         .bind(&row.thing_id)

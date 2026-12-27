@@ -61,7 +61,9 @@ let group = makeGroup({
     makeItem({ id: "bug", kind: "issue", title: "The bug", description: null }),
     makeItem({
       id: "patch",
+      // The user's name for it.
       title: "Fix the bug",
+      source_title: "Its source's title",
       due: "2026-01-09",
       scheduled: "2026-01-13",
       actions: [complete],

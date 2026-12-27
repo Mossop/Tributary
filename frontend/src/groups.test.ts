@@ -122,7 +122,13 @@ describe("defaultTitle", () => {
     expect(defaultTitle(makeGroup({ items: [a, b] }))).toBe("Item a");
   });
 
-  it("is the lead's title when only one item is shown", () => {
+  it("is the user's name for the lead if it has one", () => {
+    let named = { ...a, title: "Mine" };
+    expect(defaultTitle(makeGroup({ items: [named] }))).toBe("Mine");
+    expect(defaultTitle(makeGroup({ items: [named, b] }))).toBe("Mine");
+  });
+
+  it("is the lead's title when it has only one item", () => {
     expect(defaultTitle(makeGroup({ items: [a], summary: "Do it" }))).toBe(
       "Item a",
     );

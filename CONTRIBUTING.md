@@ -234,17 +234,24 @@ registry of source types and the running sources.
   context's sources that share one, or that were joined by hand, never
   items in different contexts. A source can be in several contexts
   (`source_contexts`), and its items are in each, as separate rows. The API
-  lists groups, not items, and a title the user gives a group belongs to it,
-  so to one context. Within a context an item's URL identifies it, so items
-  from several of its sources with the same URL are one item; group
-  membership and manual links are stored by context and URL. Saving a source
-  regroups, so a source moved to another context takes its items, and their
-  groups' titles, there; one added to another context has no titles there,
-  and one taken out of a context loses its titles there only. Regrouping
-  replaces merged and split groups with new ones, so a group id the browser
-  holds may be gone: ids are never reused, and the API answers 404 when a
-  change finds no group. A new group takes the title of a group its items
-  were in, unless another part kept that one.
+  lists groups, not items, and a title the user gives a group of several
+  items belongs to it, so to one context. Within a context an item's URL
+  identifies it, so items from several of its sources with the same URL are
+  one item; group membership and manual links are stored by context and URL.
+  Saving a source regroups, so a source moved to another context takes its
+  items, and their groups' titles, there; one added to another context brings
+  none of its groups' titles there, and one taken out of a context loses them
+  there only. Regrouping replaces merged and split groups with new ones, so a
+  group id the browser holds may be gone: ids are never reused, and the API
+  answers 404 when a change finds no group. A new group takes the title of a
+  group its items were in, unless another part kept that one, and a group
+  left with one item loses its title.
+- **Names.** Renaming a group of one item (`PUT /api/groups/{group}/title`)
+  names the item, whichever contexts it's in. If one of its sources can
+  rename it, it's renamed there. If not, the name is stored in `item_titles`
+  by the item's URL until no source has it. `db::list_groups` gives it as the
+  item's `title`, with the source's as `source_title`; `items.title` stays
+  the source's, which is what the model is told.
 - **Snoozes** belong to items, whichever contexts they're in, and are stored
   in `item_snoozes` by the item's URL until no source has it. A group is
   snoozed while all of its items are; `db::list_groups` combines their
@@ -633,7 +640,8 @@ Declare what else a type's sources can do with
   due date and scheduled date. It returns the item's id, exactly as `fetch`
   will give it, so the user isn't notified of an item they made.
 - `RENAME`: `Source::rename` changes an item's title, and its description
-  when given. Set `SourceItem::editable_description` to the text the user
+  when given. Names the user gives items of sources without it are kept in
+  Tributary. Set `SourceItem::editable_description` to the text the user
   edits, which `description` may show differently.
 
 A source can do less than its type, e.g. because of its settings, by
