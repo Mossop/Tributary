@@ -269,13 +269,12 @@ def gmail(id): {source: "gmail", id: id};
     due: date_at(-30)
   },
   {
-    id: "overridden",
+    id: "due-by-hand",
     kind: "task",
-    title: "Due date overridden",
-    url: "https://tasks.google.com/task/overridden",
+    title: "Due date set by hand",
+    url: "https://tasks.google.com/task/due-by-hand",
     modified: at(-12),
-    description: "The source says it's due in a week",
-    due: date_at(24 * 7)
+    description: "Its source doesn't give it one"
   },
   {
     id: "snoozed",

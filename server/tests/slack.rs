@@ -322,7 +322,7 @@ async fn lists_saved_messages() {
         ]
     );
 
-    // Their due dates are the dashboard's own.
+    // Their due dates are kept by the dashboard.
     let group = app
         .group(source["id"].as_str().unwrap(), "C1/1795694701.000100")
         .await;
@@ -334,7 +334,10 @@ async fn lists_saved_messages() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-12-12"));
+    let items = app.items("default").await;
+    let item = items.as_array().unwrap().iter();
+    let mut item = item.filter(|item| item["id"] == "C1/1795694701.000100");
+    assert_eq!(item.next().unwrap()["due"], "2026-12-12");
 }
 
 /// The search's copy of to-do 1's message.
@@ -568,7 +571,8 @@ async fn completes_and_reschedules_to_dos() {
     .await;
     call(
         UPDATE_TODO,
-        json!({ "todo_id": "T1", "date_due": "2026-12-12 09:00:00" }),
+        // At the time it's due already.
+        json!({ "todo_id": "T1", "date_due": "2026-12-12 18:45:48" }),
     )
     .respond_with(tool_text("## To-do updated"))
     .expect(1)
@@ -579,14 +583,27 @@ async fn completes_and_reschedules_to_dos() {
         .expect(1)
         .mount(&gateway)
         .await;
+    // It wasn't due, so it has no time to keep.
+    call(
+        UPDATE_TODO,
+        json!({ "todo_id": "T3", "date_due": "2026-12-13 09:00:00" }),
+    )
+    .respond_with(tool_text("## To-do updated"))
+    .expect(1)
+    .mount(&gateway)
+    .await;
 
     let (_, account) = add_account(&app, &gateway, TOKEN).await;
     let source = add_source(&app, &account, "todos").await;
     let source = source["id"].as_str().unwrap();
     app.refresh("default").await;
 
-    let group = app.group(source, "T1").await;
-    for due in [json!("2026-12-12"), Value::Null] {
+    for (todo, due) in [
+        ("T1", json!("2026-12-12")),
+        ("T1", Value::Null),
+        ("T3", json!("2026-12-13")),
+    ] {
+        let group = app.group(source, todo).await;
         let (status, body) = app
             .request(
                 Method::PUT,
@@ -596,8 +613,6 @@ async fn completes_and_reschedules_to_dos() {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
-    // Changed in Slack, not overridden.
-    assert_eq!(app.due_override(group).await, None);
 
     let (status, body) = app
         .request(
@@ -607,6 +622,91 @@ async fn completes_and_reschedules_to_dos() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+#[tokio::test]
+async fn to_dos_keep_their_times_before_the_first_fetch() {
+    let gateway = MockServer::start().await;
+    let app = start().await;
+    mock_gateway(&gateway).await;
+    mock_todos(&gateway).await;
+    let (_, account) = add_account(&app, &gateway, TOKEN).await;
+    let source = add_source(&app, &account, "todos").await;
+    let source = source["id"].as_str().unwrap();
+    app.refresh("default").await;
+    let (first, third) = (app.group(source, "T1").await, app.group(source, "T3").await);
+
+    // After a restart, no fetch gets as far as the to-dos.
+    let refuse = || ResponseTemplate::new(403).set_body_string("Blocked by policy");
+    let mock = async || {
+        gateway.reset().await;
+        mock_gateway(&gateway).await;
+        call(SEARCH, json!({}))
+            .respond_with(refuse())
+            .with_priority(1)
+            .mount(&gateway)
+            .await;
+        call(UPDATE_TODO, json!({}))
+            .respond_with(tool_text("## To-do updated"))
+            .mount(&gateway)
+            .await;
+    };
+    // The to-dos' listings and changes the gateway was asked for.
+    let calls = async || {
+        let requests = gateway.received_requests().await.unwrap();
+        let calls = requests
+            .iter()
+            .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+            .map(|body| body["params"].clone());
+        let (listed, changed): (Vec<Value>, Vec<Value>) = calls
+            .filter(|call| call["name"] == LIST_TODOS || call["name"] == UPDATE_TODO)
+            .partition(|call| call["name"] == LIST_TODOS);
+        let changed: Vec<Value> = changed
+            .iter()
+            .map(|call| call["arguments"]["date_due"].clone())
+            .collect();
+        (listed.len(), changed)
+    };
+    let set_due = async |app: &TestApp, group: i64| {
+        app.request(
+            Method::PUT,
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-12-14" })),
+        )
+        .await
+    };
+    mock().await;
+    call(LIST_TODOS, json!({}))
+        .respond_with(refuse())
+        .mount(&gateway)
+        .await;
+    let app = app.restart("").await;
+
+    // Without its time, it isn't changed.
+    let (status, body) = set_due(&app, first).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("Blocked by policy"), "{error}");
+    assert_eq!(calls().await, (1, vec![]));
+
+    mock().await;
+    mock_todos(&gateway).await;
+    let (status, body) = set_due(&app, first).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (listed, changed) = calls().await;
+    assert!(listed > 0);
+    assert_eq!(changed, ["2026-12-14 18:45:48"]);
+
+    // One that has no time is known not to.
+    let (status, body) = set_due(&app, third).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(
+        calls().await,
+        (
+            listed,
+            vec![json!("2026-12-14 18:45:48"), json!("2026-12-14 09:00:00")]
+        )
+    );
 }
 
 #[tokio::test]

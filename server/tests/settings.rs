@@ -706,7 +706,7 @@ async fn default_due_dates_count_from_dates_in_the_servers_time_zone() {
 }
 
 #[tokio::test]
-async fn overrides_beat_default_due_dates() {
+async fn the_users_due_dates_beat_default_ones() {
     let app = start().await;
     add_due_source(
         &app,
@@ -733,10 +733,10 @@ async fn overrides_beat_default_due_dates() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let groups = app.get("/api/contexts/default/items").await;
-    // The item keeps its default, but the group is due on the user's date.
-    assert_eq!(groups[0]["items"][0]["due"], "2026-01-08");
+    assert_eq!(groups[0]["items"][0]["due"], "2026-02-01");
+    assert_eq!(groups[0]["items"][0]["due_is_default"], false);
     assert_eq!(groups[0]["due"], "2026-02-01");
-    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-02-01"));
+    assert_eq!(groups[0]["due_is_default"], false);
 }
 
 #[tokio::test]

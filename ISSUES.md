@@ -119,7 +119,7 @@ shows its error.
 Every reference an item has is both a link to show and a key to group by,
 including plain web links, Slack channels and Drive files. Two unrelated
 items that mention the same channel or planning doc become one row sharing
-a snooze and dates, and it chains through popular references into large
+a snooze, and it chains through popular references into large
 groups. "Remove from group" only undoes links made by hand.
 
 Left as is. Grouping only on references that identify a piece of work, or
@@ -130,7 +130,7 @@ down.
 
 A stack is every revision Phabricator links together, closed ones included
 (`phabricator/mod.rs`), so separate branches of work on top of a patch that
-landed or was abandoned long ago are one row, sharing a snooze and dates.
+landed or was abandoned long ago are one row, sharing a snooze.
 
 Left as is, by the owner's decision: Phabricator's answer doesn't say which
 revisions are closed, so telling would need another search at each fetch,
@@ -141,7 +141,7 @@ and a stack could split in two when a patch in the middle is closed.
 Regrouping deletes a group left with no items and a hand-made link with a
 missing end, so an item that drops out of one successful fetch (a search
 index lagging, Gmail's 100 conversation window shifting) comes back without
-its snooze, title, date overrides and manual grouping.
+its snooze, title, manual grouping and any dates its source can't hold.
 
 Left as is: fetches that can't be read in full now fail rather than return
 a shorter list, which leaves this rare, and a grace period would add
@@ -226,6 +226,16 @@ it, and the hide is never dropped.
 Left as is: there's no evidence Google does that, and the user can unhide
 the event.
 
+### An old date from one source of an item hides another's newer one
+
+An item listed by several sources has the earliest of the dates they give it
+(`db::list_groups`), whichever contexts they're in. If its date is moved
+later or removed in the service, the old one shows until all of those
+sources have been fetched, so for as long as one keeps failing.
+
+Left as is: it needs two sources listing the same item with a date, and
+waiting for them all is what makes contexts agree.
+
 ## Parts of fixed issues that were turned down
 
 These came up beside something that was fixed; the rest was a choice not to
@@ -237,7 +247,7 @@ go further.
 - **Summaries run items, then groups, then link labels.** On first turning
   summaries on with many items, labels for links in a meeting happening now
   come last. Only the cost of a pass was reduced.
-- **An item removed from a group by hand keeps its snooze and dates.** Only
+- **An item removed from a group by hand keeps its snooze.** Only
   the group's custom title isn't carried to the part that leaves; a clean
   slate on removal was turned down.
 - **The browser loads a linked site's favicon.** The request no longer says

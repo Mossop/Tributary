@@ -405,10 +405,13 @@ with all lists, each task's description starts with its list's name.
 - Tasks are due on their deadline and scheduled for their date. Setting or
   clearing a task's due date on the dashboard changes its deadline, and its
   scheduled date its date.
-- Tasks assigned from a Google Doc or Chat space are included too. They
-  can't have deadlines, so they're due on their date instead and aren't
-  scheduled (scheduling them on the dashboard is kept there), and they open
-  where they were assigned.
+- Tasks assigned from a Google Doc or Chat space are included too, and open
+  where they were assigned. Google doesn't let these have deadlines, nor
+  repeating tasks, so a due date you give one is kept on the dashboard.
+- A repeating task can be scheduled for another day, but Google doesn't let
+  it have no date, so clearing its scheduled date shows an error. Completing
+  it makes its next occurrence a new item, without a due date you gave the
+  last one.
 - Tasks have "Mark complete" and "Delete" quick actions.
 - Tasks can be created from the dashboard (the `+` button), into the
   source's list, or your default list when it shows every list, and renamed
@@ -658,9 +661,11 @@ A Slack account and what to show:
   whole message when there's more), links to it in Slack, and is dated by
   when it was sent.
 - **To-dos**: your pending and snoozed Slack to-dos, with their due dates.
-  Changing a to-do's due date on the dashboard changes it in Slack (due at
-  9am on that date in your Slack time zone), and "Mark complete" completes
-  it. A to-do for a message shows the message as saved messages do, and a
+  Changing a to-do's due date on the dashboard changes it in Slack (keeping
+  the time of day it's due, or at 9am in your Slack time zone if it had no
+  due date), and "Mark complete" completes
+  it. Slack has nowhere for a scheduled date, so that's kept on the
+  dashboard. A to-do for a message shows the message as saved messages do, and a
   reminder you created shows its title and links to your to-dos page if the
   account has a workspace ID; without one, reminders are left out.
   Salesforce tasks are left out. A to-do links to and is dated by the
@@ -746,8 +751,9 @@ costs Phabricator a request per item, made again only once the patch has
 changed, and makes GitHub's search slower, so it's only done when counting
 from it (Phabricator reads them anyway, for its review jobs and for when
 reviews' authors last acted). A due date you set on the dashboard
-replaces a default one as it does a source's (see
-[Dates](#dates)).
+replaces a default one, and clearing the due date leaves the item without
+one (see [Dates](#dates)). Default due dates are only shown on the
+dashboard, never written to the source.
 
 ## Using the dashboard
 
@@ -764,8 +770,7 @@ each on its own tab. A context can't be removed while some of its sources
 are in no other context (add them to another context or delete them
 first), nor when it's the only one: its Delete button is disabled, saying
 why. Removing a context takes it out of its other sources' contexts, and
-its groups' snoozes, dates and titles go with it, as its confirmation
-warns.
+its groups' snoozes and titles go with it, as its confirmation warns.
 
 A context whose sources have [notifications](#notifications) on has a bell
 button in its header, which [mutes](#muting-a-context) them.
@@ -800,6 +805,33 @@ a dashed outline until the item has that date. Each opens a menu of dates
 (tomorrow, the weekend, next week or a picked date, and today for the
 scheduled date) and a way to clear the date. Dragging a row by its handle onto the Today section's title
 schedules it for today, and onto the Everything else title for tomorrow.
+
+A date belongs to the item, so it's the same in every context the item is
+in. Setting or clearing one changes it in each of the item's sources, in any
+context, that can store it (Google Tasks, and Slack to-dos for due dates;
+see each for the exceptions). If none can, the dashboard keeps it, until no
+source lists the item any more. An item's date is its source's, if any
+source in any context gives it one of its own (the earliest, if several do),
+else the one you set, else for a due date the
+[default one](#default-due-dates) of its source in the context shown, unless
+you cleared it. If a source later gives an item a date of its own, that
+replaces the one you set.
+
+A [group](#groups) is due on the earliest of its items' due dates and
+scheduled for the earliest of their scheduled dates. Setting or clearing a
+group's date does so for each of its items. If one of the sources to be
+changed isn't running, nothing is changed. If a source refuses the change
+for some items, an error names them and says why; they keep the date they
+had, and the other items are changed.
+
+Upgrading from a version that kept dates for whole groups gives each item
+the date you had set for its group, or the earliest one where its groups in
+several contexts had different ones. If the dates of all of the group's items
+had changed in their sources since, only those now without a date get it. In
+Google Tasks, the date of a task assigned from a Doc or Chat space, which
+used to be its due date, becomes its scheduled date, replacing one you had
+given it. A scheduled date you had cleared on a group with a repeating task
+comes back, as it's still in Google.
 
 ### The agenda
 
@@ -931,39 +963,30 @@ emails or app pages aren't grouped.
 
 Items are only grouped with others in the same context. An item that
 several sources of a context list is one item, but one listed in two
-contexts is a separate row in each, with its own snooze, dates and title,
-so changing it in one context leaves the other alone. This holds for a
+contexts is a separate row in each, with its own snooze and title,
+so changing those in one context leaves the other alone. Its
+[dates](#dates) are the same in both. This holds for a
 source in several contexts too: its items are in each context's groups,
-with their own state in each. Adding a source to another context starts
-its items afresh there, with no snooze, dates or title (an item joining a
+snoozed and titled separately in each. Adding a source to another context
+starts its items afresh there, with no snooze or title (an item joining a
 snoozed group there unsnoozes it, as a new item does). Moving a source to
 another context (leaving one and joining another) moves its items into
-that context's groups, taking along the snooze, dates and title of the
+that context's groups, taking along the snooze and title of the
 groups they were in (the title only if none of the group stays behind);
 joining a group there, the group is only snoozed if both were (until the
-author replies only if both were), and takes the earlier of their dates. Taking a source out of one of its contexts
-while it stays in others drops its items' state in that context only.
+author replies only if both were). Taking a source out of one of its contexts
+while it stays in others drops its items' snoozes and titles in that context
+only.
 Upgrading splits a group whose
-items were in several contexts into one for each, each keeping its snooze,
-dates and title, and forgets items grouped by hand across contexts.
+items were in several contexts into one for each, each keeping its snooze
+and title, and forgets items grouped by hand across contexts.
 
-Snoozing, due dates and scheduled dates apply to the whole group. It's due
-on the earliest of its items' due dates and scheduled for the earliest of
-their scheduled dates. Setting or clearing a group's date changes it in the
-sources that can store it (Google Tasks, and Slack to-dos for due dates).
-If any of its items can't, the group gets your date instead, and the dates
-its items had then are ignored: it's due (or scheduled) on your date, or on
-the date of an item that is earlier and has joined the group or changed
-since. A source's default due date moving, or an item falling back to it,
-doesn't count as a change. After clearing a date, only items joining the group bring one back.
-If one of those sources isn't running, nothing is changed. If one refuses
-the change, you see its error, the sources that already took the date keep
-it and show it straight away, and the group doesn't get your date.
+Snoozing applies to the whole group, and setting or clearing a group's due
+or scheduled date to each of its items (see [Dates](#dates)).
 
 Items that are related but don't refer to each other can be grouped by
-hand, by dragging one row's handle onto another row; the group keeps a
-scheduled date you gave the row dropped on. The drawer's "Remove from
-group" button takes such an item out again.
+hand, by dragging one row's handle onto another row; each keeps its own
+dates. The drawer's "Remove from group" button takes such an item out again.
 
 A row can be renamed. An item on its own is edited in its source if the
 source can (Google Tasks: its title and notes, from an "Edit" button);
@@ -971,7 +994,7 @@ otherwise, and for groups, a "Rename" button keeps the title on the
 dashboard. Items in a group are edited in their source from the drawer.
 Items that leave a renamed group, because they no longer refer to the
 same thing or through "Remove from group", become a row of their own with
-the group's snooze and dates but not its title.
+the group's snooze and their own dates but not its title.
 
 ### Snoozing
 

@@ -755,14 +755,18 @@ export class Store extends EventTarget {
     await Promise.all([this.loadSources(), this.loadItems()]);
   }
 
-  private async mutate(action: Promise<void>) {
+  /** Waits for a change and loads the items again. If it fails nothing
+   * changed, so they aren't, unless `partial` says some of it may have been
+   * made. */
+  private async mutate(action: Promise<void>, partial = false) {
     this.clearError();
     try {
       await action;
     } catch (error) {
-      // Nothing changed.
       this.fail(error);
-      return;
+      if (!partial) {
+        return;
+      }
     }
     await this.loadItems();
   }
@@ -779,14 +783,17 @@ export class Store extends EventTarget {
     return this.mutate(api.unsnooze(group));
   }
 
+  /** Sets the due date ("YYYY-MM-DD") of a group's items, or with null
+   * removes it. When some fail the others are still changed. */
   setDue(group: Group, due: string | null) {
-    return this.mutate(api.setDue(group, due));
+    return this.mutate(api.setDue(group, due), true);
   }
 
-  /** Schedules a group for a date ("YYYY-MM-DD"), or with null
-   * removes its scheduled date. */
+  /** Schedules a group's items for a date ("YYYY-MM-DD"), or with null
+   * removes their scheduled dates. When some fail the others are still
+   * changed. */
   setScheduled(group: Group, scheduled: string | null) {
-    return this.mutate(api.setScheduled(group, scheduled));
+    return this.mutate(api.setScheduled(group, scheduled), true);
   }
 
   /** Gives a group a title, or with null clears it. `description` is for

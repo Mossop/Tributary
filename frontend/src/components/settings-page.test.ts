@@ -825,7 +825,7 @@ describe("settings-page", () => {
     button(card(page, "Work"), "Delete")!.click();
     let { waDialog } = await confirmDialog(page);
     expect(waDialog.textContent!.replace(/\s+/g, " ")).toContain(
-      "Delete the context “Work”? Its items' snoozes and due dates there will be lost.",
+      "Delete the context “Work”? Its items' snoozes and titles there will be lost.",
     );
   });
 

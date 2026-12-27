@@ -1109,6 +1109,28 @@ describe("Store", () => {
     expect(calls.map((c) => c.method)).toEqual(["PUT"]);
   });
 
+  it("shows the dates that changed when some fail", async () => {
+    routes();
+    await store.start(work);
+    for (let kind of ["due", "scheduled"]) {
+      let changed = [makeGroup({ [kind]: "2026-02-01" })];
+      routes({
+        [`PUT /api/groups/1/${kind}`]: new Response(
+          JSON.stringify({ error: "one item failed" }),
+          { status: 502 },
+        ),
+        "GET /api/contexts/work/items": changed,
+      });
+      if (kind == "due") {
+        await store.setDue(makeGroup(), "2026-02-01");
+      } else {
+        await store.setScheduled(makeGroup(), "2026-02-01");
+      }
+      expect(store.state.error).toBe("one item failed");
+      expect(store.state.items).toEqual(changed);
+    }
+  });
+
   describe("errors", () => {
     let failSnooze = {
       "PUT /api/groups/1/snooze": new Response(

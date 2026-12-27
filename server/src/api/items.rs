@@ -1,6 +1,7 @@
 //! Items, their groups' state, the agenda's events, jobs, notifications,
 //! refreshing and change events.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::Infallible;
 
 use axum::Json;
@@ -18,7 +19,6 @@ use super::{ApiError, ApiResult, AppState, find_context, find_source};
 use crate::agenda::{self, AgendaEvent, HiddenEvent, Hide};
 use crate::db::{self, Filter, Group};
 use crate::events::Event;
-use crate::groups;
 use crate::jobs::{self, Job, Snooze};
 use crate::notifications::{self, Notification};
 use crate::settings;
@@ -252,139 +252,154 @@ pub async fn unsnooze_group(
     Ok(state_changed(&ws, group))
 }
 
-/// The running source of each of a group's items, found before any is
-/// changed so that one that isn't running leaves them all as they were.
-fn running_sources(ws: &Workspace, items: &[(String, String)]) -> ApiResult<Vec<RunningSource>> {
-    items
-        .iter()
-        .map(|(source, _)| {
-            ws.running(source)
-                .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))
-        })
-        .collect()
+/// Which of an item's dates to change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DateKind {
+    Due,
+    Scheduled,
 }
 
-/// Refreshes the sources whose items' dates were changed, so the dashboard
-/// shows what they hold. When a later source refuses a change this still
-/// happens for the earlier ones, whose services keep the new date.
-async fn refresh_sources(ws: &Workspace, sources: &[String]) {
-    for source in sources {
-        if let Some(running) = ws.running(source) {
-            running.handle.refresh().await;
+/// Sets or, with none, removes a date of every item in a group. Every source
+/// of an item that can hold the date is changed, whichever contexts it's in, as
+/// they share the item's date; for an item none of whose sources can, the date
+/// is kept here (see [`db::set_user_due`]).
+///
+/// One item's failure doesn't stop the others being changed, but one that
+/// failed keeps the date it had, and the error names each. Nothing is changed
+/// if a source to be written to isn't running.
+async fn set_dates(
+    ws: &Workspace,
+    group: i64,
+    kind: DateKind,
+    date: Option<NaiveDate>,
+) -> ApiResult<StatusCode> {
+    let items = db::group_item_copies(&ws.pool, group).await?;
+    if items.is_empty() {
+        return Err(unknown_group(group));
+    }
+    let capability = match kind {
+        DateKind::Due => Capabilities::EDIT_DUE,
+        DateKind::Scheduled => Capabilities::EDIT_SCHEDULED,
+    };
+    let mut writes = Vec::new();
+    for item in &items {
+        let record = find_source(ws, &item.source_id).await?;
+        if ws.capabilities(&record).contains(capability) {
+            let running = ws
+                .running(&item.source_id)
+                .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
+            writes.push((item, running));
         }
     }
+
+    // Several sources can have copies of an item, so what became of it is
+    // told by its URL.
+    let mut held: HashSet<&str> = HashSet::new();
+    let mut failed: HashSet<&str> = HashSet::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut changed: BTreeMap<&str, &RunningSource> = BTreeMap::new();
+    for (item, running) in &writes {
+        let result = match kind {
+            DateKind::Due => running.source.set_due(&item.item_id, date).await,
+            DateKind::Scheduled => running.source.set_scheduled(&item.item_id, date).await,
+        };
+        match result {
+            Ok(true) => {
+                held.insert(&item.url);
+                changed.insert(&item.source_id, running);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                failed.insert(&item.url);
+                // Copies of an item can fail alike.
+                let error = format!("\"{}\": {error}", item.title);
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+    }
+
+    let urls: BTreeSet<&str> = items.iter().map(|item| item.url.as_str()).collect();
+    for url in urls {
+        let kept = if held.contains(url) {
+            None
+        } else if failed.contains(url) {
+            continue;
+        } else {
+            date
+        };
+        match kind {
+            // Noted as cleared even if its source took that, as the source's
+            // default would be given to it otherwise. Before the refreshes, as
+            // the request can be dropped during them.
+            DateKind::Due => db::set_user_due(&ws.pool, url, kept, date.is_none()).await?,
+            DateKind::Scheduled => db::set_user_scheduled(&ws.pool, url, kept).await?,
+        }
+    }
+    info!(
+        group,
+        ?kind,
+        ?date,
+        items = items.len(),
+        ?held,
+        ?failed,
+        "user set the group's date"
+    );
+
+    for running in changed.values() {
+        running.handle.refresh().await;
+    }
+    if kind == DateKind::Due && date.is_none() {
+        for url in &held {
+            db::confirm_due_cleared(&ws.pool, url).await?;
+        }
+    }
+    let status = state_changed(ws, group);
+    if errors.is_empty() {
+        return Ok(status);
+    }
+    let kind = match kind {
+        DateKind::Due => "due",
+        DateKind::Scheduled => "scheduled",
+    };
+    Err(ApiError::Upstream(format!(
+        "Couldn't change the {kind} date of {}",
+        errors.join("; ")
+    )))
 }
 
 #[derive(Deserialize)]
 pub struct DueBody {
-    /// The date, `YYYY-MM-DD`. Null removes the due date of the group's
-    /// items whose sources can.
+    /// The date, `YYYY-MM-DD`. Null removes the items' due dates.
     due: Option<NaiveDate>,
 }
 
-/// Sets a group's due date, or with none removes it. Items whose sources can
-/// edit due dates are changed themselves. If every item was, the group
-/// tracks its items' dates; otherwise it gets the date (or none) as an
-/// override, which every current item's own date is ignored for (see
-/// [`db::set_due_override`]). If a source fails to change its item, those
-/// already changed keep the date and the override is left as it was.
+/// Sets the due date of a group's items, or with none removes it, default
+/// ones included (see [`set_dates`]).
 pub async fn set_due(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
     Json(body): Json<DueBody>,
 ) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    let mut editable = Vec::new();
-    let mut others = false;
-    for (source, item) in db::group_items(&ws.pool, group).await? {
-        let record = find_source(&ws, &source).await?;
-        let edits_due = ws.capabilities(&record).contains(Capabilities::EDIT_DUE);
-        if edits_due {
-            editable.push((source, item));
-        } else {
-            others = true;
-        }
-    }
-    let running = running_sources(&ws, &editable)?;
-    let mut refresh = Vec::new();
-    for ((source, item), running) in editable.iter().zip(running) {
-        if let Err(error) = running.source.set_due(item, body.due).await {
-            refresh_sources(&ws, &refresh).await;
-            return Err(ApiError::Upstream(error.to_string()));
-        }
-        if !refresh.contains(source) {
-            refresh.push(source.clone());
-        }
-    }
-    // When every item stored it the group tracks them; otherwise it gets the
-    // date (or none) and every item is marked overridden.
-    let due_override = others.then(|| body.due.unwrap_or(groups::NO_DATE));
-    // The override is `None` when every item stored the date, and
-    // `NO_DATE` (1970) when the user cleared it and some couldn't.
-    info!(group, due = ?body.due, stored_by = ?editable, kept = ?due_override,
-        "user set the group's due date");
-    let written = db::set_due_override(&ws.pool, group, due_override).await?;
-    refresh_sources(&ws, &refresh).await;
-    found(written, group)?;
-    Ok(state_changed(&ws, group))
+    set_dates(&ws, group, DateKind::Due, body.due).await
 }
 
 #[derive(Deserialize)]
 pub struct ScheduledBody {
-    /// The date to schedule the group for, `YYYY-MM-DD`. Null removes the
-    /// scheduled date of the group's items whose sources can.
+    /// The date to schedule the group's items for, `YYYY-MM-DD`. Null removes
+    /// their scheduled dates.
     scheduled: Option<NaiveDate>,
 }
 
-/// Sets the day a group is scheduled for, or with none removes it, as
-/// [`set_due`] does its due date. Items count as changed only if their
-/// source could store it ([`crate::sources::Source::set_scheduled`]).
+/// Sets the day a group's items are scheduled for, or with none removes it
+/// (see [`set_dates`]).
 pub async fn set_scheduled(
     State(ws): State<AppState>,
     Path(group): Path<i64>,
     Json(body): Json<ScheduledBody>,
 ) -> ApiResult<StatusCode> {
-    find_group(&ws, group).await?;
-    let mut editable = Vec::new();
-    let mut others = false;
-    for (source, item) in db::group_items(&ws.pool, group).await? {
-        let record = find_source(&ws, &source).await?;
-        let edits_scheduled = ws
-            .capabilities(&record)
-            .contains(Capabilities::EDIT_SCHEDULED);
-        if edits_scheduled {
-            editable.push((source, item));
-        } else {
-            others = true;
-        }
-    }
-    let running = running_sources(&ws, &editable)?;
-    let mut refresh = Vec::new();
-    for ((source, item), running) in editable.iter().zip(running) {
-        let stored = match running.source.set_scheduled(item, body.scheduled).await {
-            Ok(stored) => stored,
-            Err(error) => {
-                refresh_sources(&ws, &refresh).await;
-                return Err(ApiError::Upstream(error.to_string()));
-            }
-        };
-        if stored {
-            if !refresh.contains(source) {
-                refresh.push(source.clone());
-            }
-        } else {
-            others = true;
-        }
-    }
-    // When every item stored it the group tracks them; otherwise it gets the
-    // date (or none) and every item is marked overridden.
-    let scheduled_override = others.then(|| body.scheduled.unwrap_or(groups::NO_DATE));
-    info!(group, scheduled = ?body.scheduled, asked = ?editable, kept = ?scheduled_override,
-        "user set the group's scheduled date");
-    let written = db::set_scheduled_override(&ws.pool, group, scheduled_override).await?;
-    refresh_sources(&ws, &refresh).await;
-    found(written, group)?;
-    Ok(state_changed(&ws, group))
+    set_dates(&ws, group, DateKind::Scheduled, body.scheduled).await
 }
 
 #[derive(Deserialize)]
@@ -408,16 +423,20 @@ pub async fn set_title(
     if title.is_empty() {
         return Err(ApiError::BadRequest("a title is required".to_string()));
     }
-    if let [(source, item)] = db::group_items(&ws.pool, group).await?.as_slice() {
-        let record = find_source(&ws, source).await?;
+    if let [item] = db::group_items(&ws.pool, group).await?.as_slice() {
+        let record = find_source(&ws, &item.source_id).await?;
         let renames = ws.capabilities(&record).contains(Capabilities::RENAME);
         if renames {
             let running = ws
-                .running(source)
+                .running(&item.source_id)
                 .ok_or_else(|| ApiError::Conflict("the source isn't running".to_string()))?;
             running
                 .source
-                .rename(item, title, body.description.as_deref().map(str::trim))
+                .rename(
+                    &item.item_id,
+                    title,
+                    body.description.as_deref().map(str::trim),
+                )
                 .await
                 .map_err(|error| ApiError::Upstream(error.to_string()))?;
             // A title of the group's own would hide the new one. The item

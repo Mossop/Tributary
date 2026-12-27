@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context as _, anyhow};
+use anyhow::{Context as _, anyhow, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
+use reqwest::{Response, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -116,8 +117,7 @@ struct Task {
     notes: Option<String>,
     #[serde(default)]
     status: Option<String>,
-    /// Tasks' `due` is only the day they're scheduled for, except for
-    /// assigned tasks, which can't have deadlines, so they're due then.
+    /// The day it's scheduled for; it's due on its `deadline`.
     #[serde(default)]
     due: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -130,6 +130,21 @@ struct Task {
     /// Present on tasks assigned from a Doc or a Chat space.
     #[serde(rename = "assignmentInfo", default)]
     assignment_info: Option<AssignmentInfo>,
+}
+
+/// What's needed of the task changing its `due` returns.
+#[derive(Deserialize)]
+struct ScheduledTask {
+    #[serde(default)]
+    due: Option<DateTime<Utc>>,
+}
+
+/// An error Google answered a request with.
+#[derive(Debug, thiserror::Error)]
+#[error("Google Tasks returned {status}: {message}")]
+struct Refused {
+    status: StatusCode,
+    message: String,
 }
 
 /// What's needed of the task creating one returns.
@@ -208,16 +223,9 @@ impl Task {
         let url = self
             .web_view_link
             .unwrap_or_else(|| format!("{TASKS_URL}#{}", self.id));
-        let (date, scheduled) = match &self.assignment_info {
-            // Assigned tasks can't have deadlines, so they're due on their
-            // due date, and aren't scheduled.
-            Some(_) => (self.due.map(|due| due.date_naive()), None),
-            None => (
-                self.deadline
-                    .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day)),
-                self.due.map(|due| due.date_naive()),
-            ),
-        };
+        let due = self
+            .deadline
+            .and_then(|d| NaiveDate::from_ymd_opt(d.date.year, d.date.month, d.date.day));
         // Assigned tasks open where they were assigned.
         let link = self
             .assignment_info
@@ -235,8 +243,8 @@ impl Task {
             // The Tasks API doesn't say when tasks were created.
             created: None,
             description: description.map(Into::into),
-            due: date,
-            scheduled,
+            due,
+            scheduled: self.due.map(|due| due.date_naive()),
             actions: vec![
                 QuickAction {
                     id: COMPLETE.to_string(),
@@ -391,8 +399,9 @@ impl TasksClient {
             .context("unexpected response from Google Tasks")
     }
 
-    /// Changes the fields of a task given in `patch`.
-    async fn patch(&self, list: &str, task: &str, patch: Value) -> anyhow::Result<()> {
+    /// Changes the fields of a task given in `patch`, returning the response,
+    /// whose body is the task as it is then.
+    async fn patch(&self, list: &str, task: &str, patch: Value) -> anyhow::Result<Response> {
         let response = self
             .accounts
             .send_google(&self.account, || {
@@ -412,10 +421,11 @@ impl TasksClient {
             let message = body["error"]["message"].as_str().unwrap_or_default();
             return Err(anyhow!("Google Tasks returned {status}: {message}"));
         }
-        Ok(())
+        Ok(response)
     }
 
-    /// Replaces a task with `body`, the whole task.
+    /// Replaces a task with `body`, the whole task. The error is a [`Refused`]
+    /// if Google answered with one.
     async fn update(&self, list: &str, task: &str, body: &Value) -> anyhow::Result<()> {
         let response = self
             .accounts
@@ -434,7 +444,8 @@ impl TasksClient {
         if !status.is_success() {
             let body: Value = response.json().await.unwrap_or_default();
             let message = body["error"]["message"].as_str().unwrap_or_default();
-            return Err(anyhow!("Google Tasks returned {status}: {message}"));
+            let message = message.to_string();
+            return Err(Refused { status, message }.into());
         }
         Ok(())
     }
@@ -572,53 +583,68 @@ impl GoogleTasksSource {
         let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
-        self.client.patch(list, task, patch).await
+        self.client.patch(list, task, patch).await?;
+        Ok(())
     }
 
-    /// Sets or, with `None`, removes the deadline of the task `item_id`, or
-    /// its due date if it was assigned from a Doc or a Chat space, as those
-    /// can't have deadlines.
-    async fn set_date(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<()> {
+    /// Sets or, with `None`, removes the deadline of the task `item_id`.
+    /// Returns false, changing nothing, if it can't have one, as tasks
+    /// assigned from a Doc or a Chat space can't, nor repeating ones.
+    async fn set_deadline(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<bool> {
         let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
         let client = &self.client;
         let mut body = client.task(list, task).await?;
         if body.get("assignmentInfo").is_some() {
-            let due = date.map(due_field);
-            return client
-                .patch(list, task, serde_json::json!({ "due": due }))
-                .await;
+            return Ok(false);
         }
+        let had_one = body["deadline"].get("date").is_some();
         // Google only documents removing a deadline for `tasks.update`, by
         // sending an empty one, so the whole task is sent back.
         body["deadline"] = date
             .map(deadline_field)
             .unwrap_or_else(|| serde_json::json!({}));
-        client.update(list, task, &body).await
+        match client.update(list, task, &body).await {
+            Ok(()) => Ok(true),
+            // Nothing in a task says it repeats, but only the deadline
+            // differs from what Google gave, so that's what it refused. The
+            // task has none in Google, so there's none to be out of date.
+            Err(error)
+                if !had_one
+                    && error
+                        .downcast_ref::<Refused>()
+                        .is_some_and(|refused| refused.status == StatusCode::BAD_REQUEST) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Sets or, with `None`, removes the day the task `item_id` is scheduled
-    /// for, its due date. Returns false, changing nothing, if it was assigned
-    /// from a Doc or a Chat space, as its due date is its deadline.
-    async fn schedule(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<bool> {
+    /// for, its `due`. Google answers that it did even when it didn't, as for
+    /// removing a repeating task's, so the task it returns is checked.
+    async fn schedule(&self, item_id: &str, date: Option<NaiveDate>) -> anyhow::Result<()> {
         let (list, task) = item_id
             .split_once('/')
             .ok_or_else(|| anyhow!("unknown task `{item_id}`"))?;
-        let client = &self.client;
-        if client
-            .task(list, task)
-            .await?
-            .get("assignmentInfo")
-            .is_some()
-        {
-            return Ok(false);
-        }
         let due = date.map(due_field);
-        client
+        let changed: ScheduledTask = self
+            .client
             .patch(list, task, serde_json::json!({ "due": due }))
-            .await?;
-        Ok(true)
+            .await?
+            .json()
+            .await
+            .context("unexpected response from Google Tasks")?;
+        match (date, changed.due.map(|due| due.date_naive())) {
+            (date, now) if date == now => Ok(()),
+            (None, _) => bail!("Google Tasks doesn't let a repeating task have no date"),
+            (Some(date), Some(now)) => {
+                bail!("Google Tasks gave the task the date {now} rather than {date}")
+            }
+            (Some(date), None) => bail!("Google Tasks didn't give the task the date {date}"),
+        }
     }
 
     /// Creates a task in the source's list, or the default list when showing
@@ -685,8 +711,8 @@ impl Source for GoogleTasksSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
-        self.set_date(item_id, due)
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<bool, SourceError> {
+        self.set_deadline(item_id, due)
             .await
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
@@ -698,6 +724,7 @@ impl Source for GoogleTasksSource {
     ) -> Result<bool, SourceError> {
         self.schedule(item_id, scheduled)
             .await
+            .map(|()| true)
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
@@ -793,7 +820,6 @@ mod tests {
         let item = task(serde_json::json!({
             "id": "t1",
             "title": "Review this",
-            // Assigned tasks can't have deadlines, so they use their due date.
             "due": "2026-11-25T00:00:00.000Z",
             "updated": "2026-11-20T10:00:00.000Z",
             "webViewLink": "https://tasks.google.com/task/t1",
@@ -812,9 +838,9 @@ mod tests {
                  &continue=https%3A%2F%2Fdocs.google.com%2Fdocument%2Fd%2F1DocIdAbCdEfGhIjKlMnOpQr%2Fedit%3Fdisco%3Dc1"
             )
         );
-        assert_eq!(item.due.unwrap().to_string(), "2026-11-25");
-        // Which isn't the day it's scheduled for.
-        assert_eq!(item.scheduled, None);
+        // Like any task's, its date is the day it's scheduled for.
+        assert_eq!(item.due, None);
+        assert_eq!(item.scheduled.unwrap().to_string(), "2026-11-25");
         assert_eq!(
             item.context.as_deref(),
             Some("The user was assigned a task \"Review this\" in a document or chat space")

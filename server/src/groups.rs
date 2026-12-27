@@ -1,8 +1,7 @@
 //! Groups of items that share references, directly or through other items:
 //! a bug, the patches naming it and a task linking to one of them. They're
 //! mostly different views of the same thing, so they're shown together and
-//! the user's state (snooze, due and scheduled overrides) is kept for the
-//! group.
+//! the user's state (snooze, title) is kept for the group.
 //!
 //! Items are only grouped within a context, so a group and its state belong
 //! to one context, and an item listed in two contexts is in a group in each.
@@ -11,19 +10,12 @@
 //! [`regroup`] whenever the stored items change, keeping existing groups
 //! where they can.
 //!
-//! A group's due date is the earliest of the one the user gave it (its
-//! override, unless that's [`NO_DATE`]) and its members' that aren't marked
-//! overridden; likewise its scheduled date. Setting an override marks every
-//! member then in the group (see [`crate::db::set_due_override`]), so only
-//! members joining later, or whose dates change, count alongside it. A due
-//! date changing to the source's default isn't a change for this: a default
-//! counted from a time that moves moves on its own, and is only a fallback.
-//! Marks stay with members as they move between groups, and only exist while
-//! their group has that override.
+//! Due and scheduled dates belong to items, not groups: a group's are the
+//! earliest of its items' (see [`crate::db::list_groups`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{FromRow, SqliteConnection};
 use tracing::info;
@@ -31,11 +23,6 @@ use tracing::info;
 use crate::notifications::{self, Happened};
 use crate::sources::ItemKind;
 use crate::sources::references::Reference;
-
-/// The due or scheduled override of a group the user said has no due or
-/// scheduled date, even if its items have one.
-/// Stored as 1970-01-01.
-pub const NO_DATE: NaiveDate = NaiveDate::from_ymd_opt(1970, 1, 1).expect("a valid date");
 
 /// The user's state for a group.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -47,14 +34,6 @@ pub struct GroupState {
     /// dashboard is only told whether there is one.
     #[serde(rename = "snoozed_until_reply", serialize_with = "is_some")]
     pub snoozed_reply: Option<DateTime<Utc>>,
-    /// The due date the user gave the group, or [`NO_DATE`] for none.
-    /// Not sent to the dashboard, which is sent the group's due date.
-    #[serde(skip_serializing)]
-    pub due_override: Option<NaiveDate>,
-    /// The date the user scheduled the group for, or [`NO_DATE`] for none.
-    /// Not sent to the dashboard, which is sent the group's scheduled date.
-    #[serde(skip_serializing)]
-    pub scheduled_override: Option<NaiveDate>,
     /// The title the user gave the group, shown instead of its lead's.
     pub title: Option<String>,
 }
@@ -81,12 +60,11 @@ impl GroupState {
     }
 
     /// The state of a group made by merging groups with `states`: the
-    /// earliest due and scheduled overrides (no date only if none gave one),
-    /// and the earliest end of a snooze, so it's only snoozed if all of them
-    /// were. A snooze until a reply ends after forever, and the merged group
-    /// is only snoozed until a reply if all of them were, from the latest
-    /// time. It keeps the first title, though [`regroup`] only gives a new
-    /// group the title of stored groups that no group of items kept.
+    /// earliest end of a snooze, so it's only snoozed if all of them were. A
+    /// snooze until a reply ends after forever, and the merged group is only
+    /// snoozed until a reply if all of them were, from the latest time. It
+    /// keeps the first title, though [`regroup`] only gives a new group the
+    /// title of stored groups that no group of items kept.
     fn merge(states: &[&GroupState], now: DateTime<Utc>) -> GroupState {
         let snoozed = !states.is_empty() && states.iter().all(|s| s.is_snoozed(now));
         let snoozed_reply = if snoozed && states.iter().all(|s| s.snoozed_reply.is_some()) {
@@ -101,19 +79,10 @@ impl GroupState {
         } else {
             None
         };
-        let earliest = |field: fn(&GroupState) -> Option<NaiveDate>| {
-            let overrides = || states.iter().filter_map(|s| field(s));
-            overrides()
-                .filter(|&date| date != NO_DATE)
-                .min()
-                .or_else(|| overrides().next())
-        };
         GroupState {
             snoozed_until,
             snoozed_forever: snoozed && snoozed_until.is_none() && snoozed_reply.is_none(),
             snoozed_reply,
-            due_override: earliest(|s| s.due_override),
-            scheduled_override: earliest(|s| s.scheduled_override),
             title: states.iter().find_map(|s| s.title.clone()),
         }
     }
@@ -233,8 +202,6 @@ struct StateRow {
     snoozed_until: Option<i64>,
     snoozed_forever: bool,
     snoozed_reply: Option<i64>,
-    due_override: Option<NaiveDate>,
-    scheduled_override: Option<NaiveDate>,
     title: Option<String>,
 }
 
@@ -245,8 +212,6 @@ impl From<StateRow> for GroupState {
             snoozed_until: row.snoozed_until.map(time),
             snoozed_forever: row.snoozed_forever,
             snoozed_reply: row.snoozed_reply.map(time),
-            due_override: row.due_override,
-            scheduled_override: row.scheduled_override,
             title: row.title,
         }
     }
@@ -257,7 +222,8 @@ impl From<StateRow> for GroupState {
 /// can (see `assign`). Items are identified by URL, so the copies several
 /// sources of a context yield are one item, while copies in two contexts
 /// are two, in groups of their own. Groups left with no items are deleted
-/// along with their state.
+/// along with their state, and so are the user's dates for items that are
+/// no longer stored.
 ///
 /// An item that has left one context for another (its source moved) takes
 /// along the state of the group it was in, as if that group had merged into
@@ -360,30 +326,26 @@ pub async fn regroup(
     // Items are sorted by context, so each context's groups are together.
     let groups: Vec<Vec<usize>> = connect(&keys);
 
-    // Members' marks go with them to their new groups.
-    let rows: Vec<(String, String, i64, bool, bool)> = sqlx::query_as(
-        "SELECT context_id, url, group_id, due_overridden, scheduled_overridden
-         FROM group_members
-         ORDER BY context_id, url",
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT context_id, url, group_id FROM group_members ORDER BY context_id, url",
     )
     .fetch_all(&mut *conn)
     .await?;
     // Which context each stored group is in.
     let contexts: HashMap<i64, &str> = rows
         .iter()
-        .map(|(context, _, id, _, _)| (*id, context.as_str()))
+        .map(|(context, _, id)| (*id, context.as_str()))
         .collect();
-    let mut members: HashMap<(&str, &str), (i64, bool, bool)> = HashMap::new();
+    let mut members: HashMap<(&str, &str), i64> = HashMap::new();
     // Members of items no longer in their context, by URL, which an item
-    // newly in another context takes the group and marks of. If it left
-    // several, the first context by id wins.
-    let mut left: HashMap<&str, (i64, bool, bool)> = HashMap::new();
-    for (context, url, id, due, scheduled) in &rows {
-        let member = (*id, *due, *scheduled);
+    // newly in another context takes the group of. If it left several, the
+    // first context by id wins.
+    let mut left: HashMap<&str, i64> = HashMap::new();
+    for (context, url, id) in &rows {
         if indexes.contains_key(&(context.as_str(), url.as_str())) {
-            members.insert((context, url), member);
+            members.insert((context, url), *id);
         } else {
-            left.entry(url).or_insert(member);
+            left.entry(url).or_insert(*id);
         }
     }
     let member = |(context, url): (&str, &str)| {
@@ -393,9 +355,7 @@ pub async fn regroup(
             .copied()
     };
     let states: HashMap<i64, GroupState> = sqlx::query_as::<_, StateRow>(
-        "SELECT id, snoozed_until, snoozed_forever, snoozed_reply, due_override,
-                scheduled_override, title
-         FROM groups",
+        "SELECT id, snoozed_until, snoozed_forever, snoozed_reply, title FROM groups",
     )
     .fetch_all(&mut *conn)
     .await?
@@ -414,7 +374,7 @@ pub async fn regroup(
         let previous: HashMap<String, i64> = context_groups
             .iter()
             .flatten()
-            .filter_map(|&index| Some((items[index].1.to_string(), member(items[index])?.0)))
+            .filter_map(|&index| Some((items[index].1.to_string(), member(items[index])?)))
             .collect();
         for (group, assignment) in context_groups.iter().zip(assign(&urls, &previous)) {
             let assignment = match assignment {
@@ -436,7 +396,7 @@ pub async fn regroup(
         })
         .collect();
 
-    let mut assigned: Vec<(&str, &str, i64, bool, bool)> = Vec::new();
+    let mut assigned: Vec<(&str, &str, i64)> = Vec::new();
     for (context, group, assignment) in assignments {
         // A new item joining items that were already there wakes their group.
         let new_item = group
@@ -506,24 +466,15 @@ pub async fn regroup(
                         "author's reply wakes the group made from snoozed groups");
                     state.wake();
                 }
-                let item = items[group[0]].1;
-                if state.due_override.is_some() || state.scheduled_override.is_some() {
-                    info!(from = ?from, item, due_override = ?state.due_override,
-                        scheduled_override = ?state.scheduled_override,
-                        "new group takes dates from the groups its items were in");
-                }
                 let ms = |time: Option<DateTime<Utc>>| time.map(|t| t.timestamp_millis());
                 let id: i64 = sqlx::query_scalar(
                     "INSERT INTO groups
-                         (snoozed_until, snoozed_forever, snoozed_reply, due_override,
-                          scheduled_override, title)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
+                         (snoozed_until, snoozed_forever, snoozed_reply, title)
+                     VALUES (?1, ?2, ?3, ?4) RETURNING id",
                 )
                 .bind(ms(state.snoozed_until))
                 .bind(state.snoozed_forever)
                 .bind(ms(state.snoozed_reply))
-                .bind(state.due_override)
-                .bind(state.scheduled_override)
                 .bind(state.title)
                 .fetch_one(&mut *conn)
                 .await?;
@@ -545,20 +496,15 @@ pub async fn regroup(
             };
             notifications::log(conn, happened, now).await?;
         }
-        assigned.extend(group.iter().map(|&index| {
-            let (_, due, scheduled) = member(items[index]).unwrap_or_default();
-            (context, items[index].1, id, due, scheduled)
-        }));
+        assigned.extend(group.iter().map(|&index| (context, items[index].1, id)));
     }
 
     sqlx::query("DELETE FROM group_members")
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "INSERT INTO group_members
-             (context_id, url, group_id, due_overridden, scheduled_overridden)
-         SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4
-         FROM json_each(?1)",
+        "INSERT INTO group_members (context_id, url, group_id)
+         SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?1)",
     )
     .bind(serde_json::to_string(&assigned).expect("members serialize"))
     .execute(&mut *conn)
@@ -566,23 +512,10 @@ pub async fn regroup(
     sqlx::query("DELETE FROM groups WHERE id NOT IN (SELECT group_id FROM group_members)")
         .execute(&mut *conn)
         .await?;
-    clear_unused_marks(conn).await
-}
-
-/// Clears the marks of members of groups without an override for that date,
-/// which they only have while there is one.
-async fn clear_unused_marks(conn: &mut SqliteConnection) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE group_members SET due_overridden = 0
-         WHERE due_overridden
-           AND group_id IN (SELECT id FROM groups WHERE due_override IS NULL)",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "UPDATE group_members SET scheduled_overridden = 0
-         WHERE scheduled_overridden
-           AND group_id IN (SELECT id FROM groups WHERE scheduled_override IS NULL)",
+        "DELETE FROM item_dates
+         WHERE url NOT IN (SELECT url FROM items)
+            OR (due IS NULL AND NOT due_cleared AND scheduled IS NULL)",
     )
     .execute(&mut *conn)
     .await?;
@@ -591,25 +524,23 @@ async fn clear_unused_marks(conn: &mut SqliteConnection) -> sqlx::Result<()> {
 
 /// Groups `other`'s items with `group`'s by hand, linking every item of one
 /// to every item of the other, then regroups. The merged group is new, with
-/// their state combined, except that it's scheduled as `group` was: an item
-/// dragged onto another joins it where it is, today or not. It keeps
-/// `group`'s title if it has one. Groups in different contexts can't be
-/// joined (see [`context`]): nothing is linked.
+/// their state combined, except that it keeps `group`'s title if it has one.
+/// Groups in different contexts can't be joined (see [`context`]): nothing is
+/// linked.
 pub async fn join(
     conn: &mut SqliteConnection,
     group: i64,
     other: i64,
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
-    let (context, url, scheduled, title): (String, String, Option<NaiveDate>, Option<String>) =
-        sqlx::query_as(
-            "SELECT m.context_id, m.url, g.scheduled_override, g.title
-             FROM group_members m JOIN groups g ON g.id = m.group_id
-             WHERE m.group_id = ?1 LIMIT 1",
-        )
-        .bind(group)
-        .fetch_one(&mut *conn)
-        .await?;
+    let (context, url, title): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT m.context_id, m.url, g.title
+         FROM group_members m JOIN groups g ON g.id = m.group_id
+         WHERE m.group_id = ?1 LIMIT 1",
+    )
+    .bind(group)
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO manual_links (context_id, a, b)
          SELECT x.context_id, MIN(x.url, y.url), MAX(x.url, y.url)
@@ -622,16 +553,15 @@ pub async fn join(
     .await?;
     regroup(conn, false, now).await?;
     sqlx::query(
-        "UPDATE groups SET scheduled_override = ?3, title = COALESCE(?4, title)
+        "UPDATE groups SET title = COALESCE(?3, title)
          WHERE id = (SELECT group_id FROM group_members WHERE context_id = ?1 AND url = ?2)",
     )
     .bind(context)
     .bind(url)
-    .bind(scheduled)
     .bind(title)
     .execute(&mut *conn)
     .await?;
-    clear_unused_marks(conn).await
+    Ok(())
 }
 
 /// The context a group is in, or None if there is no such group or it has
@@ -667,10 +597,6 @@ mod tests {
 
     fn time(day: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap()
-    }
-
-    fn date(day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 1, day).unwrap()
     }
 
     fn keys(items: &[&[&str]]) -> Vec<Vec<String>> {
@@ -745,44 +671,31 @@ mod tests {
     #[test]
     fn merges_state() {
         let now = time(10);
-        let state =
-            |until: Option<u32>, forever, due: Option<u32>, scheduled: Option<u32>| GroupState {
-                snoozed_until: until.map(time),
-                snoozed_forever: forever,
-                snoozed_reply: None,
-                due_override: due.map(date),
-                scheduled_override: scheduled.map(date),
-                title: None,
-            };
+        let state = |until: Option<u32>, forever| GroupState {
+            snoozed_until: until.map(time),
+            snoozed_forever: forever,
+            ..GroupState::default()
+        };
         let merged = GroupState::merge(
             &[
-                &state(Some(20), false, Some(15), None),
-                &state(Some(12), false, None, Some(11)),
-                &state(None, true, Some(13), Some(14)),
+                &state(Some(20), false),
+                &state(Some(12), false),
+                &state(None, true),
             ],
             now,
         );
-        assert_eq!(merged, state(Some(12), false, Some(13), Some(11)));
+        assert_eq!(merged, state(Some(12), false));
 
         // Not snoozed (or no longer) is the earliest end of a snooze.
-        for other in [
-            state(None, false, None, None),
-            state(Some(5), false, None, None),
-        ] {
+        for other in [state(None, false), state(Some(5), false)] {
             assert_eq!(
-                GroupState::merge(&[&state(None, true, None, None), &other], now),
+                GroupState::merge(&[&state(None, true), &other], now),
                 GroupState::default()
             );
         }
         assert_eq!(
-            GroupState::merge(
-                &[
-                    &state(None, true, None, None),
-                    &state(None, true, None, None)
-                ],
-                now
-            ),
-            state(None, true, None, None)
+            GroupState::merge(&[&state(None, true), &state(None, true)], now),
+            state(None, true)
         );
         assert_eq!(GroupState::merge(&[], now), GroupState::default());
 
@@ -794,52 +707,19 @@ mod tests {
         assert_eq!(GroupState::merge(&[&reply(3), &reply(2)], now), reply(3));
         // Otherwise it counts as forever.
         assert_eq!(
-            GroupState::merge(&[&reply(3), &state(Some(12), false, None, None)], now),
-            state(Some(12), false, None, None)
+            GroupState::merge(&[&reply(3), &state(Some(12), false)], now),
+            state(Some(12), false)
         );
         assert_eq!(
-            GroupState::merge(&[&reply(3), &state(None, true, None, None)], now),
-            state(None, true, None, None)
+            GroupState::merge(&[&reply(3), &state(None, true)], now),
+            state(None, true)
         );
-        for other in [
-            state(None, false, None, None),
-            state(Some(5), false, None, None),
-        ] {
+        for other in [state(None, false), state(Some(5), false)] {
             assert_eq!(
                 GroupState::merge(&[&reply(3), &other], now),
                 GroupState::default()
             );
         }
-
-        // No due date only wins over no override.
-        let due = |due_override| GroupState {
-            due_override,
-            ..GroupState::default()
-        };
-        assert_eq!(
-            GroupState::merge(&[&due(Some(NO_DATE)), &due(Some(date(15)))], now),
-            due(Some(date(15)))
-        );
-        assert_eq!(
-            GroupState::merge(&[&due(None), &due(Some(NO_DATE))], now),
-            due(Some(NO_DATE))
-        );
-        // Likewise no scheduled date.
-        let scheduled = |scheduled_override| GroupState {
-            scheduled_override,
-            ..GroupState::default()
-        };
-        assert_eq!(
-            GroupState::merge(
-                &[&scheduled(Some(NO_DATE)), &scheduled(Some(date(15)))],
-                now
-            ),
-            scheduled(Some(date(15)))
-        );
-        assert_eq!(
-            GroupState::merge(&[&scheduled(None), &scheduled(Some(NO_DATE))], now),
-            scheduled(Some(NO_DATE))
-        );
 
         // The first title is kept.
         let titled = |title: Option<&str>| GroupState {

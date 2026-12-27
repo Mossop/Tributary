@@ -2,16 +2,21 @@
 
 mod common;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use chrono::Utc;
 use http_body_util::BodyExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use tower::ServiceExt;
-use tributary::sources::{bugzilla, phabricator, references};
+use tributary::db;
+use tributary::events::Event;
+use tributary::notifications::Quiet;
+use tributary::sources::{SourceItem, bugzilla, phabricator, references};
 
-use common::{TestApp, date, item, item_with_action, start, start_with, time};
+use common::{TestApp, date, item, item_with_action, start, start_with, time, wait_for};
 
 /// Context `work` with sources `a` and `b`.
 async fn setup() -> TestApp {
@@ -275,8 +280,8 @@ async fn an_item_in_two_contexts_has_a_group_in_each() {
     assert_eq!(app.ids("/api/contexts/work/snoozed").await, ["a/bug"]);
     let snoozed = app.get("/api/contexts/work/snoozed").await;
     assert!(snoozed[0]["title"].is_null());
-    assert!(snoozed[0]["due"].is_null());
-    assert_eq!(app.due_override(work).await, None);
+    // Dates are the item's, so the same in both.
+    assert_eq!(snoozed[0]["due"], "2026-01-20");
 
     let groups = app.get("/api/contexts/home/items").await;
     assert_eq!(groups[0]["id"], home);
@@ -721,81 +726,320 @@ async fn state_changes_require_known_group() {
     }
 }
 
+/// Adds a source `d` in `work` giving items a default due date two days
+/// after they were last changed. Its type is one that can change dates in
+/// the source if `editable`. Returns its id.
+async fn add_defaulting_source(app: &TestApp, editable: bool) -> String {
+    let (status, body) = app
+        .request(
+            Method::POST,
+            "/api/sources",
+            Some(json!({
+                "type": if editable { "test-dates" } else { "test" },
+                "name": "Source d",
+                "contexts": ["work"],
+                "config": { "key": "d" },
+                "default_due": { "days": 2, "business_days": false, "from": "modified" },
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+/// The due date of `work`'s only group, whether it's a default one, and its
+/// scheduled date, checking its first item agrees.
+async fn dates(app: &TestApp) -> (Value, Value, Value) {
+    let groups = app.get("/api/contexts/work/items").await;
+    let [group] = groups.as_array().unwrap().as_slice() else {
+        panic!("expected one group, got {groups}");
+    };
+    for key in ["due", "due_is_default", "scheduled"] {
+        assert_eq!(group[key], group["items"][0][key], "{key}");
+    }
+    (
+        group["due"].clone(),
+        group["due_is_default"].clone(),
+        group["scheduled"].clone(),
+    )
+}
+
+const ITEM_1: &str = "https://example.com/1";
+
 #[tokio::test]
-async fn due_override() {
-    let app = setup().await;
-    app.source("b")
-        .set_items(vec![item("1", 1, Some(10)), item("2", 2, None)]);
+async fn dates_sources_cant_hold_are_kept_here() {
+    let app = start().await;
+    app.add_context("work").await;
+    let d = add_defaulting_source(&app, false).await;
+    app.source("d").set_items(vec![item("1", 1, None)]);
     app.refresh("work").await;
+    assert_eq!(
+        dates(&app).await,
+        (json!("2026-01-03"), json!(true), Value::Null)
+    );
+    let group = app.group(&d, "1").await;
 
-    // The test source can't store due dates, so the group gets an override.
-    let path = group_path(&app, "b", "2", "due").await;
-    let (status, _) = app
-        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert_eq!(groups[0]["items"][0]["id"], "2");
-    assert_eq!(groups[0]["due"], "2026-01-05");
-    let group = groups[0]["id"].as_i64().unwrap();
-    assert_eq!(app.due_override(group).await.as_deref(), Some("2026-01-05"));
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+    put_group(
+        &app,
+        group,
+        "scheduled",
+        json!({ "scheduled": "2026-01-12" }),
+    )
+    .await;
+    let set = (json!("2026-01-15"), json!(false), json!("2026-01-12"));
+    assert_eq!(dates(&app).await, set);
+    // The default moving doesn't matter.
+    app.source("d").set_items(vec![item("1", 4, None)]);
+    app.refresh("work").await;
+    assert_eq!(dates(&app).await, set);
 
-    // Clearing a due date the source can't edit overrides it with none,
-    // which hides the item's own.
-    let path = group_path(&app, "b", "1", "due").await;
-    let (status, _) = app
-        .request(Method::PUT, &path, Some(json!({ "due": null })))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert_eq!(groups[1]["items"][0]["id"], "1");
-    assert!(groups[1]["due"].is_null());
-    let group = groups[1]["id"].as_i64().unwrap();
-    assert_eq!(app.due_override(group).await.as_deref(), Some("1970-01-01"));
-    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/2", "b/1"]);
+    // Cleared, it doesn't get the default again.
+    put_group(&app, group, "due", json!({ "due": null })).await;
+    put_group(&app, group, "scheduled", json!({ "scheduled": null })).await;
+    let cleared = (Value::Null, json!(false), Value::Null);
+    assert_eq!(dates(&app).await, cleared);
+    app.source("d").set_items(vec![item("1", 5, None)]);
+    app.refresh("work").await;
+    assert_eq!(dates(&app).await, cleared);
 
-    // Setting one again replaces it.
-    let (status, _) = app
-        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-02" })))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert_eq!(groups[0]["due"], "2026-01-02");
-    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
+    // Setting one again replaces that, and the source's own replaces it.
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+    assert_eq!(dates(&app).await.0, "2026-01-15");
+    app.source("d").set_items(vec![item("1", 5, Some(20))]);
+    app.refresh("work").await;
+    assert_eq!(dates(&app).await.0, "2026-01-20");
+    app.source("d").set_items(vec![item("1", 5, None)]);
+    app.refresh("work").await;
+    assert_eq!(
+        dates(&app).await,
+        (json!("2026-01-07"), json!(true), Value::Null)
+    );
 }
 
 #[tokio::test]
-async fn scheduled_override() {
-    let app = setup().await;
-    app.source("b")
-        .set_items(vec![item("1", 1, Some(10)), item("2", 1, Some(12))]);
+async fn dates_sources_can_hold_arent_kept_here() {
+    let app = start().await;
+    app.add_context("work").await;
+    let d = add_defaulting_source(&app, true).await;
+    app.source("d").set_items(vec![item("1", 1, None)]);
     app.refresh("work").await;
-    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
+    let group = app.group(&d, "1").await;
+    // Default dates are never written to the source.
+    assert_eq!(dates(&app).await.0, "2026-01-03");
+    assert!(app.source("d").dates_set().is_empty());
 
-    // The test source can't store scheduled dates, so the group gets an
-    // override, and it's sorted by it when that's later than its due date.
-    let path = group_path(&app, "b", "1", "scheduled").await;
-    let (status, _) = app
+    // One it can't hold for now is kept here until it can.
+    app.source("d").set_holds_no_dates(true);
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+    put_group(
+        &app,
+        group,
+        "scheduled",
+        json!({ "scheduled": "2026-01-12" }),
+    )
+    .await;
+    let set = (json!("2026-01-15"), json!(false), json!("2026-01-12"));
+    assert_eq!(dates(&app).await, set);
+    assert_eq!(
+        app.user_dates(ITEM_1).await,
+        (Some("2026-01-15".into()), false, Some("2026-01-12".into()))
+    );
+    app.source("d").set_holds_no_dates(false);
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+    put_group(
+        &app,
+        group,
+        "scheduled",
+        json!({ "scheduled": "2026-01-12" }),
+    )
+    .await;
+    assert_eq!(dates(&app).await, set);
+    assert_eq!(app.user_dates(ITEM_1).await, (None, false, None));
+
+    // Cleared in the source, it doesn't get a default instead.
+    put_group(&app, group, "due", json!({ "due": null })).await;
+    assert_eq!(
+        app.source("d").dates_set().last(),
+        Some(&("1".to_string(), None))
+    );
+    let mut changed = item("1", 6, None);
+    changed.scheduled = Some(date(12));
+    app.source("d").set_items(vec![changed]);
+    app.refresh("work").await;
+    assert_eq!(
+        dates(&app).await,
+        (Value::Null, json!(false), json!("2026-01-12"))
+    );
+
+    put_group(&app, group, "due", json!({ "due": "2026-01-16" })).await;
+    assert_eq!(dates(&app).await.0, "2026-01-16");
+    assert_eq!(app.user_dates(ITEM_1).await, (None, false, None));
+}
+
+#[tokio::test]
+async fn dates_are_held_if_any_of_an_items_sources_can() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.add_source("a", "work").await;
+    let b = app.add_dates_source("b", "work").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.source("b").set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+
+    let group = app.group(&b, "1").await;
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+    assert_eq!(dates(&app).await.0, "2026-01-15");
+    assert_eq!(app.user_dates(ITEM_1).await, (None, false, None));
+}
+
+#[tokio::test]
+async fn dates_are_changed_in_every_contexts_sources() {
+    let app = start().await;
+    app.add_context("work").await;
+    app.add_context("home").await;
+    let a = app.add_source("a", "work").await;
+    let h = app.add_dates_source("h", "home").await;
+    for key in ["a", "h"] {
+        app.source(key).set_items(vec![item("1", 1, None)]);
+    }
+    app.refresh("work").await;
+    app.refresh("home").await;
+
+    let work = app.group_in("work", &a, "1").await;
+    for (kind, day) in [("due", "2026-01-15"), ("scheduled", "2026-01-12")] {
+        put_group(&app, work, kind, json!({ kind: day })).await;
+        for context in ["work", "home"] {
+            assert_eq!(app.items(context).await[0][kind], day, "in {context}");
+        }
+    }
+    assert_eq!(
+        app.source("h").dates_set(),
+        [
+            ("1".to_string(), Some(date(15))),
+            ("1".to_string(), Some(date(12)))
+        ]
+    );
+    assert_eq!(app.user_dates(ITEM_1).await, (None, false, None));
+
+    // One no source can hold is replaced in both contexts by one from either's
+    // sources.
+    app.source("h").set_holds_no_dates(true);
+    app.source("h").set_items(vec![item("1", 1, None)]);
+    app.refresh("home").await;
+    put_group(&app, work, "due", json!({ "due": "2026-01-16" })).await;
+    app.source("h").set_items(vec![item("1", 1, Some(20))]);
+    app.refresh("home").await;
+    for context in ["work", "home"] {
+        assert_eq!(app.items(context).await[0]["due"], "2026-01-20");
+    }
+
+    // A source in both contexts has one copy to change.
+    app.source("h").set_holds_no_dates(false);
+    let (status, body) = app
         .request(
             Method::PUT,
-            &path,
-            Some(json!({ "scheduled": "2026-01-15" })),
+            &format!("/api/sources/{h}"),
+            Some(json!({
+                "name": "Source h",
+                "contexts": ["work", "home"],
+                "config": { "key": "h" },
+            })),
         )
         .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert_eq!(groups[1]["items"][0]["id"], "1");
-    assert_eq!(groups[1]["scheduled"], "2026-01-15");
-    assert!(groups[1]["items"][0]["scheduled"].is_null());
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let changes = app.source("h").dates_set().len();
+    let work = app.group_in("work", &a, "1").await;
+    put_group(&app, work, "due", json!({ "due": null })).await;
+    assert_eq!(app.source("h").dates_set().len(), changes + 1);
+    for context in ["work", "home"] {
+        assert_eq!(app.items(context).await[0]["due"], Value::Null);
+    }
+}
 
-    // Clearing it overrides it with none.
-    let (status, _) = app
-        .request(Method::PUT, &path, Some(json!({ "scheduled": null })))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let groups = app.get("/api/contexts/work/items").await;
-    assert!(groups[0]["scheduled"].is_null());
-    assert_eq!(app.ids("/api/contexts/work/items").await, ["b/1", "b/2"]);
+/// Clears the due date of `work`'s only item, from the source `d` with a
+/// default one, while a fetch in progress stores the item as it was before,
+/// `old`. The source's next fetch is held until `meanwhile` has run.
+async fn clear_due_during_a_fetch(app: &TestApp, d: &str, old: SourceItem, meanwhile: impl Fn()) {
+    let group = app.group(d, "1").await;
+    let source = app.source("d");
+    source.set_hang(true);
+    tokio::join!(
+        put_group(app, group, "due", json!({ "due": null })),
+        async {
+            // Noted before the refresh, in case the request is dropped.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while app.user_dates(ITEM_1).await != (None, true, None) {
+                assert!(tokio::time::Instant::now() < deadline, "timed out waiting");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let (defaulted, quiet) = (HashSet::new(), Quiet::default());
+            db::replace_items(&app.pool, d, &[old], &defaulted, None, &quiet, Utc::now())
+                .await
+                .unwrap();
+            assert_eq!(app.user_dates(ITEM_1).await, (None, false, None));
+            meanwhile();
+            source.set_hang(false);
+        }
+    );
+}
+
+/// An app whose `work` context has an item `1` due on the 20th from a source
+/// `d`, which has a default due date. Returns the source's id too.
+async fn setup_due_with_default() -> (TestApp, String) {
+    let app = start().await;
+    app.add_context("work").await;
+    let d = add_defaulting_source(&app, true).await;
+    app.source("d").set_items(vec![item("1", 1, Some(20))]);
+    app.refresh("work").await;
+    assert_eq!(dates(&app).await.0, "2026-01-20");
+    (app, d)
+}
+
+#[tokio::test]
+async fn a_due_date_cleared_during_a_fetch_stays_cleared() {
+    let (app, d) = setup_due_with_default().await;
+    clear_due_during_a_fetch(&app, &d, item("1", 1, Some(20)), || {}).await;
+    assert_eq!(dates(&app).await, (Value::Null, json!(false), Value::Null));
+}
+
+#[tokio::test]
+async fn a_due_date_cleared_during_a_fetch_stays_cleared_if_the_next_fails() {
+    let (app, d) = setup_due_with_default().await;
+    let source = app.source("d");
+    clear_due_during_a_fetch(&app, &d, item("1", 1, Some(20)), || {
+        source.set_error("unavailable");
+    })
+    .await;
+    source.set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    assert_eq!(dates(&app).await, (Value::Null, json!(false), Value::Null));
+}
+
+#[tokio::test]
+async fn a_due_date_given_again_elsewhere_ends_its_being_cleared() {
+    let (app, d) = setup_due_with_default().await;
+    let source = app.source("d");
+    let group = app.group(&d, "1").await;
+    // The same as was stored, so what the refresh fetches isn't stored.
+    source.set_hang(true);
+    tokio::join!(
+        put_group(&app, group, "due", json!({ "due": null })),
+        async {
+            wait_for(|| !source.dates_set().is_empty()).await;
+            source.set_items(vec![item("1", 1, Some(20))]);
+            source.set_hang(false);
+        }
+    );
+    assert_eq!(dates(&app).await.0, "2026-01-20");
+
+    // Once that's removed it's as if the user had never cleared it.
+    source.set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    assert_eq!(
+        dates(&app).await,
+        (json!("2026-01-03"), json!(true), Value::Null)
+    );
 }
 
 /// An app whose `work` context has two sources that can edit dates, with an
@@ -847,58 +1091,132 @@ async fn dates_change_nothing_unless_every_source_runs() {
     assert!(app.source(first).dates_set().is_empty());
 }
 
-#[tokio::test]
-async fn due_date_a_source_refuses_shows_those_changed() {
-    let (app, first, second) = setup_dates().await;
-    app.source(second).set_date_error("refused");
-    let path = group_path(&app, first, "1", "due").await;
-    let fetches = app.source(first).fetches();
-
-    let (status, body) = app
-        .request(Method::PUT, &path, Some(json!({ "due": "2026-01-05" })))
-        .await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(body["error"], "refused");
-    assert_eq!(
-        app.source(first).dates_set(),
-        [("1".to_string(), Some(date(5)))]
-    );
-
-    // The source that took the date is refreshed, without waiting for a
-    // poll, and the group gets no override.
-    assert_eq!(app.source(first).fetches(), fetches + 1);
-    let groups = app.get("/api/contexts/work/items").await;
-    let items = groups[0]["items"].as_array().unwrap();
-    let due =
-        |id: String| items.iter().find(|item| item["source_id"] == id).unwrap()["due"].clone();
-    assert_eq!(due(app.id(first)), "2026-01-05");
-    assert!(due(app.id(second)).is_null());
-    let group = groups[0]["id"].as_i64().unwrap();
-    assert_eq!(app.due_override(group).await, None);
+/// The value of `key` for item `id` of `work`.
+async fn item_value(app: &TestApp, id: &str, key: &str) -> Value {
+    let items = app.items("work").await;
+    let item = items.as_array().unwrap().iter().find(|i| i["id"] == id);
+    item.unwrap()[key].clone()
 }
 
 #[tokio::test]
-async fn scheduled_date_a_source_refuses_shows_those_changed() {
+async fn one_item_failing_doesnt_stop_the_others_dates_changing() {
     let (app, first, second) = setup_dates().await;
-    app.source(second).set_date_error("refused");
-    let path = group_path(&app, first, "1", "scheduled").await;
-
+    // A third item, whose source can't hold dates.
+    app.add_source("c", "work").await;
+    app.source("c").set_items(vec![item("3", 1, None)]);
+    app.refresh("work").await;
+    let group = app.group(&app.id(first), "1").await;
     let (status, _) = app
         .request(
+            Method::POST,
+            &format!("/api/groups/{group}/join"),
+            Some(json!({ "group": app.group(&app.id("c"), "3").await })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let group = app.group(&app.id(first), "1").await;
+    for (kind, day) in [("due", "2026-01-20"), ("scheduled", "2026-01-19")] {
+        put_group(&app, group, kind, json!({ kind: day })).await;
+    }
+
+    // The first tried fails, and the rest are still changed.
+    app.source(first).set_date_error("refused");
+    let fetches = app.source(second).fetches();
+    let mut events = app.workspace.events.subscribe();
+    for (kind, day, before) in [
+        ("due", json!("2026-01-05"), "2026-01-20"),
+        ("scheduled", json!("2026-01-04"), "2026-01-19"),
+        ("due", Value::Null, "2026-01-20"),
+    ] {
+        let (status, body) = app
+            .request(
+                Method::PUT,
+                &format!("/api/groups/{group}/{kind}"),
+                Some(json!({ kind: day })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            body["error"],
+            format!("Couldn't change the {kind} date of \"Item 1\": refused")
+        );
+        // It keeps the date it had.
+        assert_eq!(item_value(&app, "1", kind).await, before);
+        assert_eq!(item_value(&app, "2", kind).await, day);
+        assert_eq!(item_value(&app, "3", kind).await, day);
+    }
+    // The source changed was refreshed without waiting for a poll, and the
+    // dashboard told.
+    assert_eq!(app.source(second).fetches(), fetches + 3);
+    let changed = Event::GroupStateChanged { group_id: group };
+    let events: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    assert_eq!(events.iter().filter(|e| **e == changed).count(), 3);
+
+    // Every item that failed is named.
+    app.source(second).set_date_error("unavailable");
+    let (_, body) = app
+        .request(
             Method::PUT,
-            &path,
-            Some(json!({ "scheduled": "2026-01-05" })),
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-01-06" })),
+        )
+        .await;
+    assert_eq!(
+        body["error"],
+        "Couldn't change the due date of \"Item 1\": refused; \"Item 2\": unavailable"
+    );
+}
+
+#[tokio::test]
+async fn an_item_failing_alike_in_two_sources_is_named_once() {
+    let app = start().await;
+    app.add_context("work").await;
+    let a = app.add_dates_source("a", "work").await;
+    app.add_dates_source("b", "work").await;
+    for key in ["a", "b"] {
+        app.source(key).set_items(vec![item("1", 1, None)]);
+        app.source(key).set_date_error("refused");
+    }
+    app.refresh("work").await;
+    let group = app.group_in("work", &a, "1").await;
+
+    let (status, body) = app
+        .request(
+            Method::PUT,
+            &format!("/api/groups/{group}/due"),
+            Some(json!({ "due": "2026-01-15" })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    let items = app.items("work").await;
-    let first_item = items
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["source_id"] == app.id(first).as_str())
-        .unwrap();
-    assert_eq!(first_item["scheduled"], "2026-01-05");
+    assert_eq!(
+        body["error"],
+        "Couldn't change the due date of \"Item 1\": refused"
+    );
+}
+
+#[tokio::test]
+async fn an_item_whose_source_fails_keeps_the_date_kept_here() {
+    let app = start().await;
+    app.add_context("work").await;
+    let a = app.add_dates_source("a", "work").await;
+    app.source("a").set_items(vec![item("1", 1, None)]);
+    app.refresh("work").await;
+    let group = app.group(&a, "1").await;
+    app.source("a").set_holds_no_dates(true);
+    put_group(&app, group, "due", json!({ "due": "2026-01-15" })).await;
+
+    app.source("a").set_date_error("refused");
+    for due in [json!("2026-01-16"), Value::Null] {
+        let (status, _) = app
+            .request(
+                Method::PUT,
+                &format!("/api/groups/{group}/due"),
+                Some(json!({ "due": due })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(dates(&app).await.0, "2026-01-15");
+    }
 }
 
 #[tokio::test]

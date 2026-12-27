@@ -46,8 +46,8 @@ export interface Source {
   /** Whether it notifies the user of what it brings. */
   notify: boolean;
   status: SourceStatus;
-  /** What the source can do: `edit_due` if items' due dates are
-   * changed and removed in the source rather than overridden, `create` if
+  /** What the source can do: `edit_due` if items' due dates can be changed
+   * and removed in the source, at least for some items, `create` if
    * items can be created with `createItem`, `rename` if an item alone in
    * its group is renamed in the source by `setTitle`, `edit_scheduled` if
    * items' scheduled dates can be changed in the source, at least for some
@@ -184,11 +184,13 @@ export interface Item {
   icon: string | null;
   description: string | null;
   modified: string;
-  /** The due date reported by its source, "YYYY-MM-DD". */
+  /** Its due date, "YYYY-MM-DD": its sources' (from any context), else the
+   * user's, else its source's default one. */
   due: string | null;
-  /** Whether `due` is the source's default rather than the item's own. */
+  /** Whether `due` is the source's default. */
   due_is_default: boolean;
-  /** The date its source says it's scheduled for, "YYYY-MM-DD". */
+  /** The date it's scheduled for, "YYYY-MM-DD": its sources' (from any
+   * context), else the user's. */
   scheduled: string | null;
   actions: QuickAction[];
   /** What the item is about, including itself (first). Items sharing one
@@ -210,12 +212,11 @@ export interface Group {
   id: number;
   /** Its items in the context's sources, the lead first. */
   items: Item[];
-  /** Its due date, "YYYY-MM-DD": the earliest of the user's date and its
-   * items' that the user's doesn't override. */
+  /** The earliest of its items' due dates, "YYYY-MM-DD". */
   due: string | null;
   /** Whether its earliest due item's date is a source's default. */
   due_is_default: boolean;
-  /** The date it's scheduled for, "YYYY-MM-DD", worked out like `due`. */
+  /** The earliest of its items' scheduled dates, "YYYY-MM-DD". */
   scheduled: string | null;
   /** The title the user gave the group, shown instead of its lead's. */
   title: string | null;
@@ -421,15 +422,15 @@ export function unsnooze(group: Group) {
   return request<void>("DELETE", `${groupPath(group)}/snooze`);
 }
 
-/** Sets a group's due date: its items from sources that can edit due dates
- * are changed, and if it has any others the group gets the date as an
- * override of its items' current ones. With null, removes the due date. */
+/** Sets the due date of a group's items, or with null removes it: in their
+ * sources where those can hold it, else in the dashboard. An error may be
+ * about only some of the items, the others being changed. */
 export function setDue(group: Group, due: string | null) {
   return request<void>("PUT", `${groupPath(group)}/due`, { due });
 }
 
-/** Sets the date ("YYYY-MM-DD") a group is scheduled for, like `setDue`.
- * With null, removes the scheduled date. */
+/** Sets the date ("YYYY-MM-DD") a group's items are scheduled for, or with
+ * null removes it, like `setDue`. */
 export function setScheduled(group: Group, scheduled: string | null) {
   return request<void>("PUT", `${groupPath(group)}/scheduled`, {
     scheduled,

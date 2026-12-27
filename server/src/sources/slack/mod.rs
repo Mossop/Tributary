@@ -3,11 +3,11 @@
 //! a personal access token, as workspaces may not allow adding a Slack app.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use chrono_tz::Tz;
 use serde_json::{Value, json};
 
@@ -110,6 +110,7 @@ pub fn source_type() -> SourceType {
                 done,
                 todos: show == TODOS,
                 timezone: context.timezone,
+                due_times: Mutex::new(None),
                 session: tokio::sync::Mutex::new(None),
             }))
         },
@@ -194,6 +195,9 @@ pub struct SlackSource {
     todos: bool,
     /// The server's time zone, which to-dos' local times are read in.
     timezone: Tz,
+    /// The time of day each to-do was due when last fetched, by its id, which
+    /// changing its due date keeps. None until they've been listed.
+    due_times: Mutex<Option<HashMap<String, NaiveTime>>>,
     /// The session with the gateway, kept across polls so each doesn't open
     /// another. The lock is held while connecting, so callers at the same
     /// time share one session; it's not held while the session is used.
@@ -241,7 +245,7 @@ impl SlackSource {
         Ok(messages)
     }
 
-    /// The unfinished to-dos, pending or snoozed.
+    /// The unfinished to-dos, pending or snoozed, noting their `due_times`.
     async fn list_todos(&self, session: &Session) -> Result<Vec<Todo>, McpError> {
         let (mcp, names) = (&session.mcp, &session.names);
         let list = tool(names, LIST_TODOS_TOOL, "to-dos")?;
@@ -273,6 +277,12 @@ impl SlackSource {
                 )));
             }
         }
+        *self.due_times.lock().unwrap() = Some(
+            todos
+                .iter()
+                .filter_map(|todo| Some((todo.id.clone(), todo.due_time?)))
+                .collect(),
+        );
         Ok(todos)
     }
 
@@ -389,6 +399,24 @@ impl SlackSource {
         })
         .await
         .map_err(|error| self.failed(account, error))
+    }
+
+    /// The time of day the to-do `id` is due, if it has one. The to-dos are
+    /// listed if they haven't been yet, as before the source's first fetch.
+    async fn due_time(&self, id: &str) -> anyhow::Result<Option<NaiveTime>> {
+        let known = |times: &Option<HashMap<String, NaiveTime>>| {
+            times.as_ref().map(|times| times.get(id).copied())
+        };
+        if let Some(time) = known(&self.due_times.lock().unwrap()) {
+            return Ok(time);
+        }
+        let (account, token, url) = self.connection().await?;
+        self.in_session(&url, &token, |session| async move {
+            self.list_todos(&session).await
+        })
+        .await
+        .map_err(|error| self.failed(&account, error))?;
+        Ok(known(&self.due_times.lock().unwrap()).flatten())
     }
 
     /// Calls `slack_update_todo` for the to-do `id` with `changes`.
@@ -611,24 +639,35 @@ impl Source for SlackSource {
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 
-    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<bool, SourceError> {
         if !self.todos {
-            return Err(SourceError::Message(
-                "saved messages don't have due dates".to_string(),
-            ));
+            return Ok(false);
         }
-        self.update_todo(item_id, json!({ "date_due": date_due(due) }))
+        let update = async {
+            let time = match due {
+                Some(_) => self.due_time(item_id).await?,
+                None => None,
+            };
+            self.update_todo(item_id, json!({ "date_due": date_due(due, time) }))
+                .await
+        };
+        update
             .await
+            .map(|()| true)
             .map_err(|error| SourceError::Message(format!("{error:#}")))
     }
 }
 
-/// `slack_update_todo`'s `date_due`, or "0" to clear it. Slack reads a time
-/// without a zone as local time in the user's Slack time zone, so 9am there
-/// on the date.
-fn date_due(due: Option<NaiveDate>) -> String {
+/// `slack_update_todo`'s `date_due`, or "0" to clear it, at `time` on the date
+/// or else 9am. Slack reads a time without a zone as local time in the user's
+/// Slack time zone, the one it prints to-dos' times in, so those can be sent
+/// back as they are.
+fn date_due(due: Option<NaiveDate>, time: Option<NaiveTime>) -> String {
     match due {
-        Some(due) => format!("{due} 09:00:00"),
+        Some(due) => match time {
+            Some(time) => format!("{due} {}", time.format("%H:%M:%S")),
+            None => format!("{due} 09:00:00"),
+        },
         None => "0".to_string(),
     }
 }
@@ -652,8 +691,10 @@ mod tests {
     #[test]
     fn formats_due_dates_for_slack() {
         let due = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
-        assert_eq!(date_due(Some(due)), "2026-12-12 09:00:00");
-        assert_eq!(date_due(None), "0");
+        let time = NaiveTime::from_hms_opt(18, 45, 48);
+        assert_eq!(date_due(Some(due), time), "2026-12-12 18:45:48");
+        assert_eq!(date_due(Some(due), None), "2026-12-12 09:00:00");
+        assert_eq!(date_due(None, time), "0");
     }
 
     fn todo(source: TodoSource, link: Option<&str>) -> Todo {
@@ -662,6 +703,7 @@ mod tests {
             title: "Read <https://bugzilla.mozilla.org/show_bug.cgi?id=7|the bug>".into(),
             completed: false,
             due: NaiveDate::from_ymd_opt(2026, 12, 12),
+            due_time: None,
             source,
             created: DateTime::from_timestamp(1_795_600_000, 0).unwrap(),
             link: link.map(str::to_string),

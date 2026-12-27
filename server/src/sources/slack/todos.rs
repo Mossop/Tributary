@@ -23,12 +23,12 @@
 //!
 //! Times are local times in the user's Slack time zone, labelled with its
 //! abbreviation (e.g. `PST`), which doesn't reliably say which zone it is.
-//! The due date is taken as printed, and the creation time is read in the
-//! server's time zone (`[server] timezone`), ignoring the label.
+//! The due date and time are taken as printed, and the creation time is read
+//! in the server's time zone (`[server] timezone`), ignoring the label.
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::Value;
@@ -42,6 +42,8 @@ pub struct Todo {
     pub title: String,
     pub completed: bool,
     pub due: Option<NaiveDate>,
+    /// The time of day it's due, in the user's Slack time zone.
+    pub due_time: Option<NaiveTime>,
     pub source: TodoSource,
     pub created: DateTime<Utc>,
     pub link: Option<String>,
@@ -134,9 +136,12 @@ fn parse_todo(block: &str, timezone: Tz) -> Result<Todo, String> {
         return Err("an empty ID".into());
     }
     let completed = required(&rest, "Status")? == "completed";
-    let due = match required(&rest, "Due")? {
-        "none set" => None,
-        due => Some(parse_date(due).ok_or("the Due isn't a date")?),
+    let (due, due_time) = match required(&rest, "Due")? {
+        "none set" => (None, None),
+        due => (
+            Some(parse_date(due).ok_or("the Due isn't a date")?),
+            parse_time_of_day(due),
+        ),
     };
     let source = match field(&rest, "Source").unwrap_or_default() {
         source if source.starts_with("Salesforce") => TodoSource::Salesforce,
@@ -153,6 +158,7 @@ fn parse_todo(block: &str, timezone: Tz) -> Result<Todo, String> {
         title: title.trim().to_string(),
         completed,
         due,
+        due_time,
         source,
         created: parse_time(required(&rest, "Created")?, timezone)
             .ok_or("the Created isn't a time")?,
@@ -167,6 +173,13 @@ fn parse_todo(block: &str, timezone: Tz) -> Result<Todo, String> {
 fn parse_date(value: &str) -> Option<NaiveDate> {
     let date = value.split_whitespace().next()?;
     NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+/// The time of day of a time like `2026-12-11 18:45:48 PST [OVERDUE]`, as
+/// printed.
+fn parse_time_of_day(value: &str) -> Option<NaiveTime> {
+    let time = value.split_whitespace().nth(1)?;
+    NaiveTime::parse_from_str(time, "%H:%M:%S").ok()
 }
 
 /// A time like `2026-12-11 18:45:48 PST`, read as a local time in
@@ -253,6 +266,7 @@ mod tests {
                         .into(),
                     completed: false,
                     due: None,
+                    due_time: None,
                     source: TodoSource::Message {
                         channel_id: "D07Q43DARLL".into(),
                         ts: "1795600764.183719".into(),
@@ -268,6 +282,7 @@ mod tests {
                     title: "This is a test reminder".into(),
                     completed: false,
                     due: Some(date("2026-12-10")),
+                    due_time: NaiveTime::from_hms_opt(9, 0, 0),
                     source: TodoSource::Other,
                     created: time("2026-12-11T16:07:34Z"),
                     link: None,
@@ -277,6 +292,7 @@ mod tests {
                     title: "This is what I have..  For Ad Blocker: • Mock: <https://www.figma.com/design/Dfx?node-id=1&amp;t=v|figma.com/design/…>".into(),
                     completed: true,
                     due: None,
+                    due_time: None,
                     source: TodoSource::Message {
                         channel_id: "C04H0GB4ETZ".into(),
                         ts: "1796939475.724679".into(),
@@ -289,6 +305,7 @@ mod tests {
                     title: "Call the customer".into(),
                     completed: false,
                     due: None,
+                    due_time: None,
                     source: TodoSource::Salesforce,
                     created: time("2026-12-01T10:00:00Z"),
                     link: Some("https://mozilla.slack.com/app_redirect?x=1".into()),
@@ -406,9 +423,11 @@ mod tests {
         let [a, b] = &page.todos[..] else {
             panic!("expected two to-dos, got {:?}", page.todos);
         };
-        // Due dates are as printed.
+        // Due dates and times are as printed.
         assert_eq!(a.due, Some(date("2026-12-15")));
+        assert_eq!(a.due_time, NaiveTime::from_hms_opt(3, 40, 44));
         assert_eq!(b.due, Some(date("2026-12-16")));
+        assert_eq!(b.due_time, NaiveTime::from_hms_opt(23, 59, 0));
         // Creation times are read in the server's time zone.
         assert_eq!(a.created, time("2026-12-15T01:30:00Z"));
         assert_eq!(b.created, time("2026-12-01T17:00:00Z"));

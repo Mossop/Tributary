@@ -45,6 +45,8 @@ pub struct TestSource {
     /// `(item, date)` for each due or scheduled date changed.
     dates_set: Mutex<Vec<(String, Option<NaiveDate>)>>,
     date_error: Mutex<Option<String>>,
+    /// Items can't hold due or scheduled dates.
+    holds_no_dates: AtomicBool,
     /// What `series_ended` answers for each series (else that it hasn't).
     series_ended: Mutex<HashMap<String, Result<bool, String>>>,
     /// The series `series_ended` was asked about, in order.
@@ -66,6 +68,7 @@ impl TestSource {
             responses: Mutex::new(Vec::new()),
             dates_set: Mutex::new(Vec::new()),
             date_error: Mutex::new(None),
+            holds_no_dates: AtomicBool::new(false),
             series_ended: Mutex::new(HashMap::new()),
             series_checked: Mutex::new(Vec::new()),
         })
@@ -128,6 +131,11 @@ impl TestSource {
         *self.date_error.lock().unwrap() = Some(error.to_string());
     }
 
+    /// Makes items unable to hold due or scheduled dates, or able to again.
+    pub fn set_holds_no_dates(&self, holds_no_dates: bool) {
+        self.holds_no_dates.store(holds_no_dates, Ordering::SeqCst);
+    }
+
     /// Sets whether a series has ended, or the error asking about it fails
     /// with.
     pub fn set_series_ended(&self, series_id: &str, ended: Result<bool, &str>) {
@@ -143,15 +151,18 @@ impl TestSource {
     }
 
     /// Records a due or scheduled date change and applies it to the item,
-    /// or fails if told to.
+    /// returning whether it can hold one, or fails if told to.
     fn set_date(
         &self,
         item_id: &str,
         date: Option<NaiveDate>,
         field: fn(&mut SourceItem) -> &mut Option<NaiveDate>,
-    ) -> Result<(), SourceError> {
+    ) -> Result<bool, SourceError> {
         if let Some(error) = self.date_error.lock().unwrap().clone() {
             return Err(SourceError::Message(error));
+        }
+        if self.holds_no_dates.load(Ordering::SeqCst) {
+            return Ok(false);
         }
         self.dates_set
             .lock()
@@ -162,7 +173,7 @@ impl TestSource {
                 *field(item) = date;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -260,7 +271,7 @@ impl Source for TestSource {
         Ok(title.to_string())
     }
 
-    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<(), SourceError> {
+    async fn set_due(&self, item_id: &str, due: Option<NaiveDate>) -> Result<bool, SourceError> {
         self.set_date(item_id, due, |item| &mut item.due)
     }
 
@@ -270,7 +281,6 @@ impl Source for TestSource {
         scheduled: Option<NaiveDate>,
     ) -> Result<bool, SourceError> {
         self.set_date(item_id, scheduled, |item| &mut item.scheduled)
-            .map(|()| true)
     }
 }
 
@@ -612,13 +622,15 @@ impl TestApp {
         .unwrap()
     }
 
-    /// The due date the user gave a group, as it's stored.
-    pub async fn due_override(&self, group: i64) -> Option<String> {
-        sqlx::query_scalar("SELECT due_override FROM groups WHERE id = ?1")
-            .bind(group)
-            .fetch_one(&self.pool)
+    /// The user's dates stored for the item with this URL: its due date,
+    /// whether that's cleared, and its scheduled date.
+    pub async fn user_dates(&self, url: &str) -> (Option<String>, bool, Option<String>) {
+        sqlx::query_as("SELECT due, due_cleared, scheduled FROM item_dates WHERE url = ?1")
+            .bind(url)
+            .fetch_optional(&self.pool)
             .await
             .unwrap()
+            .unwrap_or_default()
     }
 
     /// The stored context of an item, from any source.

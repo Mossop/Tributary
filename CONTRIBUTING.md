@@ -234,7 +234,7 @@ registry of source types and the running sources.
   context's sources that share one, or that were joined by hand, never
   items in different contexts. A source can be in several contexts
   (`source_contexts`), and its items are in each, as separate rows. The API lists groups, not items, and the
-  user's state (snooze, date overrides, title) belongs to the group, so to
+  user's state other than dates (snooze, title) belongs to the group, so to
   one context. Within a context an item's URL identifies it, so items from
   several of its sources with the same URL are one item; group membership
   and manual links are stored by context and URL. Saving a source
@@ -252,10 +252,17 @@ registry of source types and the running sources.
   had it (from the latest), and otherwise counts it as forever.
 - **Dates.** Due and scheduled dates are plain dates (`NaiveDate`,
   `"2026-12-29"` in the API) everywhere; only `created`, `modified`,
-  `due_from`, `author_active` and snoozes are instants. A group's date is the earliest of
-  its items', unless the user set one that some item's source couldn't
-  store, which becomes an override on the group. `db::list_groups` works
-  out each group's dates and sorts the list.
+  `due_from`, `author_active` and snoozes are instants. Dates belong to
+  items, whichever contexts they're in: an item's is its sources' own (the
+  earliest of any stored copy's, in any context), else the user's, else for
+  due dates the default of its source in the context listed unless the user
+  cleared it, and a group's is the earliest of its items'. Setting a group's
+  date (`set_dates` in `api/items.rs`) tries every item, changing it in each
+  of its sources, in any context, that can hold it. If none can, the user's
+  date is stored in `item_dates` by the item's URL, until a fetch returns the
+  item with a date of its own (`db::replace_items`) or no source has it any
+  more (`regroup`).
+  `db::list_groups` works out the dates and sorts the list.
 - **Agenda.** Calendar events (`agenda.rs`) aren't items: they have no
   groups or dates to change. `agenda::list_events` lists a
   context's, each occurrence once (copies share an iCalendar UID and
@@ -607,12 +614,14 @@ in a new tab and `perform` isn't called.
 Declare what else a type's sources can do with
 `SourceType::with_capabilities`:
 
-- `EDIT_DUE`: `Source::set_due` changes due dates in the source, rather
-  than the dashboard overriding them. Dates passed to sources are always
-  plain dates.
+- `EDIT_DUE`: `Source::set_due` changes or removes an item's due date in
+  the source. It returns false, having changed nothing, for an item that
+  can't hold one there (e.g. a repeating Google task), whose date is then
+  kept in Tributary, as those of sources without the capability are. Any
+  other failure is an error, which leaves the item's date as it was and is
+  shown to the user after the item's title. Dates passed to sources are
+  always plain dates, and only ones the user chose, never default due dates.
 - `EDIT_SCHEDULED`: `Source::set_scheduled`, likewise for scheduled dates.
-  It returns false for an item that can't store one (e.g. an assigned
-  Google task), which then gets the override.
 - `CREATE`: `Source::create` makes an item, with an optional description,
   due date and scheduled date. It returns the item's id, exactly as `fetch`
   will give it, so the user isn't notified of an item they made.

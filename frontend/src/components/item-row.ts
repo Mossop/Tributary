@@ -601,7 +601,8 @@ export class ItemActionEvent extends Event {
  * A row for a group of items, which are mostly different views of the same
  * thing (a bug, its patches, a conversation about it). It shows the group's
  * lead, links to the rest among its references, and a badge opening all of
- * them. Snoozing, due dates and scheduled dates apply to the whole group.
+ * them. Snoozing applies to the whole group, and setting a date to each of
+ * its items.
  */
 @customElement("item-row")
 export class ItemRow extends LitElement {

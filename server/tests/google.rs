@@ -1034,7 +1034,7 @@ async fn sets_due_dates_on_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    mock_task(&google, false).await;
+    mock_task(&google).await;
     mock_update_task(
         &google,
         json!({ "date": { "year": 2026, "month": 3, "day": 4 } }),
@@ -1045,10 +1045,6 @@ async fn sets_due_dates_on_tasks() {
     app.refresh("default").await;
     let source = source["id"].as_str().unwrap();
     let group = app.group(source, "inbox/dDE").await;
-    // An override from before tasks' own due dates were changed.
-    db::set_due_override(&app.pool, group, Some("2026-05-01".parse().unwrap()))
-        .await
-        .unwrap();
     let fetches_before = task_fetches(&google).await;
 
     let (status, body) = app
@@ -1068,9 +1064,8 @@ async fn sets_due_dates_on_tasks() {
         .iter()
         .find(|g| g["items"][0]["id"] == "inbox/dDE")
         .unwrap();
-    // Nothing else in the group needs an override, so the group shows the
-    // task's due date as the source has it (the mock doesn't change it).
-    assert_eq!(app.due_override(group).await, None);
+    // The task holds it, so it's due when the source says it is (which the
+    // mock doesn't change).
     assert_eq!(task["due"], "2026-02-01");
 }
 
@@ -1227,7 +1222,7 @@ async fn removes_due_dates_from_tasks() {
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    mock_task(&google, false).await;
+    mock_task(&google).await;
     // An empty deadline removes it.
     mock_update_task(&google, json!({})).await;
 
@@ -1248,46 +1243,144 @@ async fn removes_due_dates_from_tasks() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
-/// Sets the due date of the assigned task `dDE` to `due` and checks the
-/// REST API was asked to change its due date to `expected`.
-async fn set_due_on_assigned_task(due: Value, expected: Value) {
-    let google = MockServer::start().await;
-    let app = google_app(&google).await;
-    let id = connect(&app, &google).await;
-    mock_refresh(&google).await;
-    mock_tasks(&google).await;
-    mock_task(&google, true).await;
-    // Assigned tasks can't have deadlines, so their due date is changed.
-    Mock::given(method("PATCH"))
-        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
-        .and(header("authorization", "Bearer access-token"))
-        .and(body_json(json!({ "due": expected })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-        .expect(1)
-        .mount(&google)
-        .await;
+/// The answer to a request Google refuses for what it asks, such as a
+/// deadline on a repeating task.
+fn invalid_argument() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_json(json!({
+        "error": {
+            "code": 400,
+            "message": "Request contains an invalid argument.",
+            "errors": [{
+                "message": "Request contains an invalid argument.",
+                "domain": "global",
+                "reason": "badRequest",
+            }],
+            "status": "INVALID_ARGUMENT",
+        },
+    }))
+}
 
+/// Mocks `inbox` holding only `task`, on its own and in the list.
+async fn mock_only_task(google: &MockServer, task: Value) {
+    let path_of = |rest: &str| path(format!("/tasks/v1/lists/inbox/tasks{rest}"));
+    let id = task["id"].as_str().unwrap().to_string();
+    Mock::given(method("GET"))
+        .and(path_of(""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "items": [task] })))
+        .mount(google)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_of(&format!("/{id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(task))
+        .mount(google)
+        .await;
+}
+
+/// Mocks replacing (`PUT`) or changing (`PATCH`) the task `dDE` in `inbox`.
+async fn mock_change(google: &MockServer, verb: &str, answer: ResponseTemplate, times: u64) {
+    Mock::given(method(verb))
+        .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
+        .respond_with(answer)
+        .expect(times)
+        .mount(google)
+        .await;
+}
+
+/// An app showing `inbox`, with the group of its task `dDE`.
+async fn app_with_task(google: &MockServer) -> (TestApp, i64) {
+    let app = google_app(google).await;
+    let id = connect(&app, google).await;
+    mock_refresh(google).await;
     let (_, source) = add_tasks_source(&app, &id, "inbox").await;
     app.refresh("default").await;
     let group = app.group(source["id"].as_str().unwrap(), "inbox/dDE").await;
-    let (status, body) = app
-        .request(
-            Method::PUT,
-            &format!("/api/groups/{group}/due"),
-            Some(json!({ "due": due })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    (app, group)
+}
+
+/// Sets the `kind` (`due` or `scheduled`) date of a group.
+async fn put_date(app: &TestApp, group: i64, kind: &str, date: Value) -> (StatusCode, Value) {
+    app.request(
+        Method::PUT,
+        &format!("/api/groups/{group}/{kind}"),
+        Some(json!({ kind: date })),
+    )
+    .await
+}
+
+fn assigned_task() -> Value {
+    let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
+    task["due"] = json!("2026-03-02T00:00:00.000Z");
+    task["assignmentInfo"] = json!({
+        "linkToTask": "https://docs.google.com/document/d/1DocIdAbCdEfGhIjKlMnOpQr/edit?disco=c1",
+        "surfaceType": "DOCUMENT",
+    });
+    task
 }
 
 #[tokio::test]
-async fn sets_due_dates_on_assigned_tasks() {
-    set_due_on_assigned_task(json!("2026-03-04"), json!("2026-03-04T00:00:00.000Z")).await;
+async fn assigned_tasks_due_dates_are_kept_here() {
+    let google = MockServer::start().await;
+    mock_only_task(&google, assigned_task()).await;
+    mock_change(&google, "PUT", ResponseTemplate::new(200), 0).await;
+    mock_change(&google, "PATCH", ResponseTemplate::new(200), 0).await;
+    let (app, group) = app_with_task(&google).await;
+    // Like any task's, its date is when it's scheduled for.
+    let item = &app.items("default").await[0];
+    assert_eq!(item["due"], Value::Null);
+    assert_eq!(item["scheduled"], "2026-03-02");
+
+    for due in [json!("2026-03-04"), Value::Null] {
+        let (status, body) = put_date(&app, group, "due", due.clone()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        let item = &app.items("default").await[0];
+        assert_eq!(item["due"], due);
+        assert_eq!(item["scheduled"], "2026-03-02");
+    }
 }
 
 #[tokio::test]
-async fn removes_due_dates_from_assigned_tasks() {
-    set_due_on_assigned_task(Value::Null, Value::Null).await;
+async fn repeating_tasks_due_dates_are_kept_here() {
+    let google = MockServer::start().await;
+    mock_only_task(&google, task("dDE", "First", "2026-01-01T00:00:00Z")).await;
+    mock_change(&google, "PUT", invalid_argument(), 2).await;
+    let (app, group) = app_with_task(&google).await;
+
+    for due in [json!("2026-03-04"), Value::Null] {
+        let (status, body) = put_date(&app, group, "due", due.clone()).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        app.refresh("default").await;
+        assert_eq!(app.items("default").await[0]["due"], due);
+    }
+}
+
+#[tokio::test]
+async fn refused_changes_to_deadlines_are_errors() {
+    let with_deadline = || {
+        let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
+        task["deadline"] = json!({ "date": { "year": 2026, "month": 2, "day": 1 } });
+        task
+    };
+    let without = || task("dDE", "First", "2026-01-01T00:00:00Z");
+    // A task with a deadline can have one, so that isn't what's wrong; nor
+    // is it for any other error.
+    for (task, answer, due) in [
+        (with_deadline(), invalid_argument(), json!("2026-02-01")),
+        (without(), ResponseTemplate::new(403), Value::Null),
+    ] {
+        let google = MockServer::start().await;
+        mock_only_task(&google, task).await;
+        mock_change(&google, "PUT", answer, 1).await;
+        let (app, group) = app_with_task(&google).await;
+        let (status, body) = put_date(&app, group, "due", json!("2026-03-04")).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error
+                .starts_with("Couldn't change the due date of \"First\": Google Tasks returned 40"),
+            "{error}"
+        );
+        assert_eq!(app.items("default").await[0]["due"], due);
+    }
 }
 
 #[tokio::test]
@@ -1319,96 +1412,92 @@ async fn tasks_are_scheduled_for_their_due_dates() {
     assert_eq!(groups[0]["scheduled"], "2026-03-02");
 }
 
-/// Schedules the task `dDE`, assigned from a Doc if `assigned`, for
-/// `scheduled`, with the REST API expecting to be asked to change its due
-/// date to `expected` unless it's `None`. Returns the task's group.
-async fn schedule_task(assigned: bool, scheduled: Value, expected: Option<Value>) -> Value {
+/// Schedules the task `dDE`, one with a date, for `scheduled`, checking the
+/// API is asked to change its due date to `due`. It answers with `now` as the
+/// task's due date.
+async fn schedule_task(scheduled: Value, due: Value, now: Value) -> (StatusCode, Value) {
     let google = MockServer::start().await;
-    let app = google_app(&google).await;
-    let id = connect(&app, &google).await;
-    mock_refresh(&google).await;
-    mock_tasks(&google).await;
-    mock_task(&google, assigned).await;
+    mock_only_task(&google, assigned_task()).await;
+    let mut changed = assigned_task();
+    changed["due"] = now;
     Mock::given(method("PATCH"))
         .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(header("authorization", "Bearer access-token"))
-        .and(body_json(
-            json!({ "due": expected.clone().unwrap_or_default() }),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-        .expect(u64::from(expected.is_some()))
+        .and(body_json(json!({ "due": due })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(changed))
+        .expect(1)
         .mount(&google)
         .await;
-
-    let (_, source) = add_tasks_source(&app, &id, "inbox").await;
-    app.refresh("default").await;
-    let source = source["id"].as_str().unwrap();
-    let group = app.group(source, "inbox/dDE").await;
+    let (app, group) = app_with_task(&google).await;
     let fetches_before = task_fetches(&google).await;
-    let (status, body) = app
-        .request(
-            Method::PUT,
-            &format!("/api/groups/{group}/scheduled"),
-            Some(json!({ "scheduled": scheduled })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    // The source was refreshed only if the task was changed.
+    let answer = put_date(&app, group, "scheduled", scheduled).await;
+    // The source is refreshed if the task was changed.
     assert_eq!(
         task_fetches(&google).await > fetches_before,
-        expected.is_some()
+        answer.0 == StatusCode::NO_CONTENT
     );
-    let groups = app.get("/api/contexts/default/items").await;
-    groups
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["items"][0]["id"] == "inbox/dDE")
-        .unwrap()
-        .clone()
+    // It's shown as the source has it, which the mock doesn't change.
+    assert_eq!(app.items("default").await[0]["scheduled"], "2026-03-02");
+    answer
 }
 
 #[tokio::test]
 async fn schedules_tasks() {
-    let group = schedule_task(
-        false,
-        json!("2026-03-04"),
-        Some(json!("2026-03-04T00:00:00.000Z")),
-    )
-    .await;
-    // Nothing else in the group needs an override, so the group shows the
-    // task's scheduled date as the source has it, which the mock doesn't
-    // change.
-    assert_eq!(group["scheduled"], Value::Null);
+    // Google moves a repeating task the same way.
+    let day = json!("2026-03-04T00:00:00.000Z");
+    let (status, body) = schedule_task(json!("2026-03-04"), day.clone(), day).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = schedule_task(Value::Null, Value::Null, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
 #[tokio::test]
-async fn unschedules_tasks() {
-    let group = schedule_task(false, Value::Null, Some(Value::Null)).await;
-    assert_eq!(group["scheduled"], Value::Null);
+async fn scheduling_google_ignores_is_an_error() {
+    let day = json!("2026-03-04T00:00:00.000Z");
+    let had = json!("2026-03-02T00:00:00.000Z");
+    // Google answers as if it had removed a repeating task's date.
+    for (scheduled, due, now, error) in [
+        (
+            Value::Null,
+            Value::Null,
+            had.clone(),
+            "Google Tasks doesn't let a repeating task have no date",
+        ),
+        (
+            json!("2026-03-04"),
+            day.clone(),
+            had,
+            "Google Tasks gave the task the date 2026-03-02 rather than 2026-03-04",
+        ),
+        (
+            json!("2026-03-04"),
+            day,
+            Value::Null,
+            "Google Tasks didn't give the task the date 2026-03-04",
+        ),
+    ] {
+        let (status, body) = schedule_task(scheduled, due, now).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            body["error"],
+            format!("Couldn't change the scheduled date of \"First\": {error}")
+        );
+    }
 }
 
 #[tokio::test]
-async fn assigned_tasks_are_scheduled_by_override() {
-    // Their due date is their deadline, so it isn't changed.
-    let group = schedule_task(true, json!("2026-03-04"), None).await;
-    assert_eq!(group["scheduled"], "2026-03-04");
-    let group = schedule_task(true, Value::Null, None).await;
-    assert_eq!(group["scheduled"], Value::Null);
-}
-
-#[tokio::test]
-async fn groups_with_other_items_are_scheduled_by_override_too() {
+async fn every_item_of_a_group_is_scheduled() {
     let google = MockServer::start().await;
     let app = google_app(&google).await;
     let id = connect(&app, &google).await;
     mock_refresh(&google).await;
     mock_tasks(&google).await;
-    mock_task(&google, false).await;
     Mock::given(method("PATCH"))
         .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(body_json(json!({ "due": "2026-03-04T00:00:00.000Z" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "due": "2026-03-04T00:00:00.000Z" })),
+        )
         .expect(1)
         .mount(&google)
         .await;
@@ -1446,8 +1535,19 @@ async fn groups_with_other_items_are_scheduled_by_override_too() {
         .iter()
         .find(|g| g["items"].as_array().unwrap().len() == 2)
         .unwrap();
-    // Unlike a task on its own, the group is scheduled by override.
-    assert_eq!(joined["scheduled"], "2026-03-04");
+    // The other's is kept here, and the task's is as the source has it (the
+    // mock doesn't change it).
+    let mut scheduled: Vec<(&str, &Value)> = joined["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| (item["id"].as_str().unwrap(), &item["scheduled"]))
+        .collect();
+    scheduled.sort_by_key(|(id, _)| *id);
+    assert_eq!(
+        scheduled,
+        [("inbox/dDE", &Value::Null), ("other", &json!("2026-03-04"))]
+    );
 }
 
 /// Mocks creating a task in `list`, with the body `task`.
@@ -1655,16 +1755,9 @@ async fn creating_tasks_needs_a_title() {
     assert_eq!(body["error"], "a title is required");
 }
 
-/// Mocks fetching the task `dDE` in `inbox`, assigned from a Doc if
-/// `assigned`.
-async fn mock_task(google: &MockServer, assigned: bool) {
-    let mut task = task("dDE", "First", "2026-01-01T00:00:00Z");
-    if assigned {
-        task["assignmentInfo"] = json!({
-            "linkToTask": "https://docs.google.com/document/d/1DocIdAbCdEfGhIjKlMnOpQr/edit?disco=c1",
-            "surfaceType": "DOCUMENT",
-        });
-    }
+/// Mocks fetching the task `dDE` in `inbox`.
+async fn mock_task(google: &MockServer) {
+    let task = task("dDE", "First", "2026-01-01T00:00:00Z");
     Mock::given(method("GET"))
         .and(path("/tasks/v1/lists/inbox/tasks/dDE"))
         .and(header("authorization", "Bearer access-token"))

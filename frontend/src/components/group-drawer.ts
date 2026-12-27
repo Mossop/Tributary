@@ -86,7 +86,7 @@ export class GroupDrawer extends LitElement {
     }
   }
 
-  /** The item's own due date, from its source. Ids for its tooltip start
+  /** The item's own due date. Ids for its tooltip start
    * with `idPrefix`. */
   private renderDue(item: Item, idPrefix: string) {
     let due = item.due;
@@ -111,7 +111,7 @@ export class GroupDrawer extends LitElement {
       >`;
   }
 
-  /** The item's own scheduled date, from its source. Ids for its tooltip
+  /** The item's own scheduled date. Ids for its tooltip
    * start with `idPrefix`. */
   private renderScheduled(item: Item, idPrefix: string) {
     let scheduled = item.scheduled;

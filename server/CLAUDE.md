@@ -23,6 +23,22 @@ source contract and how the tests are set up.
   in each of its source's contexts (`source_contexts`), so join on the
   group member's context to get one row per item; `items.context` is
   unrelated.
+- Dates are the exception, also by the owner's decision: they belong to the
+  item and are shared by its contexts, so `item_dates` is joined on the URL
+  alone.
+- An item's own dates come from every stored copy of its URL, and setting one
+  writes to all that can hold it, in any context: otherwise contexts would
+  disagree, and a fetch in one would drop a user's date still showing in
+  another. A default due date is only its source's contexts'.
+- A row in `item_dates` is only for what the item's sources can't hold. A
+  date a source does hold must not be stored there as well, or the old copy
+  would come back once the date is removed in the source. `due_cleared` is
+  kept even when a source took the clearing, as its default would show
+  otherwise, but mustn't outlast a source giving the item a date of its own,
+  or it would hide the default once that's removed.
+- Never write a default due date to a source: it would come back as the
+  item's own, which nothing then tells from one the user chose, and stop
+  following the source's setting.
 - Browsers hold group ids, and any fetch's regroup can delete a group, so
   writes to a group by id report whether it was there (rows affected) and
   the API answers 404 when it wasn't; a `group_exists` check beforehand
@@ -90,9 +106,14 @@ source contract and how the tests are set up.
   limiting, so only a 401 is taken to mean the access token is bad.
 - **Google Tasks**: the REST API has read and set a task's `deadline`
   since 2026-12-16; before that deadlines were changed through the Tasks
-  MCP server. Recurring tasks can't have deadlines. REST's `due` needs a
-  full timestamp but only its date counts. Tasks assigned from a Doc or
-  Chat space can't have deadlines.
+  MCP server. REST's `due` needs a full timestamp but only its date counts.
+  Neither tasks assigned from a Doc or Chat space nor repeating ones can
+  have deadlines. Nothing in a task says it repeats: setting its deadline
+  answers a generic 400 (`INVALID_ARGUMENT`, "Request contains an invalid
+  argument."). A repeating task's `due` can be moved, leaving how it repeats
+  alone, but removing it answers 200 with the date still there, so check the
+  task that comes back. Completing one makes the next occurrence a task with
+  a new id.
 - **Google Calendar**: answering an invitation sends only the user's own
   attendee with `attendeesOmitted`, which the user checked leaves the
   other attendees alone, so there's no GET first. The attendee's email
@@ -108,7 +129,9 @@ source contract and how the tests are set up.
   another app's identity (e.g. Claude's Slack app client id); that was
   ruled out. The tools' output is text written for LLMs, so it's parsed
   (`results.rs`, `todos.rs`): `slack_list_todos` prints local times with a
-  zone abbreviation, which isn't reliably parseable, and no tool gives
+  zone abbreviation, which isn't reliably parseable (`slack_update_todo`
+  reads a time without a zone in the same time zone, so a printed time can
+  be sent back without knowing which that is), and no tool gives
   the workspace id, hence the account's optional `workspace_id`.
   Output that isn't understood fails the fetch, by the owner's choice: an
   empty list would drop every item without a sign. Slack never deletes

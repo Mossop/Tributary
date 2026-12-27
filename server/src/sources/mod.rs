@@ -651,21 +651,19 @@ pub trait Source: Send + Sync {
     }
 
     /// Changes (or with `None` removes) an item's due date in the source
-    /// itself. Only called for types with [`Capabilities::EDIT_DUE`]; others
-    /// get the dashboard's override instead. The source is refreshed
-    /// afterwards.
-    async fn set_due(&self, _item_id: &str, _due: Option<NaiveDate>) -> Result<(), SourceError> {
+    /// itself. Only called for types with [`Capabilities::EDIT_DUE`]. Returns
+    /// whether the item could hold it: when it can't, the dashboard keeps the
+    /// date itself, as for sources without the capability. The source is
+    /// refreshed afterwards if it could.
+    async fn set_due(&self, _item_id: &str, _due: Option<NaiveDate>) -> Result<bool, SourceError> {
         Err(SourceError::Message(
             "this source can't change due dates".to_string(),
         ))
     }
 
     /// Changes (or with `None` removes) the date an item is scheduled for in
-    /// the source itself. Only
-    /// called for types with [`Capabilities::EDIT_SCHEDULED`]. Returns
-    /// whether the item could store it: when it can't, its group gets the
-    /// dashboard's override instead, as for sources without the capability.
-    /// The source is refreshed afterwards.
+    /// the source itself, as [`Source::set_due`] does its due date. Only
+    /// called for types with [`Capabilities::EDIT_SCHEDULED`].
     async fn set_scheduled(
         &self,
         _item_id: &str,
@@ -715,7 +713,7 @@ pub struct Capabilities(u32);
 
 impl Capabilities {
     /// Items' due dates can be changed and removed in the source
-    /// ([`Source::set_due`]).
+    /// ([`Source::set_due`]), at least for some items.
     pub const EDIT_DUE: Self = Self(1);
     /// Items can be created from the dashboard ([`Source::create`]).
     pub const CREATE: Self = Self(2);

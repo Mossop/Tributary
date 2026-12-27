@@ -347,7 +347,9 @@ pub fn spawn(
 }
 
 /// Gives items without a due date one counted from the date (in `timezone`)
-/// of the time `default_due` says, returning the ids of those items.
+/// of the time `default_due` says, returning the ids of those items. They're
+/// never written to the source: writing is a change, so one counted from the
+/// last change would move each time it was written, and be written again.
 fn apply_default_due(
     items: &mut [SourceItem],
     default_due: DefaultDue,
