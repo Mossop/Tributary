@@ -137,14 +137,16 @@ their sources' titles.
 
 The model also writes item titles and descriptions where a source can't
 show a useful one itself: a Gmail conversation's description, from its
-latest message, and the title of a Slack message longer than its first line.
+latest message, and the titles of a Slack message or a suggested edit longer
+than its first line and of every comment assigned to you in Google Drive,
+from the comment, its replies and the text it's on.
 
 It also labels links it can't otherwise name, in no more than five words
 from what the text just before (and, when that's short, after) them says
 about them, shown beside their
 name: other web links (named by their hostname) and Drive files no account
-can see, in calendar events' descriptions and locations, Google tasks and
-Slack messages and to-dos. Not in emails, where only known links are kept.
+can see, in calendar events' descriptions and locations, Google tasks,
+comments assigned to you in Google Drive and Slack messages and to-dos. Not in emails, where only known links are kept.
 A link the text doesn't explain (the model's answer starts with "none"),
 one with no words around it (so text that's only links), and a Drive file
 named by its lookup or attached to an event get no label. A shortened link is labelled from
@@ -273,8 +275,10 @@ client of your own:
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a
    project and enable the APIs for the sources you'll use (the Google Tasks
    API, the Google Calendar API and the Gmail API), and the Google Drive API, which names the Docs and other
-   Drive files items link to. Changes to the project can take a while to
-   apply.
+   Drive files items link to. A Google Drive source also needs the Google
+   Drive MCP API (`drivemcp.googleapis.com`), which it searches with, and
+   for suggested edits the Google Docs API. Changes to the project can take
+   a while to apply.
 2. Configure the OAuth consent screen. Choose the user type with the
    7-day limit below in mind; while an External app is in testing, add
    yourself as a test user. If you list the app's scopes there, include
@@ -283,7 +287,14 @@ client of your own:
    redirect URI `<dashboard URL>/api/oauth/google/callback`, e.g.
    `http://localhost:8080/api/oauth/google/callback`. Google only allows
    plain `http` for `localhost`; anywhere else needs `https`. Register
-   each address you reach the dashboard at.
+   each address you reach the dashboard at. For a Google Drive source, also
+   tick "Use this client for an AI-powered agent" (in the Google Auth
+   Platform's Clients), which Google requires of clients that use its MCP
+   servers. Google says that clients not marked by 12 November 2026 can't be
+   any more: if yours can't, create a new client, put its ID and secret in
+   the configuration and reconnect each account. The other sources don't need
+   it. Google recommends separate clients for AI agents and other uses, but
+   Tributary uses one for all its Google sources.
 4. Put the client ID and secret in `[google]`.
 
 The redirect goes back to the address the browser was on when it started
@@ -299,9 +310,11 @@ Every account is asked for the access all of the Google source types need:
 read and write access to Google Tasks, read-only access to the list of
 calendars (`calendar.calendarlist.readonly`, which also covers Google's
 event colours) and access to their events (`calendar.events`, to list them
-and to accept and decline invitations) for Google Calendar, `gmail.modify` for Gmail (which Google treats as a restricted
-scope) and `drive.metadata.readonly`, to name the Docs, Sheets and other
-Drive files that items link to. If an account's access is revoked or
+and to accept and decline invitations) for Google Calendar, `gmail.modify` for Gmail, `drive.readonly` for Google Drive, to find
+files and read their comments and suggested edits, and
+`drive.metadata.readonly`, to name the Docs, Sheets and other
+Drive files that items link to. Google treats Gmail's and Drive's as
+restricted scopes. If an account's access is revoked or
 expires, or a later version of Tributary needs more access, the account is
 marked as needing reconnecting. Google Calendar's access was added after
 the other sources', so after upgrading to a version with it every Google
@@ -309,7 +322,10 @@ account needs connecting again, whether or not it's used for a
 calendar. Likewise accepting and declining invitations from the agenda
 needed `calendar.events` in place of `calendar.events.readonly`, so after
 upgrading to a version with it every Google account needs reconnecting
-again.
+again. The same goes for `drive.readonly`, added with the Google Drive
+source: every Google account needs reconnecting once after upgrading to a
+version with it, whether or not it's used for one. The sources you already
+have go on working until then.
 
 #### Staying connected past 7 days
 
@@ -322,7 +338,7 @@ days, so its accounts need reconnecting every week. To avoid that, either:
   accounts in the organisation can connect. Your Workspace admin may need
   to allow creating the OAuth client or the access it asks for.
 - **Publish the External app** ("Publish app" on the consent screen, moving
-  it to production). The Gmail and Drive metadata scopes are restricted and
+  it to production). The Gmail and Drive scopes are restricted and
   the Tasks and Calendar scopes sensitive, so Google wants the app verified, but for
   personal use you can skip that: connecting shows "Google hasn't verified
   this app", which you get past with Advanced, then "Go to … (unsafe)".
@@ -507,6 +523,51 @@ its quick actions, unless it has no other messages.
 
 A conversation is only read again when Gmail says it has changed, or after
 one of its quick actions.
+
+### Google Drive
+
+A Google account and what to show:
+
+- **Comments assigned to you** in any Drive file (Docs, Sheets, Slides…),
+  until they're resolved, as tasks. Each is titled by the first line of the
+  comment, without the mention of you at its start, or with
+  [`[summaries]`](#group-summaries) set by a title the model writes from the
+  text the comment is on, the comment and its replies (in a long thread, only
+  the latest ones). If a reply assigned it to you, it's titled by and shown as
+  from that reply. Its creation, for [default due dates](#default-due-dates),
+  is when it was assigned.
+- **Suggested edits** others have made to your Google Docs, until they're
+  accepted or rejected, as reviews titled by what they change. Your own
+  suggestions are left out.
+
+Each is described by its file's name and who it's from, and opens in the
+file. Those in one file share a row, with anything else that links to the
+file, such as a Google task assigned in it. There are no quick actions:
+resolve a comment, or accept or reject a suggestion, in the file, and it goes
+at the next update.
+
+This needs more set up than the other Google sources: see
+[Google](#google) for the APIs to enable and the setting the OAuth client
+needs. If the source's error says Google Drive's MCP server isn't enabled,
+enable the Google Drive MCP API; if it says the server refused access, check
+the client's setting first. The account isn't marked as needing reconnecting
+for either, so its other sources go on working.
+
+Google's search decides what can be found:
+
+- Files whose owner or organisation blocks downloading, copying and
+  printing them are left out, and Google doesn't say so, so there's no
+  warning.
+- Google may want approval before showing files from outside your
+  organisation, which Tributary has no way to give. They're then left out,
+  and the source shows a warning; look in Google Drive for what's waiting on
+  you in those.
+- Suggested edits are only found in Google Docs that you own, so probably
+  not in those in shared drives, nor in Sheets or Slides.
+
+Google allows each Cloud project 5,000 requests a day to this search for
+free. A source makes one each time it updates, or more if there are over 50
+files or some need approval.
 
 ### Phabricator
 

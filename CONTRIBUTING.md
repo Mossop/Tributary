@@ -151,11 +151,12 @@ tests in `server/tests/` drive the whole server through its API:
   January 2026. Query functions in `db.rs` take `now` explicitly, so tests
   never depend on the clock.
 - Real sources are tested by intercepting their HTTP calls with wiremock
-  (`tests/github.rs`, `google.rs`, `google_calendar.rs`, `phabricator.rs`,
-  `bugzilla.rs`, `slack.rs`, `treeherder.rs`), which is why every source takes a
+  (`tests/github.rs`, `google.rs`, `google_calendar.rs`, `google_drive.rs`,
+  `phabricator.rs`, `bugzilla.rs`, `slack.rs`, `treeherder.rs`), which is why every source takes a
   configurable API base URL. `tests/google.rs` mocks Google's OAuth, Tasks,
   Gmail and Drive endpoints end to end, `google_calendar.rs` the
-  Calendar API, and `tests/summaries.rs` the language model.
+  Calendar API, `google_drive.rs` Drive's MCP server and comments and the
+  Docs API, and `tests/summaries.rs` the language model.
   `common::Answer` is a response a test can change with `set`, for a mock
   whose answer changes between fetches.
 - Scheduler tests use real time with millisecond intervals;
@@ -228,7 +229,8 @@ registry of source types and the running sources.
   error.
 - **Accounts** (`accounts.rs`) hold the tokens sources use: Google accounts
   connect by OAuth (`google.rs`), the others are added with a token.
-  `mcp.rs` is a minimal MCP client, used for Slack.
+  `mcp.rs` is a minimal MCP client, used for Slack and for Google Drive's
+  search.
 - **Groups.** Items carry references to what they're about
   (`sources/references.rs`), and `groups.rs` groups the items of a
   context's sources that share one, or that were joined by hand, never
@@ -428,10 +430,12 @@ pub trait Source: Send + Sync {
    - `account`: a connected account of the field's `provider`. Optional ones
      offer "No account". At fetch time use the `SourceContext`'s
      `accounts`. Send Google requests with `send_google` (or `call_google`
-     for other clients, such as MCP), which adds an access token, and on a
+     for other clients), which adds an access token, and on a
      401 refreshes it and tries once more, marking the account revoked if
      that's refused too (declare the OAuth scopes the source needs with
-     `with_scope`). Get the others' tokens with `token`, and when the
+     `with_scope`). Google's MCP servers are the exception: they answer 401
+     for other reasons too, so get a token for them with `access_token` and
+     only fail the fetch (see `google_drive.rs`). Get the others' tokens with `token`, and when the
      service says the token itself is bad (not a 403 or a refusal of one
      request), call `accounts.mark_revoked` so the account shows as needing
      reconnecting: its sources then stop fetching until it's reconnected.
@@ -727,6 +731,9 @@ Use the helpers in `server/src/sources/references.rs`:
   `slack_channel` (id the channel's).
 - `gmail_thread`, `google_task` and `slack_todo`: ids the API's, without a
   name, as nothing links to them. They're only for the items themselves.
+- `google_drive_thread` (id `<file id>/<comment or suggestion id>`): a
+  comment on a Drive file or a suggested edit to it, likewise only for the
+  items themselves. Links to one are found as `google_drive`.
 - `web`: any other web link, id the URL in the normal form of the URL
   parser browsers and reqwest use (`Url`), with HTML's character
   references decoded, and without its fragment unless that's a web app's
@@ -769,6 +776,9 @@ What the current sources reference:
 - Gmail conversations reference themselves and any links to known places
   (not other web links: emails have too many, tracking, unsubscribe and so
   on) in their subject or in any message's body.
+- Google Drive comments and suggested edits reference themselves and their
+  file, which puts those in one file in one group; comments also any links in
+  them or their replies.
 - Slack messages reference themselves and any links in their text. Slack
   to-dos that aren't messages (reminders) reference themselves
   (`slack_todo`) and any links in their title.

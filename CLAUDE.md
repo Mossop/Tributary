@@ -68,13 +68,3 @@ Remove what a change makes untrue as well as adding what's new.
   may optionally override it.
 - There is no authentication and one user. `Workspace` (`server/src/lib.rs`)
   is the seam for future per-user state.
-- Not built yet: a Google Docs/Sheets/Slides source for comments assigned to
-  the user. Findings so far:
-  - Drive's `files.list` rejects `q=followup:assignedcomments` and
-    `followup:actionitems` with "Invalid Value" (tested 2026-11-26). Those
-    are web UI search operators only.
-  - Comments do expose `assigneeEmailAddress` (on replies too) and
-    `resolved`, but only through `comments.list`, one request per file, with
-    `fields` required.
-  - It would need the restricted `drive.readonly` scope.
-  - Still undecided: which files to check each poll.

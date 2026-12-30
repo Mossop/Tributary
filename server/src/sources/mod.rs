@@ -40,6 +40,7 @@ pub mod bugzilla;
 pub mod github;
 pub mod gmail;
 mod google_calendar;
+mod google_drive;
 pub mod google_tasks;
 pub mod phabricator;
 pub mod references;
@@ -244,6 +245,41 @@ impl From<SummarizableStringRepr> for SummarizableString {
                 needs_summarizing,
             },
         }
+    }
+}
+
+/// The longest title, in characters; longer ones are cut.
+const TITLE_LENGTH: usize = 200;
+
+/// `text`, cut to `length` characters.
+pub(crate) fn cut(text: &str, length: usize) -> String {
+    let mut cut: String = text.chars().take(length).collect();
+    if text.chars().count() > length {
+        cut.push('…');
+    }
+    cut
+}
+
+/// Plain text's words on one line, cut to [`TITLE_LENGTH`], for a context.
+fn quoted(text: &str) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    cut(&words, TITLE_LENGTH)
+}
+
+/// Plain text's first line that isn't blank, cut to [`TITLE_LENGTH`].
+fn first_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(cut(line, TITLE_LENGTH))
+}
+
+/// Plain text's first line, cut to [`TITLE_LENGTH`], or `fallback` if it has
+/// none. If that leaves anything out the model writes the title from the
+/// whole text.
+fn title(text: &str, fallback: &str) -> SummarizableString {
+    match first_line(text) {
+        None => fallback.into(),
+        Some(first) if first == text.trim() => first.into(),
+        Some(first) => SummarizableString::summarize(text, first),
     }
 }
 
@@ -1017,6 +1053,7 @@ impl Registry {
         registry.register(google_tasks::source_type());
         registry.register(google_calendar::source_type());
         registry.register(gmail::source_type());
+        registry.register(google_drive::source_type());
         registry.register(phabricator::source_type());
         registry.register(bugzilla::source_type());
         registry.register(slack::source_type());

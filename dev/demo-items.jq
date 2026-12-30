@@ -19,6 +19,8 @@ def drive(id): {source: "google_drive", id: id};
 def slack(channel; ts): {source: "slack", id: "\(channel)/\(ts)"};
 def slack_channel(id): {source: "slack_channel", id: id};
 def gmail(id): {source: "gmail", id: id};
+# A comment on a Drive file or a suggested edit to it.
+def drive_thread(file; id): {source: "google_drive_thread", id: "\(file)/\(id)"};
 
 [
   {
@@ -170,6 +172,52 @@ def gmail(id): {source: "gmail", id: id};
       gmail("18c2f3a4b5d6e7f8"),
       drive("1AbCdEfGhIjKlMnOpQrStUvWxYz"),
       github_pr("mozilla-services/syncstorage-rs"; 1234)
+    ]
+  },
+  # Two comments grouped as they're on one file.
+  {
+    id: "1QwErTyUiOpAsDfGhJkLzXcVb/AAABcomment1",
+    kind: "task",
+    title: "Check the crash rate targets for Q2",
+    url: "https://docs.google.com/document/d/1QwErTyUiOpAsDfGhJkLzXcVb/edit?disco=AAABcomment1",
+    icon: "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+    modified: at(-11),
+    description: "Stability roadmap 2027 · from grace",
+    context: "The user was assigned a comment by grace in \"Stability roadmap 2027\": \"are these still the targets we agreed on?\"",
+    references: [
+      drive_thread("1QwErTyUiOpAsDfGhJkLzXcVb"; "AAABcomment1"),
+      drive("1QwErTyUiOpAsDfGhJkLzXcVb")
+    ],
+    links_text: "@dave@example.com are these still the targets we agreed on?"
+  },
+  {
+    id: "1QwErTyUiOpAsDfGhJkLzXcVb/AAABcomment2",
+    kind: "task",
+    title: "Add an owner for the shutdown hang work",
+    url: "https://docs.google.com/document/d/1QwErTyUiOpAsDfGhJkLzXcVb/edit?disco=AAABcomment2",
+    icon: "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+    modified: at(-13),
+    description: "Stability roadmap 2027 · from heidi",
+    context: "The user was assigned a comment by heidi in \"Stability roadmap 2027\": \"who's going to own this? The bug has nobody on it.\"",
+    references: [
+      drive_thread("1QwErTyUiOpAsDfGhJkLzXcVb"; "AAABcomment2"),
+      drive("1QwErTyUiOpAsDfGhJkLzXcVb"),
+      bug(1990005)
+    ],
+    links_text: "@dave@example.com who's going to own this? The bug has nobody on it. https://bugzilla.mozilla.org/show_bug.cgi?id=1990005"
+  },
+  {
+    id: "1MnBvCxZlKjHgFdSaPoIuYtRe/suggest.demo1",
+    kind: "review",
+    title: "Replace: “every six weeks” with “every four weeks”",
+    url: "https://docs.google.com/document/d/1MnBvCxZlKjHgFdSaPoIuYtRe/edit?disco=suggest.demo1",
+    icon: "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png",
+    modified: at(-15),
+    description: "Release process notes · from erin",
+    context: "The user has to review an edit erin suggested to \"Release process notes\": \"Replace: “every six weeks” with “every four weeks”\"",
+    references: [
+      drive_thread("1MnBvCxZlKjHgFdSaPoIuYtRe"; "suggest.demo1"),
+      drive("1MnBvCxZlKjHgFdSaPoIuYtRe")
     ]
   },
   {

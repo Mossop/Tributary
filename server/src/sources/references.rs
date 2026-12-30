@@ -13,9 +13,11 @@
 //! id>`, whatever form its link took. A Slack message is `slack`
 //! `<channel>/<ts>` and a channel `slack_channel` `<channel>`, whichever
 //! workspace's host their link has. A Gmail conversation is `gmail`
-//! `<thread id>`, a Google task `google_task` `<task id>` and a Slack to-do
-//! that isn't a message (e.g. a reminder) `slack_todo` `<to-do id>`; nothing
-//! links to those, so they only refer to the items themselves. A stack of
+//! `<thread id>`, a Google task `google_task` `<task id>`, a comment on a
+//! Drive file or a suggested edit to it `google_drive_thread` `<file
+//! id>/<comment or suggestion id>` and a Slack to-do that isn't a message
+//! (e.g. a reminder) `slack_todo` `<to-do id>`; links to those aren't
+//! recognised, so they only refer to the items themselves. A stack of
 //! Phabricator revisions is `phab_stack` `<PHID of one of them>`, which only
 //! groups them, as nothing links to a stack either. Any other web
 //! link is `web` `<URL>`, without a fragment that's a place on the page (see
@@ -44,7 +46,6 @@ const GITHUB_ISSUE: &str = include_str!("octicons/issue-opened.svg");
 const GITHUB_PR: &str = include_str!("octicons/git-pull-request.svg");
 const GITHUB_NEUTRAL: &str = "#59636e";
 const DRIVE: &str = "google_drive";
-const DRIVE_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/drive_2020q4_48dp.png";
 const FORMS_ICON: &str = "https://www.gstatic.com/images/branding/product/1x/forms_2020q4_48dp.png";
 const WEB: &str = "web";
 const SLACK: &str = "slack";
@@ -188,7 +189,7 @@ impl Reference {
             "phab" => super::phabricator::ICON,
             "github_issue" => return Some(super::github::octicon(GITHUB_ISSUE, GITHUB_NEUTRAL)),
             "github_pr" => return Some(super::github::octicon(GITHUB_PR, GITHUB_NEUTRAL)),
-            DRIVE => DRIVE_ICON,
+            DRIVE => super::google_drive::ICON,
             SLACK | SLACK_CHANNEL => super::slack::ICON,
             _ => return None,
         };
@@ -370,6 +371,12 @@ pub fn google_task(id: &str) -> Reference {
 /// A Slack to-do that isn't a message, e.g. a reminder, by its id.
 pub fn slack_todo(id: &str) -> Reference {
     Reference::new("slack_todo", id.to_string())
+}
+
+/// A comment on a Google Drive file or a suggested edit to it, by the file's
+/// id and the thread's.
+pub fn google_drive_thread(file: &str, thread: &str) -> Reference {
+    Reference::new("google_drive_thread", format!("{file}/{thread}"))
 }
 
 /// A Google Drive file, by its id.
@@ -882,6 +889,10 @@ mod tests {
         assert_eq!(describe_all(gmail_thread("t1")), (None, None, None));
         assert_eq!(describe_all(google_task("t1")), (None, None, None));
         assert_eq!(describe_all(slack_todo("t1")), (None, None, None));
+        assert_eq!(
+            describe_all(google_drive_thread("f1", "c1")),
+            (None, None, None)
+        );
     }
 
     #[test]
@@ -1215,7 +1226,10 @@ mod tests {
                 Some("https://drive.google.com/open?id=abc".into())
             )
         );
-        assert_eq!(google_drive("abc").icon().as_deref(), Some(DRIVE_ICON));
+        assert_eq!(
+            google_drive("abc").icon().as_deref(),
+            Some(crate::sources::google_drive::ICON)
+        );
         assert_eq!(google_drive("abc").drive_file(), Some("abc"));
         assert_eq!(bugzilla(1).drive_file(), None);
         let link = web_link("https://user@Example.com:8443/a/b?c");

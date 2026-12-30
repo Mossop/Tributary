@@ -237,6 +237,18 @@ Left as is: renamed there instead, the row would still show its own source's
 title, as if nothing had happened. The only source that can rename is Google
 Tasks, whose tasks no other type lists.
 
+### Revoked access can be reported as a Google Drive client setting
+
+After a 401 from Google Drive's MCP server the cached access token isn't
+dropped and the search tried again with a new one (`search` in
+`google_drive.rs`), as other Google requests are. So if access was really
+revoked, the source can suggest checking the OAuth client's setting for up to
+an hour, until the token is refreshed and the account shows as needing
+reconnecting.
+
+Left as is: the server also answers 401 while the client is misconfigured,
+when trying again would cost a token refresh at every poll.
+
 ## Parts of fixed issues that were turned down
 
 These came up beside something that was fixed; the rest was a choice not to

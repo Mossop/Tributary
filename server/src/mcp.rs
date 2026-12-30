@@ -7,8 +7,15 @@ use reqwest::StatusCode;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, WWW_AUTHENTICATE};
 use serde_json::{Value, json};
 
+use crate::sources::cut;
+
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const SESSION_HEADER: &str = "mcp-session-id";
+/// The JSON-RPC error code of a `MissingRequiredClientCapability` error.
+const MISSING_CAPABILITY: i64 = -32021;
+const LIST_TOOLS: &str = "tools/list";
+/// The most of a refusal's body given as the reason, in characters.
+const MAX_REASON: usize = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -21,6 +28,15 @@ pub enum McpError {
     /// connect again, with a new session.
     #[error("the MCP server ended the session")]
     SessionEnded,
+    /// The call needs the user's approval, which the server can only ask for
+    /// through a client that supports elicitation, as this one doesn't. Holds
+    /// the server's message.
+    #[error("the MCP server needs the user's approval ({0})")]
+    ApprovalNeeded(String),
+    /// A 403 with the server's tools for a body, which is how Google's
+    /// servers answer when they aren't enabled in the Cloud project.
+    #[error("the MCP server refused the request, giving its list of tools rather than a reason")]
+    NotEnabled,
     #[error("{0}")]
     Api(String),
     #[error("unexpected response from the MCP server: {0}")]
@@ -83,12 +99,7 @@ impl Mcp {
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         let response = self.post(&body).send().await?;
         let status = response.status();
-        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-            return Err(refused(response).await);
-        }
-        if status == StatusCode::NOT_FOUND && self.session.is_some() {
-            return Err(McpError::SessionEnded);
-        }
+        let challenge = challenge(&response);
         let session = response
             .headers()
             .get(SESSION_HEADER)
@@ -99,18 +110,35 @@ impl Mcp {
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
-        let text = response.text().await?;
+        let text = match response.text().await {
+            Err(error) if status.is_success() => return Err(error.into()),
+            // The status is the error; the body would only say more.
+            text => text.unwrap_or_default(),
+        };
+        let message = if event_stream {
+            event_stream_response(&text, id)
+        } else {
+            serde_json::from_str(&text).map_err(|e| McpError::Unexpected(e.to_string()))
+        };
+        // Before looking at the status, as Google doesn't say which it sends
+        // this with.
+        if let Ok(message) = &message
+            && message["error"]["code"] == MISSING_CAPABILITY
+        {
+            return Err(McpError::ApprovalNeeded(error_message(&message["error"])));
+        }
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            return Err(refused(method, status, challenge, &text));
+        }
+        if status == StatusCode::NOT_FOUND && self.session.is_some() {
+            return Err(McpError::SessionEnded);
+        }
         if !status.is_success() {
             return Err(McpError::Api(format!("the MCP server returned {status}")));
         }
-        let message = if event_stream {
-            event_stream_response(&text, id)?
-        } else {
-            serde_json::from_str(&text).map_err(|e| McpError::Unexpected(e.to_string()))?
-        };
+        let message = message?;
         if let Some(error) = message.get("error") {
-            let text = error["message"].as_str().unwrap_or("unknown error");
-            return Err(McpError::Api(text.to_string()));
+            return Err(McpError::Api(error_message(error)));
         }
         Ok((message["result"].clone(), session))
     }
@@ -118,18 +146,18 @@ impl Mcp {
     async fn notify(&self, method: &str) -> Result<(), McpError> {
         let body = json!({ "jsonrpc": "2.0", "method": method });
         let response = self.post(&body).send().await?;
-        if matches!(
-            response.status(),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-        ) {
-            return Err(refused(response).await);
+        let status = response.status();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            let challenge = challenge(&response);
+            let text = response.text().await.unwrap_or_default();
+            return Err(refused(method, status, challenge, &text));
         }
         Ok(())
     }
 
     /// The names of the server's tools.
     pub async fn tool_names(&self) -> Result<Vec<String>, McpError> {
-        let (result, _) = self.request("tools/list", json!({})).await?;
+        let (result, _) = self.request(LIST_TOOLS, json!({})).await?;
         Ok(result["tools"]
             .as_array()
             .into_iter()
@@ -140,6 +168,22 @@ impl Mcp {
 
     /// Calls a tool, returning its text content.
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<String, McpError> {
+        let (_, text) = self.tool_result(name, arguments).await?;
+        Ok(text)
+    }
+
+    /// Calls a tool that returns JSON: its structured content, or without
+    /// any, its text content parsed.
+    pub async fn call_tool_json(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
+        let (result, text) = self.tool_result(name, arguments).await?;
+        match result.get("structuredContent") {
+            Some(content) if !content.is_null() => Ok(content.clone()),
+            _ => serde_json::from_str(&text).map_err(|e| McpError::Unexpected(e.to_string())),
+        }
+    }
+
+    /// Calls a tool, returning its result and the text content in that.
+    async fn tool_result(&self, name: &str, arguments: Value) -> Result<(Value, String), McpError> {
         let (result, _) = self
             .request(
                 "tools/call",
@@ -157,28 +201,40 @@ impl Mcp {
         if result["isError"] == true {
             return Err(McpError::Api(text));
         }
-        Ok(text)
+        Ok((result, text))
     }
 }
 
-/// The error for a response refusing the request, with the status and
-/// whatever the server gave as the reason: a `WWW-Authenticate` header (e.g.
-/// `error="insufficient_scope"`) or a body. Only a 401 rejects the token; a
-/// 403 means the token may not do this, not that it's bad.
-async fn refused(response: reqwest::Response) -> McpError {
-    let status = response.status();
+/// A JSON-RPC error's message.
+fn error_message(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("unknown error");
+    message.to_string()
+}
+
+/// Why a response refuses the request, from its `WWW-Authenticate` header
+/// (e.g. `error="insufficient_scope"`).
+fn challenge(response: &reqwest::Response) -> Option<String> {
+    let challenge = response.headers().get(WWW_AUTHENTICATE)?;
+    challenge.to_str().ok().map(str::to_string)
+}
+
+/// The error for a response refusing a `method` request, with the status and
+/// whatever the server gave as the reason: a [`challenge`] or the start of a
+/// body. Only a 401 rejects the token; a 403 means the token may not do this,
+/// not that it's bad.
+fn refused(method: &str, status: StatusCode, challenge: Option<String>, body: &str) -> McpError {
+    let has_tools =
+        || serde_json::from_str::<Value>(body).is_ok_and(|body| body["result"]["tools"].is_array());
+    if status == StatusCode::FORBIDDEN && method != LIST_TOOLS && has_tools() {
+        return McpError::NotEnabled;
+    }
     let mut reason = status.to_string();
-    if let Some(challenge) = response
-        .headers()
-        .get(WWW_AUTHENTICATE)
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(challenge) = challenge {
         reason = format!("{reason}: {challenge}");
     }
-    let body = response.text().await.unwrap_or_default();
     let body = body.trim();
     if !body.is_empty() {
-        reason = format!("{reason}: {body}");
+        reason = format!("{reason}: {}", cut(body, MAX_REASON));
     }
     if status == StatusCode::UNAUTHORIZED {
         McpError::Rejected(reason)
@@ -220,7 +276,148 @@ fn event_stream_response(text: &str, id: u64) -> Result<Value, McpError> {
 
 #[cfg(test)]
 mod tests {
+    use wiremock::matchers::body_partial_json;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
+
+    /// A client of a server without sessions that answers tool calls with
+    /// `answer`.
+    async fn answering(answer: ResponseTemplate) -> (MockServer, Mcp) {
+        let server = MockServer::start().await;
+        Mock::given(body_partial_json(json!({ "method": "initialize" })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "jsonrpc": "2.0", "id": 1, "result": {} })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(body_partial_json(
+            json!({ "method": "notifications/initialized" }),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .mount(&server)
+        .await;
+        Mock::given(body_partial_json(json!({ "method": "tools/call" })))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let mcp = Mcp::connect(reqwest::Client::new(), &server.uri(), "token")
+            .await
+            .unwrap();
+        (server, mcp)
+    }
+
+    fn result(result: Value) -> ResponseTemplate {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({ "jsonrpc": "2.0", "id": 2, "result": result }))
+    }
+
+    #[tokio::test]
+    async fn reads_json_from_structured_or_text_content() {
+        let text = |text: &str| json!([{ "type": "text", "text": text }]);
+        for (answer, expected) in [
+            // Structured content is used rather than the text.
+            (
+                json!({ "content": text("Found 1"), "structuredContent": { "n": 1 } }),
+                json!({ "n": 1 }),
+            ),
+            (json!({ "structuredContent": {} }), json!({})),
+            (json!({ "content": text("{\"n\": 2}") }), json!({ "n": 2 })),
+        ] {
+            let (_server, mcp) = answering(result(answer)).await;
+            assert_eq!(mcp.call_tool_json("t", json!({})).await.unwrap(), expected);
+        }
+
+        let (_server, mcp) = answering(result(json!({ "content": text("Found 1") }))).await;
+        assert!(matches!(
+            mcp.call_tool_json("t", json!({})).await,
+            Err(McpError::Unexpected(_))
+        ));
+
+        let failed = json!({ "content": text("No such thing"), "isError": true });
+        let (_server, mcp) = answering(result(failed)).await;
+        let error = mcp.call_tool_json("t", json!({})).await.unwrap_err();
+        assert!(matches!(&error, McpError::Api(message) if message == "No such thing"));
+    }
+
+    #[tokio::test]
+    async fn recognises_calls_needing_approval_whatever_the_status() {
+        let error = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": { "code": -32021, "message": "Confirm it" },
+        });
+        let mut answers: Vec<ResponseTemplate> = [200, 400, 401, 403, 404]
+            .map(|status| ResponseTemplate::new(status).set_body_json(&error))
+            .into();
+        answers.push(
+            ResponseTemplate::new(403)
+                .set_body_raw(format!("data: {error}\n\n"), "text/event-stream"),
+        );
+        for answer in answers {
+            let (_server, mcp) = answering(answer).await;
+            let error = mcp.call_tool("t", json!({})).await.unwrap_err();
+            assert!(
+                matches!(&error, McpError::ApprovalNeeded(message) if message == "Confirm it"),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_401_rejects_the_token() {
+        let body =
+            json!({ "jsonrpc": "2.0", "id": 2, "error": { "code": -32000, "message": "No" } });
+        let refusal = |status| {
+            ResponseTemplate::new(status)
+                .insert_header("www-authenticate", "Bearer error=\"invalid_token\"")
+                .set_body_json(&body)
+        };
+        let (_server, mcp) = answering(refusal(401)).await;
+        let error = mcp.call_tool("t", json!({})).await.unwrap_err();
+        assert!(matches!(&error, McpError::Rejected(_)), "{error:?}");
+        // With what the server said.
+        let message = error.to_string();
+        assert!(message.contains("invalid_token"), "{message}");
+        assert!(message.contains("-32000"), "{message}");
+
+        let (_server, mcp) = answering(refusal(403)).await;
+        let error = mcp.call_tool("t", json!({})).await.unwrap_err();
+        assert!(matches!(&error, McpError::Api(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn recognises_servers_that_arent_enabled() {
+        let tools = json!({ "result": { "tools": [{ "name": "t" }] } });
+        let answer = ResponseTemplate::new(403).set_body_json(&tools);
+        let (server, mcp) = answering(answer.clone()).await;
+        let error = mcp.call_tool("t", json!({})).await.unwrap_err();
+        assert!(matches!(&error, McpError::NotEnabled), "{error:?}");
+
+        // Already when connecting, whichever request is refused.
+        for method in ["notifications/initialized", "initialize"] {
+            Mock::given(body_partial_json(json!({ "method": method })))
+                .respond_with(answer.clone())
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let error = Mcp::connect(reqwest::Client::new(), &server.uri(), "token")
+                .await
+                .err()
+                .unwrap();
+            assert!(matches!(&error, McpError::NotEnabled), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn long_refusals_are_cut() {
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let error = refused("tools/call", status, None, &"x".repeat(5000)).to_string();
+            let start = format!("{status}: {}…)", "x".repeat(MAX_REASON));
+            assert!(error.ends_with(&start), "{error}");
+        }
+    }
 
     #[test]
     fn finds_tools_with_gateway_suffixes() {

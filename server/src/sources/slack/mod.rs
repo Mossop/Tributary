@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 
 use super::{
     CONNECT_TIMEOUT, Capabilities, Field, FieldKind, FieldOption, ItemKind, QuickAction,
-    REQUEST_TIMEOUT, Source, SourceEntry, SourceError, SourceItem, SourceType, SummarizableString,
-    check_api_url, references,
+    REQUEST_TIMEOUT, Source, SourceEntry, SourceError, SourceItem, SourceType, check_api_url,
+    quoted, references, title,
 };
 use crate::accounts::{Account, Accounts, SLACK};
 use crate::mcp::{self, Mcp, McpError};
@@ -527,37 +527,6 @@ fn todo_item(
     item.due = todo.due;
     item.actions = todo_actions();
     Some(item)
-}
-
-/// The longest title, in characters; longer ones are cut.
-const TITLE_LENGTH: usize = 200;
-
-/// Plain text's words on one line, cut to [`TITLE_LENGTH`], for a context.
-fn quoted(text: &str) -> String {
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut quoted: String = words.chars().take(TITLE_LENGTH).collect();
-    if words.chars().count() > TITLE_LENGTH {
-        quoted.push('…');
-    }
-    quoted
-}
-
-/// Plain text's first line, cut to [`TITLE_LENGTH`], or `fallback` if it has
-/// none. If that leaves anything out the model writes the title from the
-/// whole text.
-fn title(text: &str, fallback: &str) -> SummarizableString {
-    let first = match text.lines().map(str::trim).find(|l| !l.is_empty()) {
-        Some(line) if line.chars().count() > TITLE_LENGTH => {
-            format!("{}…", line.chars().take(TITLE_LENGTH).collect::<String>())
-        }
-        Some(line) => line.to_string(),
-        None => return fallback.into(),
-    };
-    if first == text.trim() {
-        first.into()
-    } else {
-        SummarizableString::summarize(text, first)
-    }
 }
 
 /// The item for a message the user `done` something to, e.g. "saved a

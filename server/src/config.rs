@@ -56,6 +56,11 @@ pub struct GoogleConfig {
     pub gmail_api_url: String,
     #[serde(default = "default_google_drive_api_url")]
     pub drive_api_url: String,
+    /// The Drive MCP server's endpoints are `v1` and `v1self` under this.
+    #[serde(default = "default_google_drive_mcp_url")]
+    pub drive_mcp_url: String,
+    #[serde(default = "default_google_docs_api_url")]
+    pub docs_api_url: String,
     #[serde(default = "default_google_calendar_api_url")]
     pub calendar_api_url: String,
 }
@@ -82,6 +87,14 @@ fn default_google_gmail_api_url() -> String {
 
 fn default_google_drive_api_url() -> String {
     "https://www.googleapis.com/drive/v3".to_string()
+}
+
+fn default_google_drive_mcp_url() -> String {
+    "https://drivemcp.googleapis.com/mcp".to_string()
+}
+
+fn default_google_docs_api_url() -> String {
+    "https://docs.googleapis.com/v1".to_string()
 }
 
 fn default_google_calendar_api_url() -> String {

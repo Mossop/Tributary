@@ -114,7 +114,8 @@ source contract and how the tests are set up.
   (and `type: FORBIDDEN`), and are the only errors tolerated, by the
   owner's choice: others fail the fetch.
 - **Google**: APIs answer 403 for a missing scope, a disabled API or rate
-  limiting, so only a 401 is taken to mean the access token is bad.
+  limiting, so only a 401 is taken to mean the access token is bad, and not
+  even that from the MCP servers (see Google Drive).
 - **Google Tasks**: the REST API has read and set a task's `deadline`
   since 2026-12-16; before that deadlines were changed through the Tasks
   MCP server. REST's `due` needs a full timestamp but only its date counts.
@@ -134,6 +135,38 @@ source contract and how the tests are set up.
   iCalendar UID) can't follow such an edit.
 - **Gmail**: only known links become references (`known_in_text`), as
   emails have too many, and it deliberately leaves `links_text` out.
+- **Google Drive**: only the MCP server can search for files with assigned
+  comments or suggestions. REST's `files.list` rejects both
+  `followup:assignedcomments` (as in the web UI) and `followUp =
+  'assignedcomments'` (the MCP server's query) with "Invalid Value".
+  The MCP server answers 401 to a good token when the OAuth client isn't
+  marked "Use this client for an AI-powered agent", or that hasn't applied
+  yet, so its 401s must never mark the account revoked: that would stop the
+  Gmail, Calendar and Tasks sources, which such a client is fine for.
+  Without the MCP API enabled in the Cloud project it answers 403 with its
+  whole `tools/list` result (about 147 KB) as the body, so never put a
+  refusal's whole body in an error.
+  Google says to keep separate OAuth clients for agent and other use, and
+  that from 1 February 2027 external AI agents must use its MCP servers or
+  `gwscli`, with those calling REST directly held to Standard Tier quotas
+  (internal use is exempt). Tributary uses one client for everything and
+  calls REST.
+  At `/mcp/v1` a search that would show files from outside the organisation
+  (or whatever an admin's policy says) needs the user's approval, by MCP
+  elicitation; without the capability it's a JSON-RPC error -32021,
+  whose HTTP status isn't documented. `/mcp/v1self` leaves those files out
+  of searches instead, without saying it has, but policy can make it ask too.
+  Don't declare the elicitation capability: there's nobody to ask during a
+  fetch.
+  Both silently leave out files "ineligible" for AI: downloading, copying
+  and printing blocked (by the owner or a DLP rule), context-aware access,
+  client-side encryption, spam. Both share a free cap of 5,000 requests a
+  day per Cloud project.
+  A `SUGGESTION` follow-up is only for files the user owns. It isn't
+  documented whether its `commentId` is the Docs API's `suggestionId`, so
+  they aren't matched. `disco=<comment id>` opens a comment (the user
+  checked); whether it opens a suggestion isn't known, but it still makes
+  the URL unique.
 - **Slack**: the account's API URL must be a gateway's Slack MCP server
   (such as Runlayer's). Runlayer's "Slack (Deploy)" server only offers
   `send_message`. Don't connect to Slack's own MCP server by OAuth with

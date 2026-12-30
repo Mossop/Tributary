@@ -349,6 +349,7 @@ async fn lists_offered_source_types() {
             "google-tasks",
             "google-calendar",
             "gmail",
+            "google-drive",
             "phabricator",
             "bugzilla",
             "slack",
